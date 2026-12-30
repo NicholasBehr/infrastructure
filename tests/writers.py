@@ -46,12 +46,24 @@ UsePAM no
         key.chmod(0o600)
         writers[name] = (w, key)
 
+    def ssh(key):
+        return [shutil.which("ssh"), "-F", str(base / "ssh.conf"),
+                "-i", str(writers[key][1])]
+
+    def assert_revoked(key):
+        # Borg can report EOF before forwarding the SSH authentication error.
+        # Ask the same SSH client directly and require a public-key denial.
+        p = subprocess.run([*ssh(key), "-T", "fixture.invalid", "borg", "serve"],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=30, env=dict(os.environ, LC_ALL="C"))
+        assert p.returncode == 255 and "Permission denied (publickey)" in p.stderr, (
+            p.returncode, p.stderr[:900])
+
     def remote(key, target, action, archive="", error=None):
         w, _ = writers[target]
         repo = (root / w["locator"]).absolute()
         url = f"ssh://fixture.invalid{repo}{archive}"
-        rsh = shlex.join([shutil.which("ssh"), "-F", str(base / "ssh.conf"),
-                           "-i", str(writers[key][1])])
+        rsh = shlex.join(ssh(key))
         env = dict(os.environ, BORG_RSH=rsh, BORG_PASSPHRASE_FD="0",
                    BORG_BASE_DIR=str(base / ("client-" + key)))
         args = ["borg", action]
@@ -103,8 +115,8 @@ UsePAM no
     Path("unavailable").rename(host)
     Path("detached").rename(repo)
     run("admin", "revoke-writer", root, "signer", "archive")
-    remote("archive", "archive", "list", error="Permission denied")
+    assert_revoked("archive")
     remote("events", "events", "list")
     run("admin", "provision", root, "plans", "signer", "archive", fail=True)
     assert "revoked" in run("admin", "list", root, "plans")
-    remote("archive", "archive", "list", error="Permission denied")
+    assert_revoked("archive")
