@@ -17,7 +17,8 @@ warm cache performance. [Run 52838221747](https://github.com/NicholasBehr/infras
 passed all four jobs at `709102d` after the revocation fix.
 All four hosted jobs passed at `d4a4587` with the fleet check enabled and at
 `3df3ab3` with witnessed recovery. All four passed at `e4ec74b` with native receive
-and at `617e671` with fenced reference reconstruction.
+and at `617e671` with fenced reference reconstruction. All four hosted checks
+also passed on `69f740f` with installation replacement.
 
 A temporary copy of the baseline changed only fixture retention from seven to
 eight daily points. The three artifact check derivations stayed identical.
@@ -32,7 +33,7 @@ selection, not cache transfer or wall-clock savings.
 | Fresh installation | Two offline Incus host VM installations and booted closure checks | Physical disks, Secure Boot, gateway routing |
 | Normal upgrade | Real encrypted Borg repository with simulated Incus and ZFS, plus a separate real offline root rebuild | One run combining restricted SSH, native datasets and real guest health |
 | Interrupted upgrade | Fault injection around backup, rebuild, health and network release | Power interruption at each durable phase in a disposable host |
-| Host loss | Separate storage drill below and ledger-independent recovery of runner archives | Use the scheduled runner and a replacement grant, then repeat with excluded data |
+| Host loss | Protected and excluded reference recovery after source deletion | Combine native capture, replacement grant and scheduling in one drill |
 | Reassignment | Same-host reinstallation with fresh SSH keys tested separately | Fence the former owner and verify the new guest is the only active identity |
 | Rollback | Recover both versions from one repository with independent escrow | Restore while preserving newer writes and prove the selected version stays held |
 
@@ -209,6 +210,36 @@ scratch credentials were removed. Overall downtime, peak storage and loss
 window were not measured. The capture and witness were test fixtures.
 This did not exercise the scheduled writer, independent signer custody,
 production reassignment, excluded data or network release.
+
+## Excluded data after source deletion
+
+The same two-installation procedure used reference fingerprint
+`4e784ec584b663a3b19d4985031f837ff3584f2cdeb95f0ed9a2597eb5557793`.
+The fixture used this digest as its synthetic revision. It did not verify a
+published Git revision. The source held a random 8 MiB file on excluded
+bulk data and a 1 MiB file on protected persist. The service refused to
+initialize a populated volume. Only the persist snapshot (GUID
+10783639111402112697) was exported, producing a 1,100,384-byte stream.
+The [archive helper](tests/stage-reference.py) created a local Borg pair,
+moved the test ledger aside and verified the staged material before the
+source VM was deleted.
+
+On a fresh host, omitting `--empty-data` failed before dataset creation.
+With explicit consent reconstruction took 15.743 s, excluding host install,
+staging and health checks. The persist file retained SHA-256
+`dc6bf53d00019d424aed8b514d885f63cc7480835f245469ec9e78bd40804f6a`.
+The new data volume was empty. Verification failed before initialization.
+The wrong credential failed. The original credential allowed initialization
+once, repeated initialization failed, and offline verification then passed.
+Only the readiness marker existed on data. The excluded payload was absent.
+A second 1,100,384-byte persist stream was archived after recovery. Both
+points staged and verified again without a data stream. The test VMs, ISO,
+local repository and scratch credentials were removed.
+
+Separately, the fleet check runs `capture-due` with the new SSH grant,
+an empty client cache and no old journals. A second call in the same window
+returns the same receipt without another stop. This exercises scheduling
+with real Borg over SSH and simulated Incus and ZFS, without enabling a timer.
 
 ## Limits and remaining gates
 

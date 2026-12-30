@@ -7,7 +7,7 @@ import subprocess
 
 
 def point(record, repo, number, corrupt=False, guids=None, *, instance="offline",
-          uuid="12345678-1234-1234-1234-123456789012", revision="c"*64):
+          uuid="12345678-1234-1234-1234-123456789012", revision="c"*64, excluded_data=False):
     def archive(name, *files):
         subprocess.run(["borg", "create", "--files-cache=disabled", f"{repo}::{name}", *files],
                        env=dict(os.environ, BORG_BASE_DIR=str(Path("borg-client").absolute()),
@@ -31,6 +31,9 @@ def point(record, repo, number, corrupt=False, guids=None, *, instance="offline"
                  service=record["assignment"]["service"], repository_id=record["repository"],
                  uuid=uuid, service_id="d"*32,
                  volumes={r:dict(pool="fast" if r=="persist" else "bulk", backup=True) for r in roles})
+    if excluded_data:
+        assert roles == ["persist"]
+        scope["volumes"]["data"] = dict(pool="bulk", backup=False)
     snapshots = [dict(snapshot=name, role=r, guid=(guids or {}).get(r, i+1),
                       pool=scope["volumes"][r]["pool"], volume=record["deployment"]+"-"+r)
                  for i, r in enumerate(roles)]
@@ -71,6 +74,17 @@ def exercise_recovery(run, record):
         invalid["release"][field] = value
         attest(json.dumps(invalid))
         run(*proof, "plan", data=secret, fail=True)
+    # Even a valid signature cannot turn an omitted stream into a
+    # protected volume, or authorize a role outside the storage contract.
+    for role, protected in (("data", True), ("extra", False)):
+        invalid = json.loads(raw)
+        volumes = invalid["scope"]["volumes"]
+        volumes[role] = dict(pool="bulk", backup=protected)
+        if role == "data" and role in record["assignment"]["protected"]:
+            volumes[role]["backup"] = False
+        attest(json.dumps(invalid))
+        result = subprocess.run([*proof, "plan"], input=secret, text=True, capture_output=True)
+        assert result.returncode and "declared protection differs from escrow" in result.stderr
     attest(raw)
     run("admin", "recovery", "signer.pub", "proof", "plan", data=secret, fail=True)
     run(*proof, "plan", data=json.dumps(dict(record, repository="0"*64)), fail=True)

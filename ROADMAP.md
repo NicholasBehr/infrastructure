@@ -86,9 +86,12 @@ not block other deployments. Confirm retention by restoring an older retained pa
 - [x] Rebuild the protected reference fixture after source VM deletion with
   fresh Incus volumes, a new UUID, no NICs and autostart disabled. Verify
   its original token and payload after reboot and stage a second test point.
+- [x] Exercise explicit empty-data reconstruction for the reference service
+  after source deletion. Verify the original credential and protected data.
+- [x] Exercise scheduled backup with replacement credentials and same-window
+  deduplication on the SSH fixture.
 - [ ] Validate new volume and instance identities against a newly authorized
-  binding. Recreate opted-out data empty only when the service supports it.
-  Keep networking and autostart disabled.
+  binding on a reinstalled host. Keep networking and autostart disabled.
 - [ ] Run application and persistence checks offline, fence the prior owner,
   revoke obsolete writer access, establish replacement credentials, verify a
   fresh backup and explicitly release the guest. Preserve newer writes for

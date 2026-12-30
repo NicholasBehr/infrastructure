@@ -16,6 +16,7 @@ fn mounted(path: &str) -> std::io::Result<bool> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let (mode, data) = match args.as_slice() {
+        [mode, data] if mode == "rebuild-data" && data == "data" => (mode, true),
         [mode, data]
             if matches!(mode.as_str(), "enroll" | "verify")
                 && matches!(data.as_str(), "persist" | "data") =>
@@ -70,7 +71,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if data {
         let marker = Path::new("/data/reference-ready");
-        if mode == "enroll" && !marker.try_exists()? {
+        if mode == "rebuild-data" && fs::read_dir("/data")?.next().is_some() {
+            return Err("expected an empty replacement data volume".into());
+        }
+        if (mode == "enroll" || mode == "rebuild-data") && !marker.try_exists()? {
             let mut f = File::create_new(marker)?;
             f.write_all(b"reference-v1")?;
             f.sync_all()?;

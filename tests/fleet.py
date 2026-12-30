@@ -115,11 +115,11 @@ exec {env} LD_PRELOAD={wrapper} NSS_WRAPPER_PASSWD={base}/passwd NSS_WRAPPER_GRO
 
         assert credentials["east"]["repository_id"] != credentials["west"]["repository_id"]
 
-        def capture(host, success):
+        def capture(host, success, action="capture-all"):
             root = base/f"host-{host}"
             calls = root/"calls"
             previous = calls.read_text() if calls.exists() else ""
-            result = subprocess.run([runner, "capture-all"], env=dict(os.environ, FIXTURE_ROOT=str(root)),
+            result = subprocess.run([runner, action], env=dict(os.environ, FIXTURE_ROOT=str(root)),
                                     timeout=120, capture_output=True, text=True)
             assert (result.returncode == 0)==success, (host,result.stderr[:300])
             if not success:
@@ -174,7 +174,11 @@ exec {env} LD_PRELOAD={wrapper} NSS_WRAPPER_PASSWD={base}/passwd NSS_WRAPPER_GRO
         # The replacement starts without the old Borg cache or backup journals.
         (base/"host-east/var/lib/incus-backup/clients").rename(base/"old-clients")
         (base/"host-east/var/lib/incus-backup/journals").rename(base/"old-journals")
-        latest = capture("east",True)
+        latest = capture("east",True,"capture-due")
+        calls = base/"host-east/calls"
+        before = calls.read_text()
+        assert capture("east",True,"capture-due")==latest
+        assert "incus stop" not in calls.read_text()[len(before):]
         assert latest[0]!=original["east"][0]
 
         for host,name in deployments.items():
@@ -182,9 +186,11 @@ exec {env} LD_PRELOAD={wrapper} NSS_WRAPPER_PASSWD={base}/passwd NSS_WRAPPER_GRO
             secret = call("age","-d","-i","disaster",deployment/"recovery.age")
             recovery = ["admin","recovery","witness.pub",name+".proof"]
             plan = json.loads(call(*recovery,"plan",data=secret))
+            assert plan["data_protected"] is False
             assert plan["point"]==original[host][0] and plan["deployment"]==name
             call(*recovery,"stage",deployment/"repository","restore-"+name,data=secret)
             call(*recovery,"verify","restore-"+name,data=secret)
+            assert not (base/f"restore-{name}/data.zfs").exists()
             assert (base/f"restore-{name}/persist.zfs").read_text()==name+" stream persist\n"
         call("admin","recover-point",storage/"deployments/office/repository",*latest,"restore-new",
              data=call("age","-d","-i","disaster",storage/"deployments/office/recovery.age"))

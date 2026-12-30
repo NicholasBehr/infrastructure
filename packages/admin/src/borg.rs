@@ -241,6 +241,18 @@ fn validate(r: &Recovery, point: &str, raw: &[u8]) -> Result<Value> {
                 .is_some_and(|h| h.len() == roles.len()),
         "unexpected protected membership"
     );
+    let volumes = scope["volumes"]
+        .as_object()
+        .ok_or("missing volume declaration")?;
+    check!(
+        volumes
+            .keys()
+            .all(|role| matches!(role.as_str(), "persist" | "data"))
+            && volumes
+                .iter()
+                .all(|(role, v)| v["backup"].as_bool() == Some(roles.contains(role.as_str()))),
+        "declared protection differs from escrow"
+    );
     let mut guids = BTreeSet::new();
     for snapshot in m["snapshots"].as_array().ok_or("missing snapshots")? {
         let role = snapshot["role"].as_str().ok_or("missing volume role")?;
@@ -330,7 +342,10 @@ pub fn witnessed(r: &Recovery, key: &str, record: &str, action: &[&str]) -> Resu
     match action {
         ["plan"] => {}
         ["stage", repo, dest] => stage(r, Path::new(repo), point, &expected, Path::new(dest))?,
-        ["verify", dest] | ["receive", dest, _] | ["reconstruct-reference", dest, _, _] => {
+        ["verify", dest]
+        | ["receive", dest, _]
+        | ["reconstruct-reference", dest, _, _]
+        | ["reconstruct-reference", dest, _, _, "--empty-data"] => {
             let dir = Path::new(dest);
             check_files(dir, r, &m)?;
             check!(
@@ -341,9 +356,14 @@ pub fn witnessed(r: &Recovery, key: &str, record: &str, action: &[&str]) -> Resu
             if let ["receive", _, target] = action {
                 quarantine = Some(receive::quarantine(dir, &m, &expected, target)?);
             }
-            if let ["reconstruct-reference", _, target, pin] = action {
+            if let ["reconstruct-reference", _, target, pin, options @ ..] = action {
                 quarantine = Some(receive::reference::rebuild(
-                    dir, &m, &expected, target, pin,
+                    dir,
+                    &m,
+                    &expected,
+                    target,
+                    pin,
+                    options == &["--empty-data"],
                 )?);
             }
         }
@@ -354,6 +374,7 @@ pub fn witnessed(r: &Recovery, key: &str, record: &str, action: &[&str]) -> Resu
         json!({"action":action[0],"project":r.project,"deployment":r.deployment,
         "service":r.assignment.service,"repository_id":r.repository,"point":point,
         "manifest_sha256":expected,"release":m["release"],"snapshots":m["snapshots"],
+        "data_protected":m["scope"]["volumes"]["data"]["backup"],
         "quarantine":quarantine,"network_release":false})
     );
     Ok(())

@@ -324,7 +324,8 @@ age -d -i recovery offline.age |
 ```
 
 The rehearsal supports only the reference container named `demo`, deployment
-`demo`, with protected persist on fast and data on bulk. It assumes 128 MiB
+`demo`, with protected persist on fast and data on bulk. By default both roles
+must be protected. It assumes 128 MiB
 shifted filesystem volumes, a 4096 MiB root, one CPU and 512 MiB memory.
 Use trusted test streams and a private scratch directory without concurrent
 writers. Only the test fixture has been qualified for this file copy procedure.
@@ -342,3 +343,36 @@ supply the original 64-byte synthetic token to `reference-check verify data`
 on stdin. Compare the payload digest with the independent source measurement.
 Do not enroll another token during recovery. No production binding, ownership
 transfer, grant renewal or network release is implemented here.
+
+### Explicitly excluded reference data
+
+Check the offline plan. A value of `false` for `data_protected` means the
+signed manifest explicitly opts out. A null value means the role is absent.
+For the reference service only, a protected persist stream and a signed
+exclusion allow reconstruction with a fresh empty bulk volume. The escrow
+must agree. Missing streams for protected roles remain fatal.
+
+```sh
+age -d -i recovery offline.age |
+  admin recovery witness.pub point.json reconstruct-reference recovered vm "$fingerprint" --empty-data
+```
+
+The replacement has no data archive, clone or restored payload for this
+role. Start it only after checking the offline fence. Pipe the original
+synthetic credential to `reference-check rebuild-data data` inside the guest.
+This checks the existing identity and requires an empty data mount before
+creating the disposable readiness marker. It cannot enroll an identity.
+Use `reference-check verify data` for subsequent checks. Other services
+must define their own safe initialization behavior.
+
+For a reproducible test archive, use [the test helper](tests/stage-reference.py)
+in a new private scratch directory on the test client. Supply the split
+image files `image` and `image.root`, original instance UUID in `uuid`, and
+the source snapshot stream and numeric GUID in `persist.zfs` and
+`persist.guid`. Use snapshot name `snapshot-backup-guests-1-1`. For protected
+data include `data.zfs` and `data.guid`. Run the helper with the test revision
+and add `--excluded-data` only for an opted-out volume. It requires the admin
+client, Borg, OpenSSH and age. It creates a disposable local repository,
+synthetic escrow and witness keys. The `bundle` directory contains plaintext
+test escrow. Keep it private. Supply `witness.pub` independently, and remove
+all scratch material after the drill.

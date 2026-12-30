@@ -20,32 +20,35 @@ fn incus(args: &[&str]) -> Result<Vec<u8>> {
     a.extend(["--project", "test"]);
     command("incus", &a)
 }
-fn copy_volume(parent: &str, role: &str, pool: &str, point: &str) -> Result<()> {
+fn prepare_volume(parent: &str, role: &str, pool: &str, point: Option<&str>) -> Result<()> {
     let volume = format!("demo-{role}");
     let dataset = format!("system/incus/{pool}/custom/test_{volume}");
-    let source = format!("{parent}/{role}@snapshot-{point}");
+
     let clone = format!("{parent}/copy-{role}");
-    // Preserve the verified, unmounted original. The clone is test evidence.
-    zfs(
-        &[
-            "clone",
-            "-o",
-            "readonly=on",
-            "-o",
-            "canmount=noauto",
-            "-o",
-            "mountpoint=legacy",
-            "-o",
-            "exec=off",
-            "-o",
-            "devices=off",
-            "-o",
-            "setuid=off",
-            &source,
-            &clone,
-        ],
-        Stdio::null(),
-    )?;
+    if let Some(point) = point {
+        let source = format!("{parent}/{role}@snapshot-{point}");
+        // Preserve the verified, unmounted original. The clone is test evidence.
+        zfs(
+            &[
+                "clone",
+                "-o",
+                "readonly=on",
+                "-o",
+                "canmount=noauto",
+                "-o",
+                "mountpoint=legacy",
+                "-o",
+                "exec=off",
+                "-o",
+                "devices=off",
+                "-o",
+                "setuid=off",
+                &source,
+                &clone,
+            ],
+            Stdio::null(),
+        )?;
+    }
     incus(&[
         "storage",
         "volume",
@@ -69,10 +72,12 @@ fn copy_volume(parent: &str, role: &str, pool: &str, point: &str) -> Result<()> 
     fs::create_dir(&dst)?;
     // Never recursively clean a scratch path which could still be mounted.
     let scratch = scratch.keep();
-    command(
-        "mount",
-        &["-t", "zfs", "-o", "ro,nosuid,nodev,noexec", &clone, &src],
-    )?;
+    if point.is_some() {
+        command(
+            "mount",
+            &["-t", "zfs", "-o", "ro,nosuid,nodev,noexec", &clone, &src],
+        )?;
+    }
     let result = (|| -> Result<()> {
         command(
             "mount",
@@ -83,17 +88,21 @@ fn copy_volume(parent: &str, role: &str, pool: &str, point: &str) -> Result<()> 
                 fs::read_dir(&dst)?.next().is_none(),
                 "nonempty recovery volume"
             );
-            command(
-                "cp",
-                &["-a", "--one-file-system", &format!("{src}/."), &dst],
-            )?;
-            File::open(&dst)?.sync_all()?;
+            if point.is_some() {
+                command(
+                    "cp",
+                    &["-a", "--one-file-system", &format!("{src}/."), &dst],
+                )?;
+                File::open(&dst)?.sync_all()?;
+            }
             Ok(())
         })();
         command("umount", &[&dst])?;
         copied
     })();
-    command("umount", &[&src])?;
+    if point.is_some() {
+        command("umount", &[&src])?;
+    }
     result?;
     fs::remove_dir(src)?;
     fs::remove_dir(dst)?;
@@ -112,7 +121,14 @@ fn copy_volume(parent: &str, role: &str, pool: &str, point: &str) -> Result<()> 
     Ok(())
 }
 
-pub fn rebuild(dir: &Path, m: &Value, digest: &str, target: &str, pin: &str) -> Result<String> {
+pub fn rebuild(
+    dir: &Path,
+    m: &Value,
+    digest: &str,
+    target: &str,
+    pin: &str,
+    empty_data: bool,
+) -> Result<String> {
     let scope = &m["scope"];
     check!(
         scope["service"] == "reference"
@@ -120,7 +136,10 @@ pub fn rebuild(dir: &Path, m: &Value, digest: &str, target: &str, pin: &str) -> 
             && scope["instance"] == "demo"
             && scope["host"] == target
             && m["release"]["image"] == pin
-            && m["snapshots"].as_array().is_some_and(|v| v.len() == 2)
+            && scope["volumes"]["data"]["backup"].as_bool() == Some(!empty_data)
+            && m["snapshots"]
+                .as_array()
+                .is_some_and(|v| v.len() == if empty_data { 1 } else { 2 })
             && scope["volumes"]["persist"]["pool"] == "fast"
             && scope["volumes"]["data"]["pool"] == "bulk",
         "unexpected reference recovery plan"
@@ -154,8 +173,8 @@ pub fn rebuild(dir: &Path, m: &Value, digest: &str, target: &str, pin: &str) -> 
         "-c",
         &format!("user.infrastructure.recovery={digest}"),
     ])?;
-    copy_volume(&parent, "persist", "fast", point)?;
-    copy_volume(&parent, "data", "bulk", point)?;
+    prepare_volume(&parent, "persist", "fast", Some(point))?;
+    prepare_volume(&parent, "data", "bulk", (!empty_data).then_some(point))?;
     let rows: Vec<Value> = decode(&incus(&["list", "local:", "--format=json"])?)?;
     let [guest] = rows.as_slice() else {
         return Err("unexpected guest count".into());
