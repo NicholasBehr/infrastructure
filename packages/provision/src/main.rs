@@ -522,6 +522,8 @@ fn main() -> Result<()> {
                 prior.first().copied(),
             )?)?
         }
+        #[cfg(feature = "lab")]
+        ["lab", dir, args @ ..] => return reconcile::executor::dispatch(Path::new(dir), args),
         ["inspect", runtime, observed] => reconcile::inspect(runtime, observed)?,
         ["plan", plan] => {
             let p: Plan = decode(&read(plan)?)?;

@@ -1,17 +1,25 @@
 {
   rustPlatform,
+  lib,
   openssh,
   age,
+  referenceFingerprint ? null,
 }:
 rustPlatform.buildRustPackage {
   pname = "provision";
   version = "0.1.0";
-  src = ./.;
+  # The opt-in lab driver must not invalidate installed host closures.
+  src = lib.cleanSourceWith {
+    src = ./.;
+    filter = path: _: referenceFingerprint != null || builtins.baseNameOf path != "executor.rs";
+  };
   cargoLock.lockFile = ./Cargo.lock;
   SSH_KEYGEN = "${openssh}/bin/ssh-keygen";
   SFTP = "${openssh}/bin/sftp";
   SSH = "${openssh}/bin/ssh";
   AGE = "${age}/bin/age";
   AGE_KEYGEN = "${age}/bin/age-keygen";
+  buildFeatures = if referenceFingerprint == null then [ ] else [ "lab" ];
+  REFERENCE_FINGERPRINT = if referenceFingerprint == null then "" else referenceFingerprint;
   meta.mainProgram = "provision";
 }

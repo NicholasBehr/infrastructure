@@ -17,6 +17,16 @@
         };
         guests.reference = ./systems/reference.nix;
       };
+      labExecutor = pkgs.callPackage ./packages/provision/package.nix {
+        referenceFingerprint =
+          pkgs.runCommand "reference-fingerprint"
+            {
+              image = builds.packages.reference-image;
+            }
+            ''
+              cat "$image/metadata.tar.xz" "$image/rootfs.tar.xz" | sha256sum | cut -d' ' -f1 > "$out"
+            '';
+      };
       release = import ./lib/release.nix;
       catalog = lib.mapAttrs (
         name: kind:
@@ -36,9 +46,11 @@
           };
       packages.x86_64-linux = builds.packages // {
         inherit provision admin;
+        lab-executor = labExecutor;
       };
       lib = {
         testPlans = import ./tests/deployment-contract { inherit lib; };
+        lifecyclePlans = import ./tests/deployment-contract/lifecycle.nix { inherit lib; };
         inherit catalog;
         inherit (builds) contracts;
         compileInventory = services: import ./lib/deployment-inventory.nix { inherit lib services; };
@@ -49,7 +61,12 @@
           name: contract:
           lib.nameValuePair "artifact-${name}" (
             import ./tests/artifact.nix {
-              inherit pkgs name contract;
+              inherit
+                pkgs
+                name
+                contract
+                labExecutor
+                ;
               inherit (builds) packages;
             }
           )

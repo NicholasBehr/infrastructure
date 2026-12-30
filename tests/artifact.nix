@@ -3,6 +3,7 @@
   name,
   contract,
   packages,
+  labExecutor,
 }:
 let
   inherit (contract) artifacts;
@@ -45,6 +46,10 @@ pkgs.runCommand "check-${name}"
           grep -F " ${pkgs.lib.removePrefix "/" closure.outPath}/init" contents
         ''
     )
+    + pkgs.lib.optionalString (name == "reference") ''
+      test -x ${labExecutor}/bin/provision
+      test -x ${closure}/sw/bin/reference-check
+    ''
     + ''
       test -x ${closure}/init
       echo ${closure} > "$out"

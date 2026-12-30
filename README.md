@@ -66,7 +66,9 @@ The reference image exposes `metadata.tar.xz` and `rootfs.tar.xz` as symlinks.
 Dereference both when exporting. Import metadata first, then the root filesystem.
 The latter contains the closure and selects its init directly. The reference
 service requires a mount at `/persist` and touches a readiness file there.
-This fixture does not validate volume ownership or implement a production service.
+The [offline lifecycle rehearsal](LIFECYCLE.md) uses a separate lab package
+to verify ownership, mount persistent volumes, enroll a synthetic credential
+and check readiness. The reference guest is a test fixture.
 
 CI enumerates targets from the flake and compares each artifact check's
 derivation against the base commit. New or changed checks build in parallel

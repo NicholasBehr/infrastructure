@@ -1,5 +1,7 @@
 // Read-only test host controller. Reports are observations, never authority to act.
 use super::*;
+#[cfg(feature = "lab")]
+pub(super) mod executor;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
