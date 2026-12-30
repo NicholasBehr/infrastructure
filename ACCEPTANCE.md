@@ -15,7 +15,8 @@ and reference jobs ran in parallel and took 1m50s, 3m08s and 2m34s respectively.
 These are job durations for that commit. They do not establish cold versus
 warm cache performance. [Run 52838221747](https://github.com/NicholasBehr/infrastructure/actions/runs/52838221747)
 passed all four jobs at `709102d` after the revocation fix.
-All four hosted jobs passed again at `d4a4587` with the fleet check enabled.
+All four hosted jobs passed at `d4a4587` with the fleet check enabled and at
+`3df3ab3` with witnessed recovery.
 
 A temporary copy of the baseline changed only fixture retention from seven to
 eight daily points. The three artifact check derivations stayed identical.
@@ -124,6 +125,30 @@ This trial used the fixture runner with synthetic Incus responses and an
 adapter for native ZFS snapshots. It used real ZFS send and receive. It
 preceded the change to the enrollment schema. Capture duration includes
 local verification and does not measure downtime or remote transfer.
+
+## Native quarantine receive
+
+A networkless, single-disk Incus test VM booted the installed target closure
+with two CPUs, 3 GiB RAM and a 12 GiB disk. Two native snapshots each held
+8 MiB of random content. The full streams totaled 16,910,304 bytes.
+The test used the synthetic split image and manifest builder from the admin
+fixture, real Borg staging, a separate test witness and the installed ZFS CLI.
+The VM served as both source and isolated receive target.
+
+The first run took 0.241 s. A second run used separately signed manifest
+bytes and deliberately set the ancestor state to verified. With explicit
+local state on the manifest dataset, the receive command took 0.234 s.
+These measurements include staged file verification and receive only.
+The second run reused the streams with new signed metadata outside Borg.
+Both snapshot GUIDs matched. Independent read-only clones matched the
+original files byte for byte. The received datasets stayed unmounted.
+
+A wrong target ID was refused. A signed but incorrect second GUID left
+the set in local receiving state. A complete pair advanced to local verified
+state. Repeating the successful command refused to overwrite it. The VM,
+ISO and scratch credentials were removed. These checks require a disposable
+VM. Hosted CI exercises rejection of missing and changed staged inputs.
+The trial did not reconstruct a guest or test loss of the source host.
 
 ## Limits and remaining gates
 

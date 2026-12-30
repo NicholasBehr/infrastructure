@@ -81,9 +81,10 @@ not block other deployments. Confirm retention by restoring an older retained pa
 - [ ] Qualify independent witness publication, key custody, point history
   and freshness. Issue short-lived recovery access separately from writers.
   Implement explicit release after fenced import and health checks.
-- [ ] Receive streams into fresh isolated ZFS datasets and attach them through
-  Incus without restoring the old database. Validate new volume and instance
-  identities against a newly authorized binding. Recreate opted-out data empty
+- [x] Receive witnessed test streams into fresh isolated ZFS datasets and
+  verify snapshot GUIDs, read-only state and replay refusal.
+- [ ] Attach recovered data through Incus without restoring the old database.
+  Validate new volume and instance identities against a newly authorized binding. Recreate opted-out data empty
   only when the service supports it. Keep networking and autostart disabled.
 - [ ] Run application and persistence checks offline, fence the prior owner,
   revoke obsolete writer access, establish replacement credentials, verify a

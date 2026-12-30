@@ -122,8 +122,9 @@ For recovery, verify the manifest against the expected deployment and escrow
 record. Verify both image parts and each stream before receiving into fresh,
 isolated datasets. Never receive over live data. The archive format requires
 ZFS on the recovery host. The admin client stages verified files.
-Native receive has been exercised manually in a disposable VM. Automated
-Incus attachment and fenced release remain outstanding.
+The [test receive command](ADMIN.md#receive-into-quarantine-on-a-disposable-test-host)
+restores signed points into isolated ZFS datasets. Automated Incus attachment
+and fenced release remain outstanding.
 
 ## Interrupted operations
 

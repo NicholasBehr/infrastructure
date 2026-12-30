@@ -239,3 +239,32 @@ the stored manifest and completion marker. It rejects missing files, extra
 entries and symbolic links. Repeat verification after moving files and before
 import. None of these commands authorizes a receive, attachment or network
 release. A historical point may predate newer writes. Preserve them separately.
+
+## Receive into quarantine on a disposable test host
+
+This additional test-only step requires an installed Incus test host and
+native ZFS. Use a fresh VM without production storage or networking. Create
+the dedicated parent once on that VM and supply the installed deployment
+ID as the last argument. Keep the witness key pin independent of the staged
+files. Use private, immutable inputs and only trusted, non-recursive full
+filesystem sends made by the runner.
+
+```sh
+zfs create -o canmount=off -o mountpoint=none system/host/recovery
+age -d -i recovery offline.age | admin recovery witness.pub point.json receive recovered vm
+```
+
+The command rechecks the staged pair and the target's test identity. It
+claims a new directory in the ZFS namespace using the manifest SHA-256.
+It receives each protected role with mounting disabled and read-only mode,
+then checks the filesystem, snapshot name, GUID and absence of descendants.
+No force, rollback, overwrite or mount operation is used. A successful
+result names the quarantine dataset. Networking remains disabled.
+
+Inspect the **local** `infrastructure:state` property of the manifest dataset.
+Only a complete set advances from `receiving` to `verified`. A failed import
+can occupy space and blocks replay of the same manifest on this host. Keep
+partial datasets isolated for diagnosis. Use a fresh disposable target for
+another attempt. Verification alone grants no permission to attach, start
+or release a guest. The trial does not provide a sandbox for hostile ZFS
+streams or a production recovery workflow.

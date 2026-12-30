@@ -82,12 +82,20 @@ def exercise_recovery(run, record):
     plan = json.loads(run(*proof, "plan", data=secret))
     assert plan["manifest_sha256"] == valid[1] and not plan["network_release"]
     assert plan["point"] == valid[0] and record["passphrase"] not in json.dumps(plan)
+    run(*proof, "receive", "missing", "vm", data=secret, fail=True)
     run(*proof, "stage", "offline", "recovered", data=secret)
     run(*proof, "verify", "recovered", data=secret)
     for file in ("image", "image.root", "persist.zfs", "recovery.json", "VERIFIED"):
         path = Path("recovered") / file
         saved = path.read_bytes()
         path.write_bytes(saved+b"x")
+        # The sandbox has no host identity or ZFS. Prove the failure came
+        # from staged content verification before any host operation.
+        rejected = subprocess.run([*proof, "receive", "recovered", "vm"],
+                                  input=secret, text=True, capture_output=True)
+        error = {"image": "image fingerprint mismatch", "image.root": "image fingerprint mismatch",
+                 "persist.zfs": "corrupt volume stream"}.get(file, "staged receipt mismatch")
+        assert rejected.returncode and error in rejected.stderr
         run(*proof, "verify", "recovered", data=secret, fail=True)
         path.write_bytes(saved)
     extra = Path("recovered/unexpected")

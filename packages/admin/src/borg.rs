@@ -320,10 +320,11 @@ pub fn witnessed(r: &Recovery, key: &str, record: &str, action: &[&str]) -> Resu
     let raw = signed.body.as_bytes();
     let m = validate(r, point, raw)?;
     let expected = digest(raw);
+    let mut quarantine = None;
     match action {
         ["plan"] => {}
         ["stage", repo, dest] => stage(r, Path::new(repo), point, &expected, Path::new(dest))?,
-        ["verify", dest] => {
+        ["verify", dest] | ["receive", dest, _] => {
             let dir = Path::new(dest);
             check_files(dir, r, &m)?;
             check!(
@@ -331,9 +332,12 @@ pub fn witnessed(r: &Recovery, key: &str, record: &str, action: &[&str]) -> Resu
                     && read(dir.join("recovery.json"))? == raw,
                 "staged receipt mismatch"
             );
+            if let ["receive", _, target] = action {
+                quarantine = Some(receive::quarantine(dir, &m, &expected, target)?);
+            }
         }
         _ => {
-            return Err("expected plan, stage REPOSITORY NEW_DIRECTORY or verify DIRECTORY".into())
+            return Err("expected plan, stage REPOSITORY NEW_DIRECTORY, verify DIRECTORY or receive DIRECTORY TEST_HOST".into())
         }
     }
     println!(
@@ -341,7 +345,7 @@ pub fn witnessed(r: &Recovery, key: &str, record: &str, action: &[&str]) -> Resu
         json!({"action":action[0],"project":r.project,"deployment":r.deployment,
         "service":r.assignment.service,"repository_id":r.repository,"point":point,
         "manifest_sha256":expected,"release":m["release"],"snapshots":m["snapshots"],
-        "network_release":false})
+        "quarantine":quarantine,"network_release":false})
     );
     Ok(())
 }
