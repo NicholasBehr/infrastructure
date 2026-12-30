@@ -268,3 +268,36 @@ partial datasets isolated for diagnosis. Use a fresh disposable target for
 another attempt. Verification alone grants no permission to attach, start
 or release a guest. The trial does not provide a sandbox for hostile ZFS
 streams or a production recovery workflow.
+
+## Reconstruct the offline reference fixture
+
+On a freshly installed, networkless, single-disk test VM use this **instead
+of** the standalone receive step. Create the same quarantine parent first.
+Supply a staged pair, the pinned witness key, the installed test host ID and
+the independently expected full reference image fingerprint. The command
+runs inside the disposable VM. Its local Incus project must be empty.
+
+```sh
+age -d -i recovery offline.age |
+  admin recovery witness.pub point.json reconstruct-reference recovered vm "$fingerprint"
+```
+
+The rehearsal supports only the reference container named `demo`, deployment
+`demo`, with protected persist on fast and data on bulk. It assumes 128 MiB
+shifted filesystem volumes, a 4096 MiB root, one CPU and 512 MiB memory.
+Use trusted test streams and a private scratch directory without concurrent
+writers. Only the test fixture has been qualified for this file copy procedure.
+
+The command performs the witnessed receive, imports the exact image, creates
+a stopped guest without profiles, and populates new Incus-managed volumes
+from read-only snapshot clones. It checks for a new instance UUID, the
+expected image and disk-only devices with autostart disabled. Quarantine
+and clones remain available for inspection. It never starts the guest.
+Failure can leave partial resources or temporary mounts. Inspect them on
+the isolated VM and retry on a fresh VM. Never use a failed result for release.
+
+For a separate offline health test, verify the fence, start the guest and
+supply the original 64-byte synthetic token to `reference-check verify data`
+on stdin. Compare the payload digest with the independent source measurement.
+Do not enroll another token during recovery. No production binding, ownership
+transfer, grant renewal or network release is implemented here.

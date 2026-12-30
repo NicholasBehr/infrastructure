@@ -324,7 +324,7 @@ pub fn witnessed(r: &Recovery, key: &str, record: &str, action: &[&str]) -> Resu
     match action {
         ["plan"] => {}
         ["stage", repo, dest] => stage(r, Path::new(repo), point, &expected, Path::new(dest))?,
-        ["verify", dest] | ["receive", dest, _] => {
+        ["verify", dest] | ["receive", dest, _] | ["reconstruct-reference", dest, _, _] => {
             let dir = Path::new(dest);
             check_files(dir, r, &m)?;
             check!(
@@ -335,10 +335,13 @@ pub fn witnessed(r: &Recovery, key: &str, record: &str, action: &[&str]) -> Resu
             if let ["receive", _, target] = action {
                 quarantine = Some(receive::quarantine(dir, &m, &expected, target)?);
             }
+            if let ["reconstruct-reference", _, target, pin] = action {
+                quarantine = Some(receive::reference::rebuild(
+                    dir, &m, &expected, target, pin,
+                )?);
+            }
         }
-        _ => {
-            return Err("expected plan, stage REPOSITORY NEW_DIRECTORY, verify DIRECTORY or receive DIRECTORY TEST_HOST".into())
-        }
+        _ => return Err("expected plan, stage, verify, receive or reconstruct-reference".into()),
     }
     println!(
         "{}",

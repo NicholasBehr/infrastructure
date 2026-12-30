@@ -16,7 +16,7 @@ These are job durations for that commit. They do not establish cold versus
 warm cache performance. [Run 52838221747](https://github.com/NicholasBehr/infrastructure/actions/runs/52838221747)
 passed all four jobs at `709102d` after the revocation fix.
 All four hosted jobs passed at `d4a4587` with the fleet check enabled and at
-`3df3ab3` with witnessed recovery.
+`3df3ab3` with witnessed recovery. All four passed at `e4ec74b` with native receive.
 
 A temporary copy of the baseline changed only fixture retention from seven to
 eight daily points. The three artifact check derivations stayed identical.
@@ -31,7 +31,7 @@ selection, not cache transfer or wall-clock savings.
 | Fresh installation | Two offline Incus host VM installations and booted closure checks | Physical disks, Secure Boot, gateway routing |
 | Normal upgrade | Real encrypted Borg repository with simulated Incus and ZFS, plus a separate real offline root rebuild | One run combining restricted SSH, native datasets and real guest health |
 | Interrupted upgrade | Fault injection around backup, rebuild, health and network release | Power interruption at each durable phase in a disposable host |
-| Host loss | Separate storage drill below and ledger-independent recovery of runner archives | Reconstruct the guest on the replacement host without manual file copying |
+| Host loss | Separate storage drill below and ledger-independent recovery of runner archives | Use the scheduled runner and a replacement grant, then repeat with excluded data |
 | Reassignment | Restricted SSH writer revocation tested separately | Fence the former owner and verify the new guest is the only active identity |
 | Rollback | Recover both versions from one repository with independent escrow | Restore while preserving newer writes and prove the selected version stays held |
 
@@ -149,6 +149,41 @@ state. Repeating the successful command refused to overwrite it. The VM,
 ISO and scratch credentials were removed. These checks require a disposable
 VM. Hosted CI exercises rejection of missing and changed staged inputs.
 The trial did not reconstruct a guest or test loss of the source host.
+
+## Protected reference recovery after source deletion
+
+Two successive blank 14 GiB single-disk VMs each used two CPUs, 3 GiB RAM,
+no NIC, the Incus ISO and the same test deployment ID. The source ran the
+reference image at `e4ec74b` with fingerprint
+`b7cfc0fd236446675d81cd41bb665f3078cd0c499397d36c809c0634b2a3cc9f`.
+Both fast persist and bulk data were Incus-managed 128 MiB shifted custom
+filesystems. The offline application enrolled a synthetic credential.
+After shutdown the fixture created Incus snapshots and sent 48,512 and
+8,456,776 bytes respectively. The original snapshot GUIDs were
+17601189513616358802 and 15302654945825513849.
+
+The fixture archived those streams and the split image in disposable local
+Borg, signed the exact test manifest and moved the ledger aside. The staged
+point preceded source VM deletion. The source VM was confirmed absent
+before creating the replacement. The new host received only staged material,
+test escrow and witness inputs. Its fresh Incus database had no guests.
+
+The reconstruction command took 15.09 s including staged verification,
+receive, image import and attachment. The stopped guest had a new UUID,
+no profiles or NICs and autostart disabled. After explicit startup the
+original token passed verification without enrollment. The 8 MiB random
+payload retained SHA-256
+`dbdfd7e7df623192d9a0ea44f2ec460981d4e9be214dcc43b07aea8d9bb5a35a`.
+After stopping the guest and rebooting the host it remained stopped.
+Both checks passed again after explicit startup.
+
+A second capture from the rebuilt guest produced another 8,505,288 bytes
+of native streams. Both points were independently staged again and verified
+from the same Borg repository. The two VMs, ISO, local repository and
+scratch credentials were removed. Overall downtime, peak storage and loss
+window were not measured. The capture and witness were test fixtures.
+This did not exercise the scheduled writer, independent signer custody,
+production reassignment, excluded data or network release.
 
 ## Limits and remaining gates
 

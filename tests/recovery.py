@@ -6,7 +6,8 @@ from pathlib import Path
 import subprocess
 
 
-def point(record, repo, number, corrupt=False, guids=None):
+def point(record, repo, number, corrupt=False, guids=None, *, instance="offline",
+          uuid="12345678-1234-1234-1234-123456789012", revision="c"*64):
     def archive(name, *files):
         subprocess.run(["borg", "create", "--files-cache=disabled", f"{repo}::{name}", *files],
                        env=dict(os.environ, BORG_BASE_DIR=str(Path("borg-client").absolute()),
@@ -25,10 +26,10 @@ def point(record, repo, number, corrupt=False, guids=None):
     hashes = {file: digest(Path(file).read_bytes()) for file in files}
     if corrupt:
         hashes["persist.zfs"] = "0" * 64
-    release = dict(image=fp, revision="c" * 64, version="1.0.0")
-    scope = dict(deployment=record["deployment"], host=record["host"], instance="offline",
+    release = dict(image=fp, revision=revision, version="1.0.0")
+    scope = dict(deployment=record["deployment"], host=record["host"], instance=instance,
                  service=record["assignment"]["service"], repository_id=record["repository"],
-                 uuid="12345678-1234-1234-1234-123456789012", service_id="d"*32,
+                 uuid=uuid, service_id="d"*32,
                  volumes={r:dict(pool="fast" if r=="persist" else "bulk", backup=True) for r in roles})
     snapshots = [dict(snapshot=name, role=r, guid=(guids or {}).get(r, i+1),
                       pool=scope["volumes"][r]["pool"], volume=record["deployment"]+"-"+r)
@@ -85,6 +86,12 @@ def exercise_recovery(run, record):
     run(*proof, "receive", "missing", "vm", data=secret, fail=True)
     run(*proof, "stage", "offline", "recovered", data=secret)
     run(*proof, "verify", "recovered", data=secret)
+    # A signed recovery point alone cannot turn another deployment into
+    # the isolated reference fixture. Reject it before consulting the host.
+    for pin in ("0"*64, plan["release"]["image"]):
+        rejected = subprocess.run([*proof, "reconstruct-reference", "recovered", "vm", pin],
+                                  input=secret, text=True, capture_output=True)
+        assert rejected.returncode and "unexpected reference recovery plan" in rejected.stderr
     for file in ("image", "image.root", "persist.zfs", "recovery.json", "VERIFIED"):
         path = Path("recovered") / file
         saved = path.read_bytes()

@@ -123,8 +123,9 @@ record. Verify both image parts and each stream before receiving into fresh,
 isolated datasets. Never receive over live data. The archive format requires
 ZFS on the recovery host. The admin client stages verified files.
 The [test receive command](ADMIN.md#receive-into-quarantine-on-a-disposable-test-host)
-restores signed points into isolated ZFS datasets. Automated Incus attachment
-and fenced release remain outstanding.
+restores signed points into isolated ZFS datasets. The test client can
+[reconstruct the reference fixture](ADMIN.md#reconstruct-the-offline-reference-fixture)
+in a fresh Incus database. General attachment and network release remain open.
 
 ## Interrupted operations
 

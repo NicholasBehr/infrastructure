@@ -1,3 +1,4 @@
+pub mod reference;
 // Test-only quarantine. Never import over an Incus dataset or mount recovered data.
 use super::*;
 use std::io::{Seek, SeekFrom};
