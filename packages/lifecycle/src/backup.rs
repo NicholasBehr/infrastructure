@@ -15,8 +15,6 @@ struct Endpoint {
     user: String,
     port: u16,
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Registry {
     endpoint: Endpoint,
     deployments: Vec<Scope>,
@@ -51,6 +49,50 @@ fn save(path: &Path, data: &Value) -> Result<()> {
 fn nanos() -> Result<u128> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos())
 }
+// Require a dedicated, private encrypted spool. A missing mount must never
+// silently redirect a send stream onto the host root filesystem.
+fn spool(instance: &str) -> Result<tempfile::TempDir> {
+    const MOUNT: &str = "/var/lib/incus-backup/staging";
+    let dir = root().join(&MOUNT[1..]);
+    let table = fs::read_to_string(root().join("proc/self/mountinfo"))?;
+    let mut mounts = table
+        .lines()
+        .filter(|line| line.split_whitespace().nth(4) == Some(MOUNT));
+    let entry = mounts.next().ok_or("backup spool not mounted")?;
+    let (_, right) = entry.split_once(" - ").ok_or("invalid spool mount")?;
+    let mut fsinfo = right.split_whitespace();
+    require!(
+        mounts.next().is_none()
+            && entry.split_whitespace().nth(3) == Some("/")
+            && fsinfo.next() == Some("zfs")
+            && dir.canonicalize()? == dir,
+        "unsafe spool mount"
+    );
+    let dataset = fsinfo.next().ok_or("missing spool dataset")?;
+    require!(
+        dataset.starts_with("system/host/")
+            && !dataset.contains('@')
+            && matches!(
+                zfs(&["get", "-Hp", "-o", "value", "encryption", dataset])?.as_str(),
+                "aes-128-ccm"
+                    | "aes-192-ccm"
+                    | "aes-256-ccm"
+                    | "aes-128-gcm"
+                    | "aes-192-gcm"
+                    | "aes-256-gcm"
+            ),
+        "encrypted backup spool required"
+    );
+    private(&dir)?;
+    let target = dir.join(instance);
+    private(&target)?;
+    require!(
+        target.metadata()?.dev() == dir.metadata()?.dev()
+            && fs::read_dir(&target)?.next().is_none(),
+        "unexpected or interrupted backup staging"
+    );
+    Ok(tempfile::tempdir_in(target)?)
+}
 fn check_space(path: &Path, mib: u64) -> Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let p = std::ffi::CString::new(path.as_os_str().as_bytes())?;
@@ -64,14 +106,14 @@ fn check_space(path: &Path, mib: u64) -> Result<()> {
         u128::from(info.f_bavail) * u128::from(info.f_frsize)
     };
     require!(
-        free >= (u128::from(mib) * 2 + 128) * 1048576,
+        free >= (u128::from(mib) + 128) * 1048576,
         "insufficient spool space for backup and verification"
     );
     Ok(())
 }
-fn supplied() -> Result<Registry> {
+fn supplied() -> Result<(Registry, Runtime)> {
     let etc = root().join("etc/infrastructure");
-    let registry: Registry = serde_json::from_slice(&read(&etc.join("backups.json"))?)?;
+    let (registry, runtime) = Runtime::load()?;
     let identity = fs::read_to_string(etc.join("identity"))?;
     let mut used = BTreeSet::new();
     for s in &registry.deployments {
@@ -89,7 +131,7 @@ fn supplied() -> Result<Registry> {
             require!(used.insert((i, key)), "duplicate backup identity");
         }
     }
-    Ok(registry)
+    Ok((registry, runtime))
 }
 impl Scope {
     fn live(&self) -> Result<(Release, State)> {
@@ -156,8 +198,7 @@ impl Scope {
             let j: Journal = serde_json::from_slice(&read(&lifecycle)?)?;
             require!(j.phase == Phase::Committed, "lifecycle unresolved");
         }
-        let repo = Repository::open(self, endpoint)?;
-        let stage = tempfile::tempdir_in(journals())?;
+        let stage = spool(&self.instance)?;
         let expected: u64 = self
             .volumes
             .values()
@@ -165,6 +206,7 @@ impl Scope {
             .map(|v| u64::from(v.size_mib))
             .sum();
         check_space(stage.path(), expected)?;
+        let repo = Repository::open(self, endpoint)?;
         repo.image(stage.path(), &release.image)?;
         self.check(&release, state)?;
         check_space(stage.path(), expected)?;
@@ -248,6 +290,7 @@ impl Scope {
             files.push(path);
         }
         let digest = repo.publish(stage.path(), &point, record.clone(), &files)?;
+        stage.close()?;
         record["manifest_sha256"] = json!(digest);
         record["phase"] = json!("verified");
         save(pending, &record)?;
@@ -342,8 +385,7 @@ impl Scope {
     }
 }
 fn capture_all(action: &str) -> Result<()> {
-    let registry = supplied()?;
-    let runtime = Runtime::load(&registry)?;
+    let (registry, runtime) = supplied()?;
     let guests = list(&["list", "local:", "--project", "prod", "--format", "json"])?;
     let mut names: BTreeSet<_> = registry
         .deployments
@@ -433,15 +475,14 @@ pub fn run(args: &[&str]) -> Result<()> {
         !pending.try_exists()?,
         "unresolved backup or lifecycle incident"
     );
-    let registry = supplied()?;
+    let (registry, runtime) = supplied()?;
     let scope = registry
         .deployments
         .iter()
         .find(|s| s.instance == id)
         .ok_or("unregistered instance")?;
-    let runtime = Runtime::load(&registry)?;
     if args[0] == "retention-plan" {
-        return retention::report(scope, &runtime.policy(scope)?);
+        return retention::report(scope, runtime.policy(scope)?);
     }
     if args.len() == 2 {
         let mut window = None;

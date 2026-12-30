@@ -13,7 +13,8 @@ artifact-reference checks passed sequentially. [GitHub Actions run 52834568963](
 passed all four jobs at `60536d6`. Validation took 6m43s. The gateway, Incus
 and reference jobs ran in parallel and took 1m50s, 3m08s and 2m34s respectively.
 These are job durations for that commit. They do not establish cold versus
-warm cache performance.
+warm cache performance. [Run 52838221747](https://github.com/NicholasBehr/infrastructure/actions/runs/52838221747)
+passed all four jobs at `709102d` after the revocation fix.
 
 A temporary copy of the baseline changed only fixture retention from seven to
 eight daily points. The three artifact check derivations stayed identical.
@@ -82,9 +83,33 @@ new protected set. No live credentials or hosted repositories are involved.
 6. Remove the task-owned VMs, container, ISO, volumes and image. A final
    inventory check found no corresponding resources.
 
+## Concurrent writer check
+
+Two host fixtures run the Rust runner against separate deployments of the
+reference service. They use distinct grants, repositories and SSH keys on
+one synthetic provider with sshd over pipes. A swapped key and a revoked
+writer fail before shutdown. The other host completes another capture.
+The disaster credential recovers both original points after revocation.
+Incus and ZFS are simulated in this check.
+
+## Encrypted staging trial
+
+A fresh single-disk Incus host VM used an AES-256-GCM ZFS staging dataset
+and a 128 MiB declared protected volume. A missing mount, a 192 MiB staging
+quota and leftover files each blocked capture before shutdown. With a 512 MiB
+quota, capture of 32 MiB random content took 5.39 seconds. Staging was empty
+after success. The admin client recovered a 33,680,880-byte stream from local
+append-only Borg. Manual receive into a fresh isolated dataset preserved the
+snapshot GUID and payload hash. The disposable VM and ISO were removed.
+
+This trial used the fixture runner with synthetic Incus responses and an
+adapter for native ZFS snapshots. It used real ZFS send and receive. It
+preceded the change to the enrollment schema. Capture duration includes
+local verification and does not measure downtime or remote transfer.
+
 ## Limits and remaining gates
 
-The drill joined separate storage and guest tests manually. It did not run
+The earlier two-machine drill joined separate storage and guest tests manually. It did not run
 the production runner against native Incus custom volumes, recreate a guest
 inside the replacement host, preserve a real guest identity or perform network
 release. The test manifest was constructed by the fixture. A production

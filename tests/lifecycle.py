@@ -20,6 +20,7 @@ def simulate():
     row = json.loads(state.read_text())
     cfg, devices = row["expanded_config"], row["expanded_devices"]
     plan = json.loads(Path("etc/infrastructure/lifecycle/demo.json").read_text())
+    deployment = plan["deployment"]
     fault = Path("fault").read_text()
     journal = Path("var/lib/infrastructure-lifecycle/demo/current.json")
     logs = Path("calls")
@@ -65,14 +66,21 @@ def simulate():
             sys.exit(child.returncode)
     if tool == "zfs":
         dataset = args[-1]
-        role = dataset.split("prod_demo-")[-1].split("@")[0]
+        if args[-2]=="encryption":
+            assert dataset=="system/host/staging"
+            print("off" if fault=="unencrypted" else "aes-256-gcm")
+            return
+        role = dataset.split("prod_"+deployment+"-")[-1].split("@")[0]
         value = plan["volumes"][role]["guid"]
         if args[0]=="send":
             assert "@snapshot-backup-guests-" in dataset
             assert row["status"]=="Running" or fault=="stopped"
             if fault=="stream-failure":
                 sys.exit(1)
-            print("synthetic stream "+role)
+            if fault=="fleet":
+                print(deployment+" stream "+role)
+            else:
+                print("synthetic stream "+role)
         elif args[0]=="list" and "-r" in args:
             print(dataset)
         elif args[0] == "list":
@@ -110,8 +118,8 @@ def simulate():
         print(json.dumps([dict(name=p,status="Created",driver="zfs",config=dict(source="system/incus/"+p))
                           for p in ("fast","bulk")]))
     elif args[:3] == ["storage","volume","list"]:
-        print(json.dumps([dict(name="demo-"+role,type="custom",project="prod",content_type="filesystem",
-                               used_by=["/1.0/instances/demo?project=prod"]+([] if fault!="shared" else ["other"]),
+        print(json.dumps([dict(name=deployment+"-"+role,type="custom",project="prod",content_type="filesystem",
+                               used_by=["/1.0/instances/"+plan["instance"]+"?project=prod"]+([] if fault!="shared" else ["other"]),
                                config=dict(size=str(v["size_mib"])+"MiB"))
                           for role,v in plan["volumes"].items() if "local:"+v["pool"] == args[3]]))
     elif args[:3] == ["storage","volume","snapshot"]:
@@ -209,7 +217,8 @@ def repository(base,request,commands):
     assert grant["repository"]=="test-"+request["repository_id"]
     for key in ("before","after"):
         request[key]["image"]=hashlib.sha256(b"metadata"+request[key]["version"].encode()).hexdigest()
-    scope={k:v for k,v in request.items() if k not in ("before","after","issued","expires","generation")}
+    scope = {k:request[k] for k in ("deployment","uuid","network","service_id","repository_id")}
+    scope["guids"] = {role:v["guid"] for role,v in request["volumes"].items()}
     config=dict(endpoint=dict(host="fixture.invalid",user="fixture",port=22),deployments=[scope])
     (base/"etc/infrastructure/backups.json").write_text(json.dumps(config))
     writer=base/"run/infrastructure-backup/demo.json"
@@ -226,6 +235,10 @@ def verify_backup(base,commands,request,borg,apply):
         result=subprocess.run([runner,*(args or ["capture","demo"])],capture_output=True,text=True,
                               env=dict(os.environ,FIXTURE_ROOT=str(base)))
         assert (result.returncode==0)==ok,result.stderr
+    mount=base/"proc/self/mountinfo"
+    mount.parent.mkdir(parents=True)
+    staging=base/"var/lib/incus-backup/staging"
+    staging.mkdir(parents=True,mode=0o700)
     registry=base/"etc/infrastructure/backups.json"
     original=registry.read_text()
     runtime=registry.with_name("runtime.json")
@@ -234,10 +247,29 @@ def verify_backup(base,commands,request,borg,apply):
         backup=dict(windows=["night"],retention=dict(last=3)))
     inventory=dict(schema=1,project="prod",id="metal",system="incus",hostname="host",backupConnections=1,guests=dict(demo=guest))
     runtime.write_text(json.dumps(inventory))
+    mount.write_text("")
+    capture(False)
+    mount.write_text("10 1 0:10 / /var/lib/incus-backup/staging rw - zfs system/host/staging rw\n")
+    (base/"fault").write_text("unencrypted")
+    capture(False)
+    (base/"fault").write_text("real-borg")
+    (staging/"demo").mkdir(mode=0o700)
+    leftover=staging/"demo/interrupted"
+    leftover.write_text("inspect")
+    capture(False)
+    assert leftover.read_text()=="inspect"
+    leftover.unlink()
     registry.write_text(original.replace(request["repository_id"],"0"*64))
     capture(False)
     assert "incus stop" not in (base/"calls").read_text()
     config=json.loads(original)
+    config["deployments"][0]["cpu"]=32
+    registry.write_text(json.dumps(config))
+    capture(False)
+    config=json.loads(original)
+    del config["deployments"][0]["guids"]["data"]
+    registry.write_text(json.dumps(config))
+    capture(False)
     config["deployments"]=[]
     registry.write_text(json.dumps(config))
     capture(False,"capture-all")
@@ -282,8 +314,6 @@ def verify_backup(base,commands,request,borg,apply):
     for field in ("config","expanded_config"):
         row[field].pop("user.service.data-backup")
     config=json.loads(original)
-    config["deployments"][0]["volumes"]["data"]["backup"]=True
-    config["deployments"][0]["upgrade"]="manual"
     for field in ("config","expanded_config"):
         row[field]["user.infrastructure.upgrade"]="manual"
     guest["upgrade"]="manual"
@@ -312,6 +342,7 @@ def verify_backup(base,commands,request,borg,apply):
     (base/"fault").write_text("stream-failure")
     capture(False)
     assert json.loads((journals/"demo.pending").read_text())["phase"]=="captured"
+    assert not list((staging/"demo").iterdir())
     assert json.loads(state.read_text())["status"]=="Running"
     previous=(base/"calls").read_text()
     capture(False)
@@ -430,6 +461,11 @@ def trial(fault):
             apply(False)
             assert previous==status()
         print(fault, "passed", flush=True)
+
+if len(sys.argv)>2:
+    import runpy
+    runpy.run_path(sys.argv[2])["exercise"](Path(binary).with_name("backup-guests"),script,plan)
+    sys.exit(0)
 
 for case in ("real-borg","ok","root-snapshot","tamper","expired","test-scope","downgrade","ephemeral","shared","backup-failure",
              "no-lock","no-receipt","incomplete","crash","unhealthy","newer-snapshot","replaced",

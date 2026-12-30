@@ -58,9 +58,9 @@ impl std::ops::Deref for Plan {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scope {
-    schema: u32,
-    project: String,
-    repository: String,
+    pub schema: u32,
+    pub project: String,
+    pub repository: String,
     pub service_id: String,
     pub repository_id: String,
     pub host: String,

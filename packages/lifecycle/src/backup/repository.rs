@@ -91,20 +91,27 @@ impl Repository {
         );
         let rsh=format!("{} -F /dev/null -oBatchMode=yes -oIdentitiesOnly=yes -oIdentityAgent=none -oStrictHostKeyChecking=yes -oGlobalKnownHostsFile=/dev/null -oUserKnownHostsFile={} -i {}",env!("SSH"),known.display(),key.display());
         #[cfg(feature = "fixture")]
-        let address = {
+        let (address, rsh) = {
             require!(
                 host.host == "fixture.invalid" && address.starts_with("ssh://"),
                 "fixture requires local storage"
             );
-            let path = root().join(writer.locator);
-            require!(
-                path.canonicalize()? == path
-                    && fs::read_to_string(path.join("config"))?
-                        .lines()
-                        .any(|l| l == "append_only = 1"),
-                "unsafe test repository"
-            );
-            path.to_str().ok_or("bad fixture path")?.to_owned()
+            let proxy = root().join("ssh-pipe");
+            if proxy.try_exists()? {
+                // The fixture server is an isolated sshd -i process on pipes.
+                // Never fall through to the network for a test repository.
+                (address, format!("{rsh} -oProxyCommand={}", proxy.display()))
+            } else {
+                let path = root().join(writer.locator);
+                require!(
+                    path.canonicalize()? == path
+                        && fs::read_to_string(path.join("config"))?
+                            .lines()
+                            .any(|l| l == "append_only = 1"),
+                    "unsafe test repository"
+                );
+                (path.to_str().ok_or("bad fixture path")?.to_owned(), rsh)
+            }
         };
         let cache = root()
             .join("var/lib/incus-backup/clients")
@@ -127,7 +134,7 @@ impl Repository {
         );
         Ok(repo)
     }
-    fn borg(&self, dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    fn spawn(&self, dir: &Path, args: &[&str]) -> Result<std::process::Child> {
         let mut child = Command::new(env!("BORG"))
             .env_clear()
             .env("HOME", &self.cache)
@@ -146,7 +153,10 @@ impl Repository {
             .take()
             .unwrap()
             .write_all(self.password.as_bytes())?;
-        let out = child.wait_with_output()?;
+        Ok(child)
+    }
+    fn borg(&self, dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
+        let out = self.spawn(dir, args)?.wait_with_output()?;
         if !out.status.success() {
             return Err(format!("Borg {} failed", args[0]).into());
         }
@@ -159,13 +169,24 @@ impl Repository {
         self.borg(dir, &args)?;
         Ok(())
     }
-    fn restore(&self, dir: &Path, id: &str, files: &[&str]) -> Result<tempfile::TempDir> {
-        let tmp = tempfile::tempdir_in(dir)?;
+    // Read each member directly into the digest. No restored copy or archive
+    // file names are materialized on the host.
+    fn readback(&self, dir: &Path, id: &str, files: &[&str]) -> Result<String> {
         let target = format!("{}::{id}", self.address);
-        let mut args = vec!["extract", &target];
-        args.extend(files);
-        self.borg(tmp.path(), &args)?;
-        Ok(tmp)
+        let mut hash = Sha256::new();
+        for file in files {
+            let mut child = self.spawn(dir, &["extract", "--stdout", &target, file])?;
+            let bytes = std::io::copy(
+                &mut child.stdout.take().ok_or("missing Borg output")?,
+                &mut hash,
+            );
+            let status = child.wait()?;
+            require!(
+                status.success() && bytes? > 0,
+                "Borg readback failed or empty"
+            );
+        }
+        Ok(format!("{:x}", hash.finalize()))
     }
     pub fn image(&self, dir: &Path, fp: &str) -> Result<()> {
         let id = format!("image-{fp}");
@@ -197,9 +218,8 @@ impl Repository {
             );
             self.archive(tmp.path(), &id, &files)?;
         }
-        let restored = self.restore(dir, &id, &files)?;
         require!(
-            digest(restored.path(), &files)? == fp,
+            self.readback(dir, &id, &files)? == fp,
             "image recovery mismatch"
         );
         Ok(())
@@ -218,10 +238,9 @@ impl Repository {
         let data = format!("streams-{point}");
         self.archive(dir, &data, &parts)?;
         {
-            let restored = self.restore(dir, &data, &parts)?;
             for path in &parts {
                 require!(
-                    manifest["sha256"][*path] == digest(restored.path(), &[path])?,
+                    manifest["sha256"][*path] == self.readback(dir, &data, &[path])?,
                     "stream recovery mismatch"
                 );
             }
@@ -234,11 +253,11 @@ impl Repository {
         let bytes = serde_json::to_vec(&manifest)?;
         fs::write(dir.join("recovery.json"), &bytes)?;
         self.archive(dir, point, &["recovery.json"])?;
-        let restored = self.restore(dir, point, &["recovery.json"])?;
+        let expected = format!("{:x}", Sha256::digest(&bytes));
         require!(
-            read(&restored.path().join("recovery.json"))? == bytes,
+            self.readback(dir, point, &["recovery.json"])? == expected,
             "manifest recovery mismatch"
         );
-        Ok(format!("{:x}", Sha256::digest(&bytes)))
+        Ok(expected)
     }
 }

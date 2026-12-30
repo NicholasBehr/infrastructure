@@ -1,0 +1,155 @@
+"""Two isolated runner roots, one restricted SSH provider and independent escrow."""
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import copy
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+def exercise(runner, script, plan):
+    shell, wrapper, env = sys.argv[3:]
+    assert os.getuid() != 0
+    with tempfile.TemporaryDirectory() as work:
+        base = Path(work)
+        storage = base / "provider"
+
+        def call(*args, data=None):
+            return subprocess.check_output(args, cwd=base, input=data,
+                                           stderr=subprocess.DEVNULL, timeout=60)
+
+        def write(path, value):
+            path.write_text(json.dumps(value))
+
+        def load(path):
+            return json.loads(path.read_text())
+
+        for key in ("signer", "server"):
+            call("ssh-keygen", "-qt", "ed25519", "-N", "", "-f", key)
+        for identity in ("disaster", "east", "west"):
+            call("age-keygen", "-o", identity)
+        deployments = {"east": "office", "west": "home"}
+        assignment = dict(service="reference", protected=["persist"])
+        plans = {host: dict(provisioning=dict(schema=1, project="test", id=host,
+                    system="incus", hostname=host, guests={name:assignment}))
+                 for host, name in deployments.items()}
+        write(base/"plans", plans)
+        call("admin", "init", storage, "disaster", "signer")
+        uid, gid = os.getuid(), os.getgid()
+        (base/"passwd").write_text(f"fixture:x:{uid}:{gid}::{storage}:{shell}\n")
+        (base/"group").write_text(f"fixture:x:{gid}:\n")
+        (base/"sshd.conf").write_text(f"""HostKey {base}/server
+AuthorizedKeysFile {storage}/authorized_keys
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthenticationMethods publickey
+AllowUsers fixture
+UsePAM no
+""")
+        credentials = {}
+        for index, (host, name) in enumerate(deployments.items(), 1):
+            recipient = call("age-keygen", "-y", host).decode().strip()
+            call("admin", "pair", storage, "plans", host, recipient, "signer")
+            call("admin", "provision", storage, "plans", "signer", name)
+            signed = load(storage/f"hosts/{host}.json")
+            cipher = json.loads(signed["body"])["records"][name]
+            grant = json.loads(call("age", "-d", "-i", host, data=cipher.encode()))["grant"]
+            writer = json.loads(grant["writer"].removeprefix("test-"))
+            assert writer["host"] == host and writer["deployment"] == name
+            credentials[host] = writer
+            root = base/f"host-{host}"
+            (root/"proc/self").mkdir(parents=True)
+            (root/"proc/self/mountinfo").write_text("10 1 0:10 / /var/lib/incus-backup/staging rw - zfs system/host/staging rw\n")
+            (root/"var/lib/incus-backup/staging").mkdir(parents=True,mode=0o700)
+            tools = root/"run/current-system/sw/bin"
+            tools.mkdir(parents=True)
+            for tool in ("incus", "zfs"):
+                (tools/tool).symlink_to(script)
+            etc = root/"etc/infrastructure"
+            (etc/"lifecycle").mkdir(parents=True)
+            (etc/"identity").write_text(f"prod {host} incus {host} -")
+            (etc/"backup_known_hosts").write_text("fixture.invalid "+(base/"server.pub").read_text())
+            proxy = root/"ssh-pipe"
+            proxy.write_text(f"""#!{shell}
+exec {env} LD_PRELOAD={wrapper} NSS_WRAPPER_PASSWD={base}/passwd NSS_WRAPPER_GROUP={base}/group {shutil.which('sshd')} -i -e -f {base}/sshd.conf
+""")
+            proxy.chmod(0o700)
+            cred = root/f"run/infrastructure-backup/{name}.json"
+            cred.parent.mkdir(mode=0o700)
+            write(cred, writer)
+            cred.chmod(0o600)
+            request = copy.deepcopy(plan)
+            request.update(host=host, deployment=name, instance=name, service_id=str(index)*32,
+                           uuid=f"12345678-1234-1234-1234-{index:012}", repository_id=writer["repository_id"])
+            request["before"]["image"] = hashlib.sha256(b"metadata1.0.0").hexdigest()
+            request["volumes"]["persist"]["guid"] = 10 + index
+            request["volumes"]["data"]["guid"] = 20 + index
+            write(etc/"lifecycle/demo.json", request)
+            scope = {k:request[k] for k in ("deployment","uuid","network","service_id","repository_id")}
+            scope["guids"] = {role:v["guid"] for role,v in request["volumes"].items()}
+            write(etc/"backups.json", dict(endpoint=dict(host="fixture.invalid",user="fixture",port=22),
+                                           deployments=[scope]))
+            guest = dict(name=name,host=host,service="reference",upgrade="patch",cpu=1,
+                         memoryMiB=512,rootMiB=4096,backup=dict(windows=["night"],retention=dict(last=2)),
+                         volumes=dict(persist=dict(pool="fast",sizeMiB=128),
+                                      data=dict(pool="bulk",sizeMiB=256,backup=False)))
+            write(etc/"runtime.json", dict(schema=1,project="prod",id=host,system="incus",
+                                            hostname=host,backupConnections=1,guests={name:guest}))
+            config = {"volatile.uuid":request["uuid"],"volatile.base_image":request["before"]["image"],
+                      "user.service.revision":request["before"]["revision"],"user.infrastructure.version":"1.0.0",
+                      "user.infrastructure.host":host,"user.infrastructure.deployment":name,
+                      "user.infrastructure.service":"reference","user.infrastructure.upgrade":"patch",
+                      "user.service.data-backup":"false","limits.cpu":"1","limits.memory":"512MiB","boot.autostart":"true"}
+            disks = {"root":dict(type="disk",path="/",pool="fast",size="4096MiB"),
+                     "eth0":dict(type="nic",network="br0",name="eth0")}
+            for role, volume in request["volumes"].items():
+                disks[role] = dict(type="disk",path="/"+role,pool=volume["pool"],source=name+"-"+role)
+            write(root/"state", dict(name=name,project="prod",type="container",ephemeral=False,profiles=[],
+                                     status="Running",snapshots=None,config=config,expanded_config=config,
+                                     devices=disks,expanded_devices=disks))
+            (root/"fault").write_text("fleet")
+
+        assert credentials["east"]["repository_id"] != credentials["west"]["repository_id"]
+
+        def capture(host, success):
+            root = base/f"host-{host}"
+            calls = root/"calls"
+            previous = calls.read_text() if calls.exists() else ""
+            result = subprocess.run([runner, "capture-all"], env=dict(os.environ, FIXTURE_ROOT=str(root)),
+                                    timeout=120, capture_output=True, text=True)
+            assert (result.returncode == 0)==success, (host,result.stderr[:300])
+            if not success:
+                assert "Borg info failed" in result.stderr, result.stderr[:300]
+                assert "incus stop" not in calls.read_text()[len(previous):]
+                return
+            name = deployments[host]
+            journals = root/"var/lib/incus-backup/journals"
+            point = load(journals/f"{name}.latest")
+            receipt = load(journals/f"prod-{name}-{point}/state.json")
+            assert receipt["phase"]=="cleaned" and receipt["scope"]["host"]==host
+            return point, receipt["manifest_sha256"]
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = {host:pool.submit(capture,host,True) for host in deployments}
+            original = {host:job.result() for host,job in first.items()}
+            # Give the wrong writer the correct repository ID and passphrase.
+            key = base/"host-east/run/infrastructure-backup/office.json"
+            write(key, dict(credentials["east"],private_key=credentials["west"]["private_key"]))
+            capture("east",False)
+            write(key, credentials["east"])
+            call("admin","revoke-writer",storage,"signer","office")
+            denied = pool.submit(capture,"east",False)
+            sibling = pool.submit(capture,"west",True)
+            denied.result()
+            assert sibling.result()[0] != original["west"][0]
+
+        for host,name in deployments.items():
+            deployment = storage/"deployments"/name
+            secret = call("age","-d","-i","disaster",deployment/"recovery.age")
+            call("admin","recover-point",deployment/"repository",*original[host],"restore-"+name,data=secret)
+            assert (base/f"restore-{name}/persist.zfs").read_text()==name+" stream persist\n"
+        print("concurrent hosts, SSH isolation, revocation and historical recovery passed",flush=True)

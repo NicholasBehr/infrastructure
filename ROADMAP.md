@@ -44,15 +44,17 @@ rebuilds all affected targets. No production secrets enter pull request jobs.
 
 ### 1. Close the backup contract
 
-- [ ] Separate backup eligibility from upgrade policy. Manual deployments must
-  back up normally. Derive registry and protected volumes from verified inventory
-  plus enrollment bindings. Avoid a second hand-maintained source of truth.
+- [x] Allow manual-upgrade deployments to back up. Derive the registry and
+  protected volumes from installed inventory plus enrollment bindings.
+- [ ] Connect authenticated inventory delivery and grant installation.
+- [x] Exercise concurrent captures, revocation and historical recovery over
+  restricted SSH for two host fixtures running the same service.
 - [ ] Honor backup windows, missed executions, retention and host connection
   budgets across scheduled and upgrade captures. Bound total writers by provider
-  capacity. Use independent per-deployment locks. Test two hosts and two instances
-  of one service with separate repositories.
-- [ ] Check available staging capacity and encryption before shutdown. Measure
-  full send and verification at realistic sizes. Evaluate streaming or bounded
+  capacity. Use independent per-deployment locks.
+- [x] Check staging capacity and encryption before shutdown. Reject leftovers
+  and stream readback without a second full copy.
+- [ ] Provision and unlock staging during setup. Measure full send and verification at realistic sizes. Evaluate streaming or bounded
   staging if full readback exceeds the budget. Handle interrupted staging safely.
 - [ ] Keep every referenced image and recovery pair. Separate retention decisions
   from privileged compaction. Preserve the latest complete shutdown set until its

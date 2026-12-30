@@ -10,11 +10,16 @@ Two copies of the same service need different repositories and writer grants.
 
 Install a trusted, root-controlled registry at `/etc/infrastructure/backups.json`.
 Its `endpoint` object has `host`, `user` and a numeric `port`. Its `deployments`
-array uses the [upgrade scope](PRODUCTION.md#approval) for each local assignment.
-Omit generation, issued, expires, before and after. The registry binds deployment,
-host, service, instance, UUID, resource policy, dataset GUIDs, repository ID and
-escrowed service ID. The runner verifies the installed identity and reads release
-pins from the live instance. Rotation also requires a matching signed upgrade.
+array contains one binding per local deployment. Each binding has exactly
+`deployment`, `network`, `service_id`, `repository_id`, `uuid` and `guids`.
+The UUID identifies the instance. The GUID map binds each declared role to
+its numeric ZFS filesystem GUID, including data excluded from offsite backup.
+The runner joins these bindings to the installed runtime inventory by deployment
+ID. Placement, service, instance name, resources, volume policy, schedule,
+retention and upgrade eligibility come from that inventory. Regenerate old
+full-scope registries before testing. Extra binding fields are rejected.
+The runner checks installed host identity and live release pins. Rotation
+also requires a matching signed upgrade.
 
 The receiver must materialize the corresponding writer JSON as
 `/run/infrastructure-backup/DEPLOYMENT.json` on private volatile storage,
@@ -86,13 +91,17 @@ remains isolated throughout. The archive excludes host files, mutable guest
 roots, external mounts and unprotected data. Nested datasets are unsupported.
 
 Each protected snapshot becomes a full, non-recursive ZFS send stream. Streams
-are staged in a private directory under the journal root. Provision encrypted
-local storage for two copies of the protected streams per active worker during
-readback, plus image staging, Borg caches and snapshot headroom. A crash can
-leave plaintext staging files. Inspect these during incident recovery. The runner checks for twice the protected quotas plus
-128 MiB before quiescence. This is a local free-space check, not a reservation.
-Concurrent jobs, stream overhead and other writers can still exhaust it. This
-implementation prioritizes full verification and has no incremental send mode.
+are staged on a dedicated encrypted ZFS dataset below `system/host/` mounted
+directly at `/var/lib/incus-backup/staging`. Use private root-owned directories
+(mode 0700). Key provisioning and unlocking remain installer integration work.
+Files are readable while unlocked. Interrupted staging blocks that instance
+until its files have been inspected and cleared.
+
+Budget the sum of protected quotas plus 128 MiB per active worker. The runner
+checks free space before shutdown and streams Borg readback through SHA-256
+without staging a second copy. Allow additional capacity for image export,
+caches, snapshots and stream overhead. Concurrent jobs can exhaust free space
+after the check. No reservation or incremental send is implemented.
 
 ## Recovery points
 
@@ -112,8 +121,9 @@ set remains separate. No archive pruning or compaction is implemented.
 For recovery, verify the manifest against the expected deployment and escrow
 record. Verify both image parts and each stream before receiving into fresh,
 isolated datasets. Never receive over live data. The archive format requires
-ZFS on the recovery host. A restore executor and a real ZFS receive drill are
-still outstanding.
+ZFS on the recovery host. The admin client stages verified files.
+Native receive has been exercised manually in a disposable VM. Automated
+Incus attachment and fenced release remain outstanding.
 
 ## Interrupted operations
 
@@ -136,6 +146,7 @@ successful receipt.
 The lifecycle flake check runs the real runner and executor with synthetic
 Incus and ZFS commands and real encrypted disposable Borg storage. It exercises
 routine capture, both upgrade points, archive extraction, stopped guests,
-repository mismatch, lock contention and incident handling. The separate admin
-check covers restricted SSH writers. Production SSH integration, real ZFS
-send/receive and a full host-loss recovery exercise remain rollout gates.
+repository mismatch, lock contention and incident handling. The fleet
+check runs concurrent host fixtures through restricted SSH writers and exercises
+revocation and historical recovery. See the [qualification ledger](ACCEPTANCE.md)
+for separate native ZFS trials and the remaining integrated recovery gate.

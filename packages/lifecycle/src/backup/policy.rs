@@ -15,12 +15,52 @@ pub struct Runtime {
     hostname: String,
     #[serde(rename = "backupConnections")]
     pub connections: usize,
-    guests: BTreeMap<String, Value>,
+    guests: BTreeMap<String, Guest>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Enrollment {
+    endpoint: Endpoint,
+    deployments: Vec<Binding>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Binding {
+    deployment: String,
+    network: String,
+    service_id: String,
+    repository_id: String,
+    uuid: String,
+    guids: BTreeMap<String, u64>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Guest {
+    name: String,
+    host: String,
+    service: String,
+    upgrade: String,
+    cpu: u32,
+    #[serde(rename = "memoryMiB")]
+    memory_mib: u32,
+    #[serde(rename = "rootMiB")]
+    root_mib: u32,
+    volumes: BTreeMap<String, Option<Disk>>,
+    backup: Policy,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Disk {
+    pool: String,
+    #[serde(rename = "sizeMiB")]
+    size_mib: u32,
+    backup: Option<bool>,
 }
 impl Runtime {
-    pub fn load(registry: &Registry) -> Result<Self> {
+    pub fn load() -> Result<(Registry, Self)> {
         let etc = root().join("etc/infrastructure");
         let runtime: Self = serde_json::from_slice(&read(&etc.join("runtime.json"))?)?;
+        let enrollment: Enrollment = serde_json::from_slice(&read(&etc.join("backups.json"))?)?;
         let identity = fs::read_to_string(etc.join("identity"))?;
         let fields: Vec<_> = identity.split_whitespace().collect();
         require!(
@@ -30,43 +70,82 @@ impl Runtime {
                 && fields.len() == 5
                 && fields[..4] == ["prod", &runtime.id, "incus", &runtime.hostname]
                 && runtime.connections > 0
-                && runtime.guests.len() == registry.deployments.len(),
+                && runtime.guests.len() == enrollment.deployments.len(),
             "invalid backup inventory"
         );
-        for scope in &registry.deployments {
-            runtime.policy(scope)?;
+        let mut deployments = Vec::new();
+        let mut seen = BTreeSet::new();
+        for binding in enrollment.deployments {
+            let g = runtime
+                .guests
+                .get(&binding.deployment)
+                .ok_or("unassigned backup enrollment")?;
+            require!(
+                g.host == runtime.id && g.name != runtime.hostname,
+                "wrong guest placement"
+            );
+            let mut volumes = BTreeMap::new();
+            for (role, disk) in &g.volumes {
+                let Some(disk) = disk else {
+                    require!(role == "data", "missing volume declaration");
+                    continue;
+                };
+                let backup = match role.as_str() {
+                    "persist" if disk.backup.is_none() => true,
+                    "data" => disk.backup.ok_or("missing data policy")?,
+                    _ => return Err("invalid volume policy".into()),
+                };
+                let guid = *binding.guids.get(role).ok_or("missing enrolled volume")?;
+                require!(seen.insert(guid), "duplicate enrolled filesystem");
+                volumes.insert(
+                    role.clone(),
+                    Volume {
+                        pool: disk.pool.clone(),
+                        size_mib: disk.size_mib,
+                        backup,
+                        guid,
+                    },
+                );
+            }
+            require!(
+                volumes.len() == binding.guids.len(),
+                "unexpected enrolled volume"
+            );
+            let scope = Scope {
+                schema: runtime.schema,
+                project: runtime.project.clone(),
+                repository: "NicholasBehr/infrastructure".into(),
+                host: runtime.id.clone(),
+                deployment: binding.deployment,
+                instance: g.name.clone(),
+                service: g.service.clone(),
+                upgrade: g.upgrade.clone(),
+                cpu: g.cpu,
+                memory_mib: g.memory_mib,
+                root_mib: g.root_mib,
+                volumes,
+                network: binding.network,
+                uuid: binding.uuid,
+                repository_id: binding.repository_id,
+                service_id: binding.service_id,
+            };
+            runtime.policy(&scope)?;
+            deployments.push(scope);
         }
-        Ok(runtime)
+        Ok((
+            Registry {
+                endpoint: enrollment.endpoint,
+                deployments,
+            },
+            runtime,
+        ))
     }
-    pub fn policy(&self, s: &Scope) -> Result<Policy> {
-        let g = self
+    pub fn policy(&self, s: &Scope) -> Result<&Policy> {
+        let p = &self
             .guests
             .get(&s.deployment)
-            .ok_or("missing runtime guest")?;
-        require!(
-            g["name"] == s.instance
-                && g["host"] == s.host
-                && g["service"] == s.service
-                && g["upgrade"] == s.upgrade
-                && g["cpu"] == s.cpu
-                && g["memoryMiB"] == s.memory_mib
-                && g["rootMiB"] == s.root_mib,
-            "deployment inventory drift"
-        );
-        let volume = |role: &str| {
-            s.volumes.get(role).map(|v| {
-                let mut val = json!({"pool":v.pool,"sizeMiB":v.size_mib});
-                if role == "data" {
-                    val["backup"] = json!(v.backup);
-                }
-                val
-            })
-        };
-        require!(
-            g["volumes"] == json!({"persist":volume("persist"),"data":volume("data")}),
-            "volume inventory drift"
-        );
-        let p: Policy = serde_json::from_value(g["backup"].clone())?;
+            .ok_or("missing runtime guest")?
+            .backup;
         require!(
             (!p.windows.is_empty() || s.upgrade == "manual")
                 && p.windows.iter().all(|w| WINDOWS.contains(&w.as_str()))

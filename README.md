@@ -98,6 +98,7 @@ nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.install
 nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.bootstrap
 nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.admin
 nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.lifecycle
+nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.fleet
 for target in gateway incus reference; do
   drv=$(nix path-info --derivation "path:.#checks.x86_64-linux.artifact-$target") || exit 1
   nix-store --realise --option max-jobs 1 --option cores 1 "$drv" || exit 1
