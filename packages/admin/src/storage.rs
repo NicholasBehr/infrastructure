@@ -130,6 +130,21 @@ impl Policy {
         policy.validate_paths(root)?;
         policy.save(root)
     }
+    // The policy file is committed once for the whole host. On a retry
+    // never undo an emergency revocation of an already installed new key.
+    pub fn replace(&mut self, id: &str, old: &str, next: &str) -> Result<()> {
+        let w = self.0.get_mut(id).ok_or("unknown writer")?;
+        if w.public == next {
+            return Ok(());
+        }
+        check!(
+            w.revoked && digest(w.public.as_bytes()) == old,
+            "old writer must be revoked"
+        );
+        w.public = next.to_owned();
+        w.revoked = false;
+        Ok(())
+    }
     pub fn revoke(&mut self, root: &Path, id: &str) -> Result<()> {
         let w = self.0.get_mut(id).ok_or("unknown writer")?;
         w.revoked = true;

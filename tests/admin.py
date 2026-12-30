@@ -1,4 +1,5 @@
 """Exercise the administrative contract with local Borg and a synthetic op CLI."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -78,6 +79,53 @@ with tempfile.TemporaryDirectory() as tmp:
     assert approval()["revision"] == 3
     run("provision", "renew", host, "signer.pub", "1", "publisher")
     exercise(root, {"archive": g, "events": grant("events", "vm")}, run)
+    # Host reinstallation must replace both writer keys, never silently
+    # grant the withdrawn deployment or revive a previously retired recipient.
+    run("age-keygen", "-o", "replacement")
+    to = run("age-keygen", "-y", "replacement")
+    old = run("age-keygen", "-y", "vm")
+    args = ["admin", "replace-host", root, "plans", "vm", to, "signer"]
+    ids = ["archive", "events"]
+    run(*args, *ids, fail=True)  # events still active
+    run("admin", "revoke-writer", root, "signer", "events")
+    run(*args, "archive", fail=True)
+    run(*args, *ids, "extra", fail=True)
+    run(*args[:-1], "publisher", *ids, fail=True)
+    for identity in ("physical", "vm", "recovery"):
+        run(*args[:-2], run("age-keygen", "-y", identity), "signer", *ids, fail=True)
+    before = host.read_bytes()
+    disabled = (root/"authorized_keys").read_bytes()
+    escrow_before = escrow.read_bytes()
+    # Interrupt the first atomic publication after the signed journal is durable.
+    obstacle = root/("retired-"+hashlib.sha256(old.encode()).hexdigest())
+    obstacle.mkdir()
+    run(*args, *ids, fail=True)
+    job = (root/"replacement").read_bytes()
+    assert b"PRIVATE KEY" not in job and record["passphrase"].encode() not in job
+    assert host.read_bytes() == before and disabled == (root/"authorized_keys").read_bytes()
+    run(*args, "events", fail=True)
+    provision("documents", fail=True)
+    obstacle.rmdir()
+    run(*args, *ids)
+    assert not (root/"replacement").exists()
+    assert host.read_text()==json.loads(json.loads(job)["body"])["next"]
+    assert approval()["revision"] == 4 and approval()["records"]["extra"] is None
+    assert escrow.read_bytes()==escrow_before
+    for deployment in ids:
+        run("age", "-d", "-i", "vm", data=approval()["records"][deployment], fail=True)
+        assert grant(deployment,"replacement")["writer"].startswith("test-")
+        provision(deployment)
+    assert grant("archive","replacement")["repository"]==g["repository"]
+    assert grant("archive","replacement")["writer"]!=g["writer"]
+    # Simulate a crash after publication and an emergency revoke before replay.
+    (root/"replacement").write_bytes(job)
+    run("admin","revoke-writer",root,"signer","archive")
+    revoked = (root/"authorized_keys").read_bytes()
+    run(*args,*ids)
+    assert (root/"authorized_keys").read_bytes()==revoked
+    provision("archive",fail=True)
+    run("admin","revoke-writer",root,"signer","events")
+    run(*args[:-2],old,"signer",*ids,fail=True)
     provision("documents")
     host = root / "hosts/physical.json"
     assert grant("documents", "physical")["repository"] != g["repository"]

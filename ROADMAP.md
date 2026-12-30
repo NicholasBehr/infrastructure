@@ -110,10 +110,12 @@ recovery time. This is the first end-to-end milestone.
   deployment and policy. Replace the current 24-hour test approval and per-upgrade
   dual signatures for routine eligible releases. Keep short-lived independently
   signed indexes with monotonic generations and a bootstrap trust pin.
-- [ ] Provision a unique restricted writer, escrow and independently verify
-  disaster access before issuing a grant. Support re-pair, withdrawal, revocation,
-  host moves, key rotation and recovery after loss of the administrative client.
-  Separate distribution readers, Borg writers and maintenance credentials.
+- [x] Provision unique restricted test writers after escrow and disaster probe
+  verification. Replace a test installation under its original logical host ID
+  with a new recipient and fresh SSH writers. Verify historical recovery.
+- [ ] Qualify withdrawal, revocation of active sessions, host moves and recovery
+  after loss of the administrative client. Separate distribution readers, Borg
+  writers and maintenance credentials.
 - [ ] Publish approved ciphertext, runtime inventory and signed indexes atomically
   through a protected GitHub Actions job. Pin SFTP host keys. Verify readback,
   reject replay, handle clock skew, and define outage behavior. A stale lease

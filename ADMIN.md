@@ -44,8 +44,9 @@ separate. Never distribute the state directory or commit it to Git.
 running instances. Select a deployment ID, even when several assignments
 refer to the same service. Provisioning one newly added assignment leaves
 other additions withdrawn and carries forward existing ciphertext unchanged.
-Changes to existing assignments, removals, owner moves, reinstallation and
-expired approvals require separate reconciliation. The client stops on
+Use the explicit replacement command below after a test host reinstall.
+Changes to existing assignments, removals, owner moves and expired approvals
+require separate reconciliation. The client stops on
 these conditions. Do not clear the ledger to bypass a conflict.
 
 ## What a successful operation proves
@@ -112,12 +113,52 @@ Revocation requires the pinned administrative signer and the local policy.
 It works without the inventory, current approval, recovery key, vault or
 mounted repository. It atomically replaces the entry with a disabled comment
 and preserves sibling access. Repeating the command is safe. Provisioning a
-revoked ID stops. Reassignment and writer rotation require separate handling.
+revoked ID stops. A replacement installation requires a separate approval.
 
 This operation denies new SSH sessions. It does not terminate existing
 connections, recall the passphrase or withdraw a previously published grant.
 Fence the old host and withdraw its grant separately. The test ledger and
 policy share a trust boundary. Restoring an old policy can restore access.
+
+### Replace a lost test installation
+
+Use the same logical host ID, private ledger, unchanged inventory and valid
+approval. Fence the old installation and end outstanding sessions before
+authorizing its successor. Verify the new installation recipient independently.
+This local example assumes both deployments in the example above should resume.
+
+```sh
+admin revoke-writer state signer archive
+admin revoke-writer state signer events
+age-keygen -o replacement
+admin replace-host state plans.json vm "$(age-keygen -y replacement)" signer archive events
+admin list state plans.json
+```
+
+Name every currently granted deployment exactly once. Each listed deployment
+gets a new restricted SSH key. Previously withdrawn assignments stay withdrawn.
+If any old grant should remain disabled, stop and reconcile ownership first.
+The client refuses an active old writer, a pending deployment, a reused or
+retired recipient and any assignment drift. It verifies each escrow and Borg
+probe before signing the next host revision. Deliver that approval to the
+index publisher and pair the replacement receiver with a fresh trust pin.
+
+A signed journal holds the proposed encrypted grants and public key changes.
+The client updates receipts and the host approval before enabling all new keys
+in one provider policy replacement. Publish only after successful completion.
+While an operation is pending, normal administration stops. To authorize
+completion, repeat the exact command with the same inventory bytes before
+expiry. Emergency revocation remains available. A retry preserves a revocation
+of a new key already installed. If authorization is in doubt, do not resume.
+Inspect the ledger and provider separately. The procedure requires the ledger
+and cannot recover an expired approval.
+
+The original disaster record remains byte-identical. Its writer public key
+describes initial enrollment. The current writer fingerprint is in the
+deployment receipt. The repository, Borg key and passphrase remain unchanged.
+This procedure cannot recall decryption material from a compromised host.
+New repository lineage and independent incident response are required if that
+material was exposed. Keep witness pins independent of all writer keys.
 
 ### Acceptance test
 

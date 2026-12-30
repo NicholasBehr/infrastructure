@@ -16,7 +16,8 @@ These are job durations for that commit. They do not establish cold versus
 warm cache performance. [Run 52838221747](https://github.com/NicholasBehr/infrastructure/actions/runs/52838221747)
 passed all four jobs at `709102d` after the revocation fix.
 All four hosted jobs passed at `d4a4587` with the fleet check enabled and at
-`3df3ab3` with witnessed recovery. All four passed at `e4ec74b` with native receive.
+`3df3ab3` with witnessed recovery. All four passed at `e4ec74b` with native receive
+and at `617e671` with fenced reference reconstruction.
 
 A temporary copy of the baseline changed only fixture retention from seven to
 eight daily points. The three artifact check derivations stayed identical.
@@ -32,7 +33,7 @@ selection, not cache transfer or wall-clock savings.
 | Normal upgrade | Real encrypted Borg repository with simulated Incus and ZFS, plus a separate real offline root rebuild | One run combining restricted SSH, native datasets and real guest health |
 | Interrupted upgrade | Fault injection around backup, rebuild, health and network release | Power interruption at each durable phase in a disposable host |
 | Host loss | Separate storage drill below and ledger-independent recovery of runner archives | Use the scheduled runner and a replacement grant, then repeat with excluded data |
-| Reassignment | Restricted SSH writer revocation tested separately | Fence the former owner and verify the new guest is the only active identity |
+| Reassignment | Same-host reinstallation with fresh SSH keys tested separately | Fence the former owner and verify the new guest is the only active identity |
 | Rollback | Recover both versions from one repository with independent escrow | Restore while preserving newer writes and prove the selected version stays held |
 
 For each integrated run, retain the immutable release revision and image digest,
@@ -93,6 +94,30 @@ one synthetic provider with sshd over pipes. A swapped key and a revoked
 writer fail before shutdown. The other host completes another capture.
 The disaster credential recovers both original points after revocation.
 Incus and ZFS are simulated in this check.
+
+## Replacement installation grants
+
+The admin check replaces two writers on one logical host while leaving a
+third deployment withdrawn. It rejects partial selection, a still-active
+writer, an untrusted signer, the disaster recipient, an existing pairing and
+a retired recipient. A publication failure after journal creation leaves
+the old keys disabled. Retrying commits the original signed approval. A
+simulated retry after a later emergency revocation keeps the new key disabled.
+The original installation cannot decrypt the replacement grants. The archive
+escrow remains byte-identical.
+
+The fleet check rotates the east writer after revocation. The west approval
+remains byte-identical. A fresh connection with the retired east key fails
+before shutdown. The replacement runs a successful capture without the old
+Borg cache or backup journals. The original disaster escrow recovers the
+predecessor and successor points from the same repository. The predecessor
+uses a separately signed test manifest. The successor uses the fixture's
+expected manifest digest. The runner uses simulated Incus and ZFS commands.
+
+These checks exercise a local provider, one authoritative administrative
+ledger and an unchanged placement. They do not terminate established SSH
+sessions, prove the old installation is offline, rotate the Borg encryption
+key or authorize a move to another host.
 
 ## Witnessed point selection
 

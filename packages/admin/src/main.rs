@@ -129,6 +129,7 @@ use std::{
 };
 mod borg;
 mod receive;
+mod replacement;
 mod storage;
 mod vault;
 use storage::Policy;
@@ -349,7 +350,8 @@ impl Inventory {
         check!(
             !self.paired.contains_key(host)
                 && !self.paired.values().any(|a| a.recipient == to)
-                && to != cfg.recipient,
+                && to != cfg.recipient
+                && !replacement::retired(root, to)?,
             "duplicate pairing or recovery identity"
         );
         run(Command::new(env!("AGE")).args(["-a", "-r", to]), b"test")?;
@@ -370,6 +372,14 @@ impl Inventory {
             data.as_bytes(),
         )
     }
+}
+fn grant(r: &Recovery, writer: &str, item: &str) -> Value {
+    let payload = json!({
+        "private_key":writer, "passphrase":r.passphrase, "locator":r.locator,
+        "project":r.project, "host":r.host, "deployment":r.deployment,
+        "repository_id":r.repository, "assignment":r.assignment
+    });
+    json!({"repository":format!("test-{}",r.repository),"writer":format!("test-{payload}"),"escrow":format!("test-{item}")})
 }
 fn provision(root: &Path, cfg: &Config, inventory: &Inventory, key: &str, id: &str) -> Result<()> {
     check!(!inventory.policy.revoked(id), "writer revoked");
@@ -422,14 +432,7 @@ fn provision(root: &Path, cfg: &Config, inventory: &Inventory, key: &str, id: &s
             signer(private.path().to_str().ok_or("invalid temp path")?)? == r.writer_public,
             "writer mismatch"
         );
-        // Keep the escrowed assignment inside the encrypted grant. The host must
-        // reject resource changes that would make its backups unrecoverable.
-        let payload = json!({
-            "private_key":writer, "passphrase":r.passphrase, "locator":r.locator,
-            "project":r.project, "host":r.host, "deployment":r.deployment,
-            "repository_id":r.repository, "assignment":r.assignment
-        });
-        let mut grants = json!({(id):{"repository":format!("test-{}",r.repository),"writer":format!("test-{payload}"),"escrow":format!("test-{item}")}});
+        let mut grants = json!({(id): grant(&r,&writer,&item)});
         for added in plan
             .guests
             .keys()
@@ -527,6 +530,14 @@ fn main() -> Result<()> {
         check!(signer(key)? == cfg.signer, "untrusted signer");
         return Policy::load(&root)?.revoke(&root, id);
     }
+    if let ["replace-host", _, _, host, to, key, ids @ ..] = words.as_slice() {
+        check!(signer(key)? == cfg.signer, "untrusted signer");
+        return replacement::run_host(&root, plans, &cfg, host, to, key, ids);
+    }
+    check!(
+        !root.join("replacement").try_exists()?,
+        "resume interrupted host replacement first"
+    );
     let inv = Inventory::load(&root, plans, &cfg)?;
     match words.as_slice() {
         ["list", _, _] => Ok(()),

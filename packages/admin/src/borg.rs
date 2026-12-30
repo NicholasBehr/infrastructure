@@ -22,13 +22,7 @@ fn id(home: &Path, password: &str, target: &str) -> Result<String> {
     );
     Ok(id.into())
 }
-pub fn create(
-    dir: &Path,
-    host: &str,
-    deployment: &str,
-    assignment: &Assignment,
-    cfg: &Config,
-) -> Result<()> {
+pub fn writer_key(deployment: &str) -> Result<(String, String)> {
     let tmp = tempfile::tempdir()?;
     let home = tmp.path();
     let key = home.join("writer");
@@ -39,7 +33,19 @@ pub fn create(
         b"",
     )?;
     let writer_public = public(&fs::read_to_string(key.with_extension("pub"))?)?;
-    encrypt(dir, "writer.age", &cfg.recipient, &read(key)?)?;
+    Ok((writer_public, String::from_utf8(read(key)?)?))
+}
+pub fn create(
+    dir: &Path,
+    host: &str,
+    deployment: &str,
+    assignment: &Assignment,
+    cfg: &Config,
+) -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let (writer_public, private) = writer_key(deployment)?;
+    encrypt(dir, "writer.age", &cfg.recipient, private.as_bytes())?;
     let passphrase = random()?;
     let repo = dir.join("repository");
     let target = repo.to_str().ok_or("bad repository path")?;

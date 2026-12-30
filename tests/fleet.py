@@ -158,6 +158,25 @@ exec {env} LD_PRELOAD={wrapper} NSS_WRAPPER_PASSWD={base}/passwd NSS_WRAPPER_GRO
             denied.result()
             assert sibling.result()[0] != original["west"][0]
 
+        call("age-keygen","-o","replacement")
+        recipient = call("age-keygen","-y","replacement").decode().strip()
+        west = (storage/"hosts/west.json").read_bytes()
+        call("admin","replace-host",storage,"plans","east",recipient,"signer","office")
+        assert west==(storage/"hosts/west.json").read_bytes()
+        capture("east",False)  # The retired SSH key is still installed on this runner.
+        signed = load(storage/"hosts/east.json")
+        cipher = json.loads(signed["body"])["records"]["office"]
+        grant = json.loads(call("age","-d","-i","replacement",data=cipher.encode()))["grant"]
+        replacement = json.loads(grant["writer"].removeprefix("test-"))
+        assert replacement["private_key"]!=credentials["east"]["private_key"]
+        assert replacement["repository_id"]==credentials["east"]["repository_id"]
+        write(key,replacement)
+        # The replacement starts without the old Borg cache or backup journals.
+        (base/"host-east/var/lib/incus-backup/clients").rename(base/"old-clients")
+        (base/"host-east/var/lib/incus-backup/journals").rename(base/"old-journals")
+        latest = capture("east",True)
+        assert latest[0]!=original["east"][0]
+
         for host,name in deployments.items():
             deployment = storage/"deployments"/name
             secret = call("age","-d","-i","disaster",deployment/"recovery.age")
@@ -167,4 +186,7 @@ exec {env} LD_PRELOAD={wrapper} NSS_WRAPPER_PASSWD={base}/passwd NSS_WRAPPER_GRO
             call(*recovery,"stage",deployment/"repository","restore-"+name,data=secret)
             call(*recovery,"verify","restore-"+name,data=secret)
             assert (base/f"restore-{name}/persist.zfs").read_text()==name+" stream persist\n"
-        print("concurrent hosts, SSH isolation, revocation and historical recovery passed",flush=True)
+        call("admin","recover-point",storage/"deployments/office/repository",*latest,"restore-new",
+             data=call("age","-d","-i","disaster",storage/"deployments/office/recovery.age"))
+        assert (base/"restore-new/persist.zfs").read_text()=="office stream persist\n"
+        print("concurrent hosts, SSH isolation, replacement and historical recovery passed",flush=True)
