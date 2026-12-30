@@ -49,6 +49,9 @@ schema 1 test plans on UEFI KVM/QEMU VMs. Gateway uses ext4 and Incus uses
 ZFS with a machine-specific host ID supplied at installation.
 One Incus ISO supports both a single disk and dedicated mirrored storage.
 Both roles use zram plus encrypted disk swap.
+The [first boot and enrollment guide](INSTALL.md#first-boot-and-enrollment)
+covers machine-local identity, optional DHCP, Tailscale and automatic Incus
+pool registration.
 
 The reference image exposes `metadata.tar.xz` and `rootfs.tar.xz` as symlinks.
 Dereference both when exporting. Import metadata first, then the root filesystem.
@@ -73,6 +76,7 @@ nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.versions
 nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.inventory
 nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.targets
 nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.install
+nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.bootstrap
 for target in gateway incus reference; do
   drv=$(nix path-info --derivation "path:.#checks.x86_64-linux.artifact-$target") || exit 1
   nix-store --realise --option max-jobs 1 --option cores 1 "$drv" || exit 1

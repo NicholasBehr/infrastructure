@@ -130,11 +130,23 @@ fn main() -> Result<()> {
         ],
     )?;
     let fields = plan.lines().collect::<Vec<_>>();
-    let &[id, role, esp, swap, shared, ref disks @ ..] = fields.as_slice() else {
+    let &[id, role, hostname, mac, control, esp, swap, shared, ref disks @ ..] = fields.as_slice()
+    else {
         return Err("invalid plan".into());
     };
     if role != fs::read_to_string("/etc/infrastructure/role")?.trim() {
         return Err("wrong installation medium".into());
+    }
+    if mac != "-" {
+        let mut matches = 0;
+        for entry in fs::read_dir("/sys/class/net")? {
+            if fs::read_to_string(entry?.path().join("address"))?.trim() == mac {
+                matches += 1;
+            }
+        }
+        if matches != 1 || mac == "00:00:00:00:00:00" {
+            return Err("expected exactly one matching uplink".into());
+        }
     }
     let incus = role == "incus";
     let n = match disks.len() {
@@ -169,7 +181,7 @@ fn main() -> Result<()> {
         println!("{d} -> {}", fs::canonicalize(d)?.display());
     }
     println!(
-        "test/{id} {role} ESPs={n} ESP={esp} swap={swap}MiB target={}",
+        "test/{id} {role} hostname={hostname} uplink={mac} control={control} ESPs={n} ESP={esp} swap={swap}MiB target={}",
         closure.display()
     );
     if args.len() == 1 {
@@ -243,6 +255,15 @@ fn main() -> Result<()> {
     )?;
     fs::create_dir_all("/mnt/etc/infrastructure")?;
     fs::write("/mnt/etc/infrastructure/deployment", format!("{id}\n"))?;
+    fs::write("/mnt/etc/hostname", format!("{hostname}\n"))?;
+    fs::write(
+        "/mnt/etc/infrastructure/identity",
+        format!("test {id} {role} {hostname} {control}\n"),
+    )?;
+    if mac != "-" {
+        fs::create_dir_all("/mnt/etc/systemd/network")?;
+        fs::write("/mnt/etc/systemd/network/10-uplink.network",format!("[Match]\nMACAddress={mac}\n\n[Network]\nDHCP=ipv4\nIPv6AcceptRA=no\n\n[DHCPv4]\nUseHostname=no\n"))?;
+    }
     let mut manifest = String::new();
     for d in &disks[..n] {
         let uuid = |i| read("blkid", &["-s", "PARTUUID", "-o", "value", &part(d, i)]);
@@ -258,6 +279,11 @@ fn main() -> Result<()> {
         fs::write(
             "/mnt/etc/infrastructure/pools",
             format!("fast=system/incus/fast\nbulk={bulk}\n"),
+        )?;
+        let guid = |dataset| read("zfs", &["get", "-Hp", "-o", "value", "guid", dataset]);
+        fs::write(
+            "/mnt/etc/infrastructure/pool-guids",
+            format!("{} {}\n", guid("system/incus/fast")?, guid(bulk)?),
         )?;
         if n == 4 {
             fs::write("/mnt/etc/infrastructure/dedicated", "1\n")?;

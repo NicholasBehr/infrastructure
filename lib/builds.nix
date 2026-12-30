@@ -15,7 +15,7 @@ let
       target = configure [
         (if host then ../systems/host.nix else ../systems/container.nix)
         module
-        { networking.hostName = name; }
+        { networking.hostName = if host then "" else name; }
       ];
       closure = target.config.system.build.toplevel;
       medium = configure [ (import ../systems/medium.nix { inherit name closure; }) ];

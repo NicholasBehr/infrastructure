@@ -3,13 +3,16 @@ def disk: valid("\\A/dev/disk/by-id/[A-Za-z0-9][A-Za-z0-9._+-]*\\z");
 def disks($n): type == "array" and length == $n and all(.[]; disk);
 def size: valid("\\A[1-9][0-9]*[MG]\\z");
 if length != 1 then error("expected one plan") else .[0] end
-| if (keys == ["id","project","schema","storage","system"]
+| if (keys == ["controlServer","hostname","id","project","schema","storage","system","uplinkMac"]
       and .schema == 1 and .project == "test" and (.id | valid("\\A[a-z]([a-z0-9-]{0,61}[a-z0-9])?\\z"))
+      and (.hostname | valid("\\A[a-z]([a-z0-9-]{0,61}[a-z0-9])?\\z"))
+      and (.uplinkMac == null or (.uplinkMac | valid("\\A[0-9a-f][02468ace](:[0-9a-f]{2}){5}\\z")))
+      and (.controlServer == null or (.controlServer | valid("\\A(http://127[.]0[.]0[.]1:8080|https://[a-z0-9][a-z0-9.-]*[a-z0-9])\\z")))
       and (.storage | keys == ["bulk","disk","espSize","fast","layout","sharedMiB","swapSize"]
         and (.espSize | size) and (.swapSize | size)))
   then . else error("expected a schema 1 test installation plan") end
 | .storage as $s
-| [.id,.system,$s.espSize,$s.swapSize,($s.sharedMiB // 0)] +
+| [.id,.system,.hostname,(.uplinkMac // "-"),(.controlServer // "-"),$s.espSize,$s.swapSize,($s.sharedMiB // 0)] +
   (if $s.layout == "single" and $s.fast == [] and $s.bulk == []
      and ($s.disk | disk or . == "/dev/sda" or . == "/dev/vda")
      and ((.system == "gateway" and $s.sharedMiB == null) or

@@ -3,6 +3,7 @@ let
   incus = hostname: virtual: {
     inherit hostname;
     system = "incus";
+    install.controlServer = "http://127.0.0.1:8080";
     install.storage = {
       layout = "dedicated";
       fast = disks (if virtual then "scsi" else "nvme") [
@@ -72,6 +73,7 @@ in
       exit = {
         system = "gateway";
         hostname = "lab-exit";
+        install.controlServer = "http://127.0.0.1:8080";
         install.storage = {
           layout = "single";
           disk = "/dev/vda";

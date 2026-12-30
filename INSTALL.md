@@ -94,8 +94,8 @@ Incus mounts `system/host/{root,nix,persist}` at `/`, `/nix`, `/persist`.
 The logical fast pool maps to `system/incus/fast`. Bulk maps to
 `system/incus/bulk` on one disk or `bulk/incus` on dedicated disks.
 The single-disk parent quota limits aggregate use. Both inventory budgets
-must fit together. The mapping in `/etc/infrastructure/pools` is for later
-Incus registration. The installed daemon does not register these pools yet.
+must fit together. The mapping in `/etc/infrastructure/pools` is used for automatic
+Incus registration on first boot.
 
 ## Boot and swap
 
@@ -123,10 +123,65 @@ NixOS's static host ID files are disabled. The target keeps the ID in
 `/etc/hostid` and systemd-boot appends it locally to the initrd before
 importing the system pool. Never clone an installed disk as a new host.
 
-The installed root is persistent. Hostname, networking, service provisioning,
-Incus pool registration, trusted boot, recovery and activation of production
-deployments are separate work. Neither role enrolls credentials or sets a
-root password. Use the test VM agent for verification.
+The installed root is persistent. No root password is set. Use the test VM
+agent for verification.
+
+## First boot and enrollment
+
+Regenerate the install projection before building a VM. It now includes
+the inventory hostname, an optional `uplinkMac` and an optional
+`controlServer`. Older plans fail validation. The installer records the
+deployment and hostname outside the closure, and never accepts an auth key
+in the plan. The installed role comes from the closure.
+
+For a disposable network test, an inventory entry can include these options.
+
+```nix
+hostname = "lab-exit";
+install.uplinkMac = "02:00:00:00:00:55";
+install.controlServer = "https://control.lab.example";
+```
+
+The installer checks the MAC before partitioning. Only that adapter is
+configured for IPv4 DHCP, with DHCP hostname replacement disabled. Both
+settings default to null. Omit the MAC on isolated VMs. The shipped test
+fixtures use a loopback Headscale endpoint on port 8080, the only permitted
+HTTP endpoint. Run it inside the disposable VM before enrollment. No control
+server or credential is bundled with the target. Use only operator-owned
+synthetic test infrastructure.
+
+At each boot, `host-bootstrap.service` checks the test deployment, role and
+running hostname. Incus hosts wait for their local daemon and check both ZFS
+GUIDs and their expected dataset mappings. They register missing pools and
+create the local `test` project. Matching pools are left intact. A conflicting
+driver or source, changed GUID, or missing registration with existing child
+datasets stops the operation. There is no destructive repair. After inspecting
+a failure, run `systemctl restart host-bootstrap` and check
+`journalctl -u host-bootstrap`. Registration is sequential, so a partial run
+can leave a valid first pool. Guest services are not started by this step.
+
+Enrollment is an explicit one-time action after local bootstrap. On the
+installed test host, pipe a fresh one-use auth key directly from a trusted
+credential provider into `host-bootstrap enroll DEPLOYMENT_ID` as root. Do not
+put it in an argument, environment variable, Nix expression or inventory file.
+For example, on the disposable gateway with an isolated Headscale controller
+and synthetic user 1, the command is
+
+```sh
+headscale preauthkeys create --user 1 --expiration 5m | host-bootstrap enroll exit
+host-bootstrap status
+```
+
+The CLI checks the selected host ID, passes stdin to Tailscale, verifies
+the control URL and running hostname and records the node ID under
+`/var/lib/host-bootstrap`. A repeat call verifies the existing node. Tailscaled
+retains its local identity across reboot. A lost identity with a recorded
+node ID requires review. On reinstall, revoke the previous node and enroll
+afresh. Host readiness and enrollment are independent. A successful local
+bootstrap does not imply network access or authorization to deploy.
+
+This step does not advertise exit routes, expose the Incus API, sign
+provisioning records, enroll Secure Boot keys or restore existing pools.
 
 ## Disposable acceptance test
 
@@ -144,3 +199,22 @@ pool imported in 186 seconds, the persistence marker survived and Incus
 started. EFI verification correctly failed without the primary. This test
 did not exercise swapping under memory pressure, replacing a failed disk
 or switching between different NixOS generations.
+
+### Bootstrap acceptance
+
+For the offline enrollment test, use the [loopback fixture](tests/fixtures/headscale.yaml)
+inside each disposable test VM. Stage Headscale from the pinned nixpkgs outside
+the host image. Create the private directory `/var/lib/hb-test` and run
+`headscale -c /etc/headscale/config.yaml serve` with the fixture at that path.
+Create a synthetic user with `headscale users create fixture`. Use its numeric
+ID in the key pipeline above. An isolated dummy link with a synthetic IPv4
+address lets Tailscale detect connectivity without a WAN route. The controller
+and node must be on the same test VM for this fixture.
+
+In local acceptance both roles enrolled, and the single-disk host reconnected
+after reboot with no new key. The two Incus layouts each accepted a 32 MiB
+custom volume on both pools. Restarting bootstrap retained the volumes.
+Changing the recorded dataset GUID or Tailscale node ID caused verification to
+fail. The separate DHCP test used a private veth pair and a synthetic server
+in a separate network namespace. CI checks inventory and pool response
+validation. It does not start VMs or contact a controller.

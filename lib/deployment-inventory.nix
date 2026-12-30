@@ -53,6 +53,8 @@ let
     );
     install = field (record {
       storage = field storage;
+      uplinkMac = optional (types.nullOr (types.strMatching "[0-9a-f][02468ace](:[0-9a-f]{2}){5}")) null;
+      controlServer = optional (types.nullOr (types.strMatching "(http://127[.]0[.]0[.]1:8080|https://[a-z0-9][a-z0-9.-]*[a-z0-9])")) null;
     });
     budget = optional (types.nullOr budget) null;
     backupConnections = optional positive 1;
@@ -230,7 +232,7 @@ let
       children = assigned id;
     in
     {
-      install = identity // h.install;
+      install = identity // h.install // { inherit (h) hostname; };
       runtime = identity // {
         inherit (h)
           hostname

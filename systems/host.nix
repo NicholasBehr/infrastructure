@@ -24,7 +24,10 @@ let
       '';
 in
 {
-  imports = [ ./platform.nix ];
+  imports = [
+    ./platform.nix
+    ./bootstrap.nix
+  ];
   boot.loader.systemd-boot = {
     enable = true;
     configurationLimit = 2;

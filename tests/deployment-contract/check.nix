@@ -31,6 +31,8 @@ let
     schema.schema = 2;
     administrative.project = "default";
     unknownProject.project = "preview";
+    insecureControl.hosts.vm.install.controlServer = "http://example.invalid";
+    multicastMac.hosts.vm.install.uplinkMac = "01:00:00:00:00:00";
     unknownService.guests.events.service = "missing";
     multipleOwners.guests.documents.host = [
       "physical"

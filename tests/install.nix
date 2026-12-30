@@ -57,7 +57,7 @@ pkgs.runCommand "test-install-plans" { nativeBuildInputs = [ pkgs.jq ]; } ''
   done
   for plan in "$out"/*.json; do
     jq -serf ${../packages/host-install/plan.jq} "$plan"
-    for change in '.project="prod"' '.schema=2' '.system="other"' '.id="bad\nname"' '.unknown=true'; do
+    for change in '.project="prod"' '.schema=2' '.system="other"' '.id="bad\nname"' '.unknown=true' '.hostname="bad\nname"' '.controlServer="http://example.invalid"' '.uplinkMac="ff:ff:ff:ff:ff:ff"'; do
       if jq "$change" "$plan" | jq -serf ${../packages/host-install/plan.jq}; then exit 1; fi
     done
   done
