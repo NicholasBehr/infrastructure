@@ -17,7 +17,18 @@
         };
         guests.reference = ./systems/reference.nix;
       };
+      candidate =
+        (import ./lib/builds.nix {
+          inherit nixpkgs pkgs;
+          hosts = { };
+          guests.reference = {
+            imports = [ ./systems/reference.nix ];
+            environment.etc."reference-generation".text = "candidate";
+          };
+        }).packages.reference-image;
       labExecutor = pkgs.callPackage ./packages/provision/package.nix {
+        inherit candidate;
+        original = builds.packages.reference-image;
         referenceFingerprint =
           pkgs.runCommand "reference-fingerprint"
             {
@@ -47,6 +58,7 @@
       packages.x86_64-linux = builds.packages // {
         inherit provision admin;
         lab-executor = labExecutor;
+        lab-candidate = candidate;
       };
       lib = {
         testPlans = import ./tests/deployment-contract { inherit lib; };

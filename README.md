@@ -68,7 +68,9 @@ The latter contains the closure and selects its init directly. The reference
 service requires a mount at `/persist` and touches a readiness file there.
 The [offline lifecycle rehearsal](LIFECYCLE.md) uses a separate lab package
 to verify ownership, mount persistent volumes, enroll a synthetic credential
-and check readiness. The reference guest is a test fixture.
+and check readiness. The [rotation drill](LIFECYCLE.md#rotate-and-recover-the-offline-fixture)
+overlaps local Borg backup with offline root replacement and preserves
+later writes during compatible rollback. The reference guest is a test fixture.
 
 CI enumerates targets from the flake and compares each artifact check's
 derivation against the base commit. New or changed checks build in parallel

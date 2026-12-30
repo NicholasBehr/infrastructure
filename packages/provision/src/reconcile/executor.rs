@@ -1,5 +1,6 @@
 // Compiled only into the opt-in lab package. No production or local-socket path.
 use super::*;
+mod rotation;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 const OP: &str = "user.infrastructure.operation";
 const IMAGE: &str = include_str!(env!("REFERENCE_FINGERPRINT"));
@@ -140,7 +141,7 @@ fn volumes(g: &Guest) -> impl Iterator<Item = (&'static str, &Volume)> {
         .chain(g.volumes.data.iter().map(|v| ("data", v)))
 }
 
-fn owned(raw: Value, g: &Guest, id: &str, operation: &str) -> Result<Instance> {
+fn owned(raw: Value, g: &Guest, id: &str, operation: &str, image: &str) -> Result<Instance> {
     let i: Instance = serde_json::from_value(raw.clone())?;
     let c = &i.expanded_config;
     check!(
@@ -153,7 +154,7 @@ fn owned(raw: Value, g: &Guest, id: &str, operation: &str) -> Result<Instance> {
             && field(c, ID) == id
             && field(c, SERVICE) == "reference"
             && field(c, OP) == operation
-            && field(c, "volatile.base_image") == IMAGE.trim()
+            && field(c, "volatile.base_image") == image
             && field(c, "boot.autostart") == "false"
             && c.keys().all(|key| key.starts_with("volatile.")
                 || key.starts_with("image.")
@@ -211,8 +212,8 @@ pub(crate) fn dispatch(dir: &Path, args: &[&str]) -> Result<()> {
         );
     };
     check!(
-        matches!(*mode, "prepare" | "execute"),
-        "expected prepare or execute"
+        matches!(*mode, "prepare" | "execute" | "rotate" | "rollback"),
+        "expected prepare, execute, rotate or rollback"
     );
     // Keep the checkpoint stable but permit independent deployments to overlap.
     let lock = File::open(dir)?;
@@ -269,6 +270,10 @@ pub(crate) fn dispatch(dir: &Path, args: &[&str]) -> Result<()> {
         check!(existing.binding == binding, "operation inputs changed");
         existing
     } else {
+        check!(
+            matches!(*mode, "prepare" | "execute"),
+            "deployment journal required"
+        );
         check!(lab.instance(id, g)?.is_none(), "refusing to adopt instance");
         for (role, v) in volumes(g) {
             check!(
@@ -289,7 +294,34 @@ pub(crate) fn dispatch(dir: &Path, args: &[&str]) -> Result<()> {
         save(&journal)?;
         journal
     };
-    execute(&lab, g, id, &mut j, save, dir, *mode == "prepare")
+    if matches!(*mode, "rotate" | "rollback")
+        || dir.join(format!("rotation-{id}.json")).try_exists()?
+    {
+        check!(
+            j.phase == Phase::Ready,
+            "enroll the fixture before rotation"
+        );
+        let payload: Payload = decode(
+            run(
+                Command::new(env!("AGE"))
+                    .args(["-d", "-i"])
+                    .arg(dir.join("keys/age")),
+                grant.as_bytes(),
+            )?
+            .as_bytes(),
+        )?;
+        return rotation::run_transaction(&lab, dir, g, id, &j, &payload.grant, mode);
+    }
+    execute(
+        &lab,
+        g,
+        id,
+        &mut j,
+        save,
+        dir,
+        *mode == "prepare",
+        IMAGE.trim(),
+    )
 }
 
 fn execute(
@@ -300,6 +332,7 @@ fn execute(
     save: impl Fn(&Journal) -> Result<()>,
     dir: &Path,
     prepare_only: bool,
+    image: &str,
 ) -> Result<()> {
     let target = format!("lab-test:{}", g.name);
     let inspect = || -> Result<Instance> {
@@ -308,6 +341,7 @@ fn execute(
             g,
             id,
             &j.operation,
+            image,
         )
     };
     if lab.instance(id, g)?.is_none() {
@@ -518,7 +552,7 @@ fn reject_foreign_or_networked_instance() -> Result<()> {
     config[OP] = json!("ours");
     config["volatile.base_image"] = json!(IMAGE.trim());
     config["boot.autostart"] = json!("false");
-    let check = |value| owned(value, g, "first", "ours");
+    let check = |value| owned(value, g, "first", "ours", IMAGE.trim());
     check(item.clone())?;
     for (key, value) in [
         (OP, "foreign"),
