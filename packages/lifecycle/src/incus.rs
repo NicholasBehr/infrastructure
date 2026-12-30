@@ -1,0 +1,449 @@
+use super::*;
+use serde_json::{json, Value};
+
+#[derive(Copy, Clone, PartialEq)]
+pub enum State {
+    Online,
+    Fenced,
+    Isolated,
+}
+fn command(binary: &str, args: &[&str]) -> Result<Vec<u8>> {
+    let out = tool(binary).args(args).output()?;
+    if !out.status.success() {
+        return Err(format!("{binary} {} failed", args[0]).into());
+    }
+    Ok(out.stdout)
+}
+fn incus(args: &[&str]) -> Result<()> {
+    command("incus", args)?;
+    Ok(())
+}
+fn list(args: &[&str]) -> Result<Vec<Value>> {
+    Ok(serde_json::from_slice(&command("incus", args)?)?)
+}
+fn zfs(args: &[&str]) -> Result<String> {
+    Ok(String::from_utf8(command("zfs", args)?)?.trim().into())
+}
+fn guid(dataset: &str) -> Result<u64> {
+    Ok(zfs(&["get", "-Hp", "-o", "value", "guid", dataset])?.parse()?)
+}
+fn disabled(value: &Value) -> bool {
+    value.is_null() || value == "false"
+}
+impl Plan {
+    fn target(&self) -> String {
+        format!("local:{}", self.instance)
+    }
+    fn label(&self) -> String {
+        format!("shutdown-{}", self.generation)
+    }
+    fn source(&self, role: &str) -> String {
+        format!("{}-{role}", self.deployment)
+    }
+    pub fn recovery(&self, point: &str, release: &Release) -> Result<()> {
+        require!(
+            point.starts_with("backup-guests-")
+                && point
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-'),
+            "unsafe recovery point"
+        );
+        let path = root()
+            .join("var/lib/incus-backup/journals")
+            .join(format!("prod-{}-{point}/state.json", self.instance));
+        let record: Value = serde_json::from_slice(&read(&path)?)?;
+        let binding = &record["binding"];
+        require!(
+            record["schema_version"] == 1
+                && record["project"] == "prod"
+                && record["phase"] == "cleaned"
+                && record["window"].is_null()
+                && record["instance"] == self.instance
+                && record["instance_id"] == self.uuid
+                && record["instance_kind"] == "container"
+                && record["recovery_point"] == point
+                && record["original_status"] == "Running"
+                && binding["service_id"] == self.service_id
+                && binding["repository_id"] == self.repository_id
+                && binding["revision"] == release.revision
+                && binding["image"] == release.image,
+            "wrong recovery pair"
+        );
+        let snapshots = record["snapshots"]
+            .as_array()
+            .ok_or("missing backup volumes")?;
+        let mut expected: BTreeSet<_> = self
+            .volumes
+            .iter()
+            .filter(|(_, v)| v.backup)
+            .map(|(role, v)| (v.pool.as_str(), self.source(role)))
+            .collect();
+        for item in snapshots {
+            require!(
+                item["snapshot"] == point
+                    && expected.remove(&(
+                        item["pool"].as_str().unwrap_or(""),
+                        item["volume"].as_str().unwrap_or("").to_owned()
+                    )),
+                "unexpected backup member"
+            );
+        }
+        require!(expected.is_empty(), "incomplete protected volume set");
+        Ok(())
+    }
+    pub fn images(&self) -> Result<()> {
+        let all = list(&[
+            "image",
+            "list",
+            "local:",
+            "--project",
+            "prod",
+            "--format",
+            "json",
+        ])?;
+        for r in [&self.before, &self.after] {
+            require!(
+                all.iter().any(|i| i["fingerprint"] == r.image
+                    && i["type"] == "container"
+                    && i["auto_update"] == false),
+                "missing pinned image"
+            );
+        }
+        Ok(())
+    }
+    fn dataset(&self, role: &str) -> Result<String> {
+        let v = &self.volumes[role];
+        let pools = list(&[
+            "storage",
+            "list",
+            "local:",
+            "--project",
+            "prod",
+            "--format",
+            "json",
+        ])?;
+        let pool = pools
+            .iter()
+            .find(|p| p["name"] == v.pool)
+            .ok_or("missing storage pool")?;
+        let cfg = &pool["config"];
+        let base = cfg["zfs.pool_name"]
+            .as_str()
+            .or(cfg["source"].as_str())
+            .ok_or("missing pool dataset")?;
+        require!(
+            pool["driver"] == "zfs"
+                && pool["status"] == "Created"
+                && disabled(&cfg["volume.zfs.remove_snapshots"])
+                && matches!(
+                    (v.pool.as_str(), base),
+                    ("fast", "system/incus/fast")
+                        | ("bulk", "system/incus/bulk" | "bulk/incus/bulk")
+                ),
+            "unsafe storage pool"
+        );
+        let source = self.source(role);
+        let volumes = list(&[
+            "storage",
+            "volume",
+            "list",
+            &format!("local:{}", v.pool),
+            "--project",
+            "prod",
+            "--format",
+            "json",
+        ])?;
+        let vol = volumes
+            .iter()
+            .find(|i| i["name"] == source && i["type"] == "custom")
+            .ok_or("missing custom volume")?;
+        let c = &vol["config"];
+        require!(
+            vol["project"] == "prod"
+                && vol["content_type"] == "filesystem"
+                && vol["used_by"]
+                    == json!([format!("/1.0/instances/{}?project=prod", self.instance)])
+                && disabled(&c["zfs.block_mode"])
+                && disabled(&c["zfs.remove_snapshots"])
+                && c["size"] == format!("{}MiB", v.size_mib),
+            "wrong or shared storage"
+        );
+        let ds = format!("{base}/custom/prod_{source}");
+        require!(
+            guid(&ds)? == v.guid
+                && zfs(&["get", "-Hp", "-o", "value", "type", &ds])? == "filesystem",
+            "wrong filesystem"
+        );
+        Ok(ds)
+    }
+    fn nic(&self) -> Value {
+        json!({"type":"nic","name":"eth0","network":self.network})
+    }
+    pub fn check(&self, r: &Release, state: State) -> Result<()> {
+        let all = list(&["list", "local:", "--project", "prod", "--format", "json"])?;
+        let mut matches = all.iter().filter(|row| {
+            row["name"] == self.instance
+                || row["expanded_config"]["user.infrastructure.deployment"] == self.deployment
+        });
+        let row = matches.next().ok_or("missing deployment")?;
+        let online = state == State::Online;
+        let c = &row["expanded_config"];
+        require!(
+            matches.next().is_none()
+                && row["name"] == self.instance
+                && row["project"] == "prod"
+                && row["type"] == "container"
+                && row["ephemeral"] == false
+                && row["profiles"] == json!([])
+                && row
+                    .get("snapshots")
+                    .is_some_and(|v| v.is_null() || v == &json!([]))
+                && row["status"]
+                    == if state == State::Fenced {
+                        "Stopped"
+                    } else {
+                        "Running"
+                    }
+                && c["volatile.uuid"] == self.uuid
+                && c["volatile.base_image"] == r.image
+                && c["user.service.revision"] == r.revision
+                && c["user.infrastructure.version"] == r.version
+                && c["user.infrastructure.host"] == self.host
+                && c["user.infrastructure.service"] == self.service
+                && c["user.infrastructure.deployment"] == self.deployment
+                && c["user.infrastructure.upgrade"] == self.upgrade
+                && c["limits.cpu"] == self.cpu.to_string()
+                && c["limits.memory"] == format!("{}MiB", self.memory_mib)
+                && c["boot.autostart"] == if online { "true" } else { "false" }
+                && disabled(&c["security.privileged"])
+                && c["raw.lxc"].is_null()
+                && c["snapshots.schedule"].is_null()
+                && c["user.service.restoring"].is_null()
+                && c["user.service.failed-upgrade"].is_null(),
+            "instance scope, release or configuration drift"
+        );
+        require!(
+            list(&[
+                "snapshot",
+                "list",
+                &self.target(),
+                "--project",
+                "prod",
+                "--format",
+                "json"
+            ])?
+            .is_empty(),
+            "root snapshots prevent replacement"
+        );
+        let unprotected = self.volumes.get("data").is_some_and(|v| !v.backup);
+        require!(
+            if unprotected {
+                c["user.service.data-backup"] == "false"
+            } else {
+                c["user.service.data-backup"].is_null()
+            },
+            "data policy drift"
+        );
+        let d = &row["expanded_devices"];
+        require!(
+            row["devices"] == *d
+                && d.as_object()
+                    .is_some_and(|v| v.len() == 1 + self.volumes.len() + usize::from(online))
+                && d["root"]
+                    == json!({"type":"disk","path":"/","pool":"fast","size":format!("{}MiB",self.root_mib)})
+                && (!online || d["eth0"] == self.nic()),
+            "unexpected root or network configuration"
+        );
+        for (role, v) in &self.volumes {
+            require!(
+                d[role]
+                    == json!({"type":"disk","path":format!("/{role}"),"pool":v.pool,"source":self.source(role)}),
+                "incorrect volume mount"
+            );
+            self.dataset(role)?;
+        }
+        Ok(())
+    }
+    pub fn snapshot(&self, role: &str) -> Result<u64> {
+        let v = &self.volumes[role];
+        let ds = self.dataset(role)?;
+        require!(
+            zfs(&["get", "-Hp", "-o", "value", "mounted", &ds])? == "no",
+            "filesystem still mounted"
+        );
+        incus(&[
+            "storage",
+            "volume",
+            "snapshot",
+            "create",
+            &format!("local:{}", v.pool),
+            &self.source(role),
+            &self.label(),
+            "--project",
+            "prod",
+        ])?;
+        guid(&format!("{ds}@snapshot-{}", self.label()))
+    }
+    pub fn validate_set(&self, set: &BTreeMap<String, u64>) -> Result<()> {
+        require!(
+            self.volumes.keys().eq(set.keys()),
+            "incomplete shutdown set"
+        );
+        for (role, v) in &self.volumes {
+            let ds = self.dataset(role)?;
+            let snap = format!("{ds}@snapshot-{}", self.label());
+            let rows = list(&[
+                "storage",
+                "volume",
+                "snapshot",
+                "list",
+                &format!("local:{}", v.pool),
+                &self.source(role),
+                "--project",
+                "prod",
+                "--format",
+                "json",
+            ])?;
+            require!(
+                rows.iter().any(|row| row["name"]
+                    == format!("{}/{}", self.source(role), self.label())
+                    && row["expires_at"].is_null())
+                    && set[role] != 0
+                    && guid(&snap)? == set[role]
+                    && zfs(&[
+                        "list",
+                        "-H",
+                        "-t",
+                        "snapshot",
+                        "-d",
+                        "1",
+                        "-s",
+                        "createtxg",
+                        "-o",
+                        "name",
+                        &ds
+                    ])?
+                    .lines()
+                    .last()
+                        == Some(snap.as_str()),
+                "shutdown snapshot missing, expiring or superseded"
+            );
+        }
+        Ok(())
+    }
+    pub fn stop(&self) -> Result<()> {
+        incus(&[
+            "stop",
+            &self.target(),
+            "--project",
+            "prod",
+            "--timeout",
+            "90",
+        ])
+    }
+    pub fn start(&self) -> Result<()> {
+        incus(&["start", &self.target(), "--project", "prod"])
+    }
+    pub fn fence(&self) -> Result<()> {
+        incus(&[
+            "config",
+            "set",
+            &self.target(),
+            "boot.autostart=false",
+            "--project",
+            "prod",
+        ])?;
+        self.stop()?;
+        incus(&[
+            "config",
+            "device",
+            "remove",
+            &self.target(),
+            "eth0",
+            "--project",
+            "prod",
+        ])
+    }
+    pub fn rebuild(&self) -> Result<()> {
+        incus(&[
+            "rebuild",
+            &format!("local:{}", self.after.image),
+            &self.target(),
+            "--project",
+            "prod",
+        ])?;
+        incus(&[
+            "config",
+            "set",
+            &self.target(),
+            &format!("user.service.revision={}", self.after.revision),
+            &format!("user.infrastructure.version={}", self.after.version),
+            "--project",
+            "prod",
+        ])
+    }
+    pub fn health(&self) -> Result<()> {
+        self.check(&self.after, State::Isolated)?;
+        for attempt in 0..60 {
+            self.valid_time()?;
+            if incus(&[
+                "exec",
+                &self.target(),
+                "--project",
+                "prod",
+                "-T",
+                "--",
+                "/run/current-system/sw/bin/systemctl",
+                "is-active",
+                "--quiet",
+                "multi-user.target",
+            ])
+            .is_ok()
+            {
+                break;
+            }
+            require!(attempt < 59, "offline boot timed out");
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        self.check(&self.after, State::Isolated)?;
+        self.valid_time()?;
+        incus(&[
+            "exec",
+            &self.target(),
+            "--project",
+            "prod",
+            "-T",
+            "--",
+            "/run/current-system/sw/bin/guest-offline-check",
+        ])?;
+        self.check(&self.after, State::Isolated)
+    }
+    pub fn release(&self) -> Result<()> {
+        incus(&[
+            "config",
+            "device",
+            "add",
+            &self.target(),
+            "eth0",
+            "nic",
+            "name=eth0",
+            &format!("network={}", self.network),
+            "--project",
+            "prod",
+        ])?;
+        incus(&[
+            "config",
+            "set",
+            &self.target(),
+            "boot.autostart=true",
+            "--project",
+            "prod",
+        ])?;
+        self.start()
+    }
+    pub fn contain(&self) {
+        if self.check(&self.after, State::Isolated).is_ok() {
+            let _ = self.stop();
+        }
+    }
+}

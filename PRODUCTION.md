@@ -1,0 +1,111 @@
+# Production container upgrades
+
+The standalone Linux package `path:.#lifecycle` handles a patch or minor upgrade
+of one enrolled, running container. It is disabled on all hosts. The host timer
+still reports decisions only. Initial deployment, host updates, major migrations,
+restore, and deletion are outside this command.
+
+## Activation prerequisites
+
+Before enabling any caller, integrate the production approval publisher, install
+and qualify the backup runner, and qualify each service's offline health check.
+The existing test provisioning bundle cannot authorize an upgrade. No production
+signer, credential, backup registry or timer is installed by this package.
+
+The executor runs as root. It resolves Incus, ZFS and backup-guests from
+`/run/current-system/sw/bin` with a clean environment and uses only the local
+Incus remote in project `prod`. Keep the client configuration, host identity,
+approvals and state on trusted, root-controlled paths. Keep lifecycle and
+backup journals on durable storage across reboots. After host replacement,
+re-enroll and reconcile retained recovery records before issuing new approvals.
+
+## Approval
+
+The host reads `/etc/infrastructure/identity` in the installed five-field format
+with prefix `prod HOST incus`. Under `/etc/infrastructure/lifecycle`, install
+distinct Ed25519 pins `admin.pub` and `publisher.pub`. Both roles sign the exact
+bytes of `DEPLOYMENT.json` with OpenSSH SSHSIG. The files are
+`DEPLOYMENT.admin.sig` and `DEPLOYMENT.publisher.sig`. The namespaces are
+`infrastructure-prod-admin-upgrade-v1` and
+`infrastructure-prod-publisher-upgrade-v1` respectively.
+
+This is an interim two-signature gate for individual transitions. It requires
+both signers for each upgrade. Before autonomous rollout, bind the administrator's
+standing deployment policy and the publisher's release index to the same
+transition without giving the publisher authority to change deployment scope.
+
+The executable [synthetic example](tests/lifecycle.py) constructs the schema
+and signs it with disposable keys. All fields are required.
+
+| Fields | Meaning |
+| --- | --- |
+| schema, project, repository | 1, prod, NicholasBehr/infrastructure |
+| host, service, deployment, instance, uuid | Installed host, service, deployment ID, Incus name and existing instance UUID |
+| service_id, repository_id | Escrowed backup identity and Borg repository ID in lowercase hex |
+| generation, issued, expires | Increasing generation and Unix seconds, valid for at most one hour |
+| network, cpu, memory_mib, root_mib | Managed eth0 network, CPU count, memory and fast root sizes |
+| upgrade | patch within one minor series or minor within one major series |
+| before, after | Each contains version, revision and full Incus image fingerprint in image |
+| volumes | Required persist and optional data, each with pool, guid, size_mib and backup |
+
+Both images must already be present and pinned. Use no profiles, one local
+eth0, and independent ZFS custom filesystem volumes named
+`DEPLOYMENT-persist` and optionally `DEPLOYMENT-data`. Only data may opt out
+of offsite capture. The executor validates the actual guest, labels, disks,
+mounts, exclusive use, dataset GUIDs and root snapshot inventory. It rejects
+unexpected devices. It does not import images or change resource allocations.
+
+## Recovery and release
+
+1. `lifecycle apply DEPLOYMENT` locks the deployment. During PreBackup the
+   executor checks both images while the runner captures a fresh recovery point.
+   The old service can resume during upload. The offsite point predates final
+   shutdown, so later writes may exist only in the local shutdown set.
+2. The runner invokes the worker under its exclusive lock. The worker verifies
+   the receipt and live bindings, disables autostart, stops gracefully, removes
+   eth0 and takes a shutdown snapshot of every owned volume. The journal records
+   each snapshot GUID. The worker checks the complete set before rebuilding.
+3. The candidate boots without a NIC. The executor waits for systemd and runs
+   `/run/current-system/sw/bin/guest-offline-check` inside the guest. This hook
+   must verify application readiness, dependencies, migrations and persistent
+   state offline. A process merely running is insufficient.
+4. PostBackup obtains a second verified recovery point for the isolated
+   candidate. Under lock the worker repeats health checks, stops the guest
+   and verifies the original shutdown set is still current. Released is written
+   **before** restoring eth0. The executor records Committed only after the
+   guest is running and the backup runner finishes successfully.
+
+The runner must implement `rotation-capture INSTANCE` for both online and
+isolated guests, followed by `with-lock --wait --require-backup INSTANCE
+SINCE_UNIX_NS -- COMMAND ...`. It owns offsite encryption, image retention,
+archive verification, freshness, lifecycle markers and registry refresh.
+It must pass its exclusive flock on `/var/lib/incus-backup/journals/.lock`
+and set `INCUS_BACKUP_RECOVERY_POINT`. The executor checks the corresponding
+cleaned schema-1 journal, identity, revision, fingerprint and exact protected
+volume set. A local journal alone cannot establish remote archive integrity.
+
+## Interruption
+
+Use `lifecycle status DEPLOYMENT` to inspect the last durable transition,
+including both recovery IDs when available. The journal lives at
+`/var/lib/infrastructure-lifecycle/DEPLOYMENT/current.json`. Preserve it and
+the backup runner's marker. Resolve any backup incident through the runner
+after inspecting the actual guest and storage.
+
+Only PreBackup and PostBackup allow an automatic retry. Both signatures may
+be renewed with new timestamps for the identical operation. A committed
+generation is idempotent. All other interrupted phases require operator
+inspection. Treat Released as potentially serving real traffic even if the
+command returned an error. Never rewind volumes automatically. Preserve newer
+writes and the old image, shutdown snapshots and matching offsite archives.
+Snapshot retirement and manual incident resolution still require operator
+procedures. Monitor free space before further rotations.
+
+## Verification boundary
+
+The lifecycle flake check builds both binaries. Only the fixture build accepts
+a redirected test root. Tests use real SSH signatures and inherited file locks
+with simulated Incus, ZFS and backup commands. A separate restricted Incus
+rehearsal exercised the two-volume offline rebuild and persistence checks.
+End-to-end backup, restore, physical host failure and network release remain
+qualification work before rollout.

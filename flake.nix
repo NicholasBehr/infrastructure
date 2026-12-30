@@ -8,6 +8,7 @@
       inherit (nixpkgs) lib;
       pkgs = nixpkgs.legacyPackages.x86_64-linux;
       provision = pkgs.callPackage ./packages/provision/package.nix { };
+      lifecycle = pkgs.callPackage ./packages/lifecycle/package.nix { };
       admin = pkgs.callPackage ./packages/admin/package.nix { inherit provision; };
       builds = import ./lib/builds.nix {
         inherit nixpkgs pkgs;
@@ -57,6 +58,7 @@
           };
       packages.x86_64-linux = builds.packages // {
         inherit provision admin;
+        inherit lifecycle;
         lab-executor = labExecutor;
         lab-candidate = candidate;
       };
@@ -84,6 +86,7 @@
           )
         ) builds.contracts
         // {
+          lifecycle = import ./tests/lifecycle.nix { inherit pkgs lifecycle; };
           admin = import ./tests/admin.nix { inherit pkgs admin provision; };
           bootstrap = import ./tests/bootstrap.nix { inherit pkgs; };
           install = import ./tests/install.nix { inherit pkgs; };

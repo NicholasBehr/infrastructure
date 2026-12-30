@@ -72,6 +72,9 @@ and check readiness. The [rotation drill](LIFECYCLE.md#rotate-and-recover-the-of
 overlaps local Borg backup with offline root replacement and preserves
 later writes during compatible rollback. The reference guest is a test fixture.
 
+The [production upgrade executor](PRODUCTION.md) is packaged separately.
+It remains disabled pending backup, approval and service integration.
+
 CI enumerates targets from the flake and compares each artifact check's
 derivation against the base commit. New or changed checks build in parallel
 across runners. A missing base triggers a build. An unchanged target still
@@ -91,6 +94,7 @@ nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.targets
 nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.install
 nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.bootstrap
 nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.admin
+nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.lifecycle
 for target in gateway incus reference; do
   drv=$(nix path-info --derivation "path:.#checks.x86_64-linux.artifact-$target") || exit 1
   nix-store --realise --option max-jobs 1 --option cores 1 "$drv" || exit 1
