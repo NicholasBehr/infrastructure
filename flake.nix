@@ -86,7 +86,7 @@
           )
         ) builds.contracts
         // {
-          lifecycle = import ./tests/lifecycle.nix { inherit pkgs lifecycle; };
+          lifecycle = import ./tests/lifecycle.nix { inherit pkgs lifecycle admin; };
           admin = import ./tests/admin.nix { inherit pkgs admin provision; };
           bootstrap = import ./tests/bootstrap.nix { inherit pkgs; };
           install = import ./tests/install.nix { inherit pkgs; };

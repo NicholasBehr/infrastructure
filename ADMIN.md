@@ -65,7 +65,8 @@ these conditions. Do not clear the ledger to bypass a conflict.
    full copy and is intended only for the small test fixture.
 4. Only then does it sign the revised host approval. The host receives the
    repository identifier, escrow reference and encrypted writer payload
-   containing the private key, relative locator and Borg passphrase. The
+   containing the private key, relative locator, Borg passphrase and the
+   original project, host, deployment, repository ID and assignment. The
    passphrase permits decryption. Append-only protection on a remote server
    would require independent enforcement there.
 5. A retry after interruption resumes the same operation. A pending sibling

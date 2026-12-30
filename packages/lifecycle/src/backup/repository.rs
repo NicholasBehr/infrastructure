@@ -1,7 +1,18 @@
 use super::*;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Assignment {
+    service: String,
+    protected: Vec<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Writer {
+    project: String,
+    host: String,
+    deployment: String,
+    repository_id: String,
+    assignment: Assignment,
     locator: String,
     private_key: String,
     passphrase: String,
@@ -25,6 +36,13 @@ fn digest(dir: &Path, names: &[&str]) -> Result<String> {
     }
     Ok(format!("{:x}", hash.finalize()))
 }
+fn archive_project() -> &'static str {
+    if cfg!(feature = "fixture") {
+        "test"
+    } else {
+        "prod"
+    }
+}
 impl Repository {
     pub fn open(s: &Scope, host: &Endpoint) -> Result<Self> {
         let dir = root().join("run/infrastructure-backup");
@@ -44,6 +62,19 @@ impl Repository {
                     .private_key
                     .starts_with("-----BEGIN OPENSSH PRIVATE KEY-----"),
             "wrong writer"
+        );
+        let mut roles = vec!["persist"];
+        if s.volumes.get("data").is_some_and(|v| v.backup) {
+            roles.push("data");
+        }
+        require!(
+            writer.project == archive_project()
+                && writer.host == s.host
+                && writer.deployment == s.deployment
+                && writer.repository_id == s.repository_id
+                && writer.assignment.service == s.service
+                && writer.assignment.protected == roles,
+            "writer does not cover the enrolled deployment"
         );
         let home = tempfile::tempdir_in(&dir)?;
         let key = home.path().join("writer");
@@ -195,6 +226,10 @@ impl Repository {
                 );
             }
         }
+        // The fixture simulates the production Incus API, but its exported
+        // recovery material must stay inside the disposable test trust domain.
+        manifest["project"] = json!(archive_project());
+        manifest["scope"]["project"] = json!(archive_project());
         manifest["archive"] = json!(data);
         let bytes = serde_json::to_vec(&manifest)?;
         fs::write(dir.join("recovery.json"), &bytes)?;

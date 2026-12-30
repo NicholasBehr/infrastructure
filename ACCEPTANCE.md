@@ -9,14 +9,51 @@ and synthetic data. No hosted backup storage or production secrets were used.
 The development baseline at `bce09b9` contained 12 commits beyond main.
 The local catalog evaluated and the versions, inventory, targets, install,
 bootstrap, admin, lifecycle, artifact-gateway, artifact-incus and
-artifact-reference checks passed sequentially. Hosted results belong to
-[the draft PR](https://github.com/NicholasBehr/infrastructure/pull/1).
+artifact-reference checks passed sequentially. [GitHub Actions run 52834568963](https://github.com/NicholasBehr/infrastructure/actions/runs/52834568963)
+passed all four jobs at `60536d6`. Validation took 6m43s. The gateway, Incus
+and reference jobs ran in parallel and took 1m50s, 3m08s and 2m34s respectively.
+These are job durations for that commit. They do not establish cold versus
+warm cache performance.
 
 A temporary copy of the baseline changed only fixture retention from seven to
 eight daily points. The three artifact check derivations stayed identical.
 Adding a probe to the shared host module changed both host derivations and
 kept the reference derivation identical. The comparison measured build
 selection, not cache transfer or wall-clock savings.
+
+## Acceptance matrix
+
+| Scenario | Evidence | Required follow-up |
+| --- | --- | --- |
+| Fresh installation | Two offline Incus host VM installations and booted closure checks | Physical disks, Secure Boot, gateway routing |
+| Normal upgrade | Real encrypted Borg repository with simulated Incus and ZFS, plus a separate real offline root rebuild | One run combining restricted SSH, native datasets and real guest health |
+| Interrupted upgrade | Fault injection around backup, rebuild, health and network release | Power interruption at each durable phase in a disposable host |
+| Host loss | Separate storage drill below and ledger-independent recovery of runner archives | Reconstruct the guest on the replacement host without manual file copying |
+| Reassignment | Restricted SSH writer revocation tested separately | Fence the former owner and verify the new guest is the only active identity |
+| Rollback | Recover both versions from one repository with independent escrow | Restore while preserving newer writes and prove the selected version stays held |
+
+For each integrated run, retain the immutable release revision and image digest,
+manifest digest, volume GUIDs, before and after data checks, elapsed restore time,
+bytes uploaded and downloaded, peak staging bytes and offline interval. Record
+unmeasured values as unknown. Fixture durations do not establish production
+recovery objectives.
+
+## Integrated escrow and lifecycle check
+
+The lifecycle derivation provisions a deployment with the administrative
+client and decrypts the grant with a synthetic host identity. It uses the
+enrollment repository for scheduled and upgrade captures. The administrative
+ledger is moved out of the way before the first backup. A fresh recovery
+directory receives only the repository, the encrypted escrow record, its
+disaster key and the selected point IDs and manifest digests. The recovery
+command stages both old and new releases and compares their image contents
+and protected streams. The exercise does not rewrite the archived manifests.
+
+The test runner identifies fixture archives as test material even though its
+simulated Incus API exercises production project checks. A mismatched writer
+is rejected before shutdown. The negative recovery case injects a synthetic
+expanded writer to demonstrate that an earlier escrow record cannot recover a
+new protected set. No live credentials or hosted repositories are involved.
 
 ## Disposable storage recovery drill
 

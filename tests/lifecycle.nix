@@ -1,4 +1,8 @@
-{ pkgs, lifecycle }:
+{
+  pkgs,
+  lifecycle,
+  admin,
+}:
 let
   fixture = pkgs.callPackage ../packages/lifecycle/package.nix { fixture = true; };
   script = pkgs.writeScript "lifecycle.py" (
@@ -8,6 +12,8 @@ in
 pkgs.runCommand "lifecycle-contract"
   {
     nativeBuildInputs = [
+      admin
+      pkgs.age
       pkgs.openssh
       pkgs.borgbackup
     ];

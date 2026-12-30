@@ -1,7 +1,7 @@
 # Infrastructure delivery plan
 
-Draft against `decentralized-backups` at `bce09b9`. The 12 commits beyond the
-local main branch are a development stack. Existing installations retain their
+The first development stack contained 12 commits through `bce09b9`.
+See the [acceptance ledger](ACCEPTANCE.md) for evidence and remaining gates. Existing installations retain their
 original release and recovery authority until a separately approved cutover.
 
 ## Target operating model
@@ -31,7 +31,7 @@ original release and recovery authority until a separately approved cutover.
 
 ### 0. Establish a reproducible baseline
 
-- [ ] Review the accumulated branch against main, confirm the merge base and run
+- [x] Review the accumulated branch against main, confirm the merge base and run
   the PR workflow on the exact proposed tree. Record local versus hosted results.
   Keep deployment disabled. Preserve the legacy repository and its archives.
 - [ ] Define one acceptance matrix for fresh install, normal upgrade, interrupted

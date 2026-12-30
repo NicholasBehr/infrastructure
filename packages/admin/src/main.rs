@@ -421,7 +421,13 @@ fn provision(root: &Path, cfg: &Config, inventory: &Inventory, key: &str, id: &s
             signer(private.path().to_str().ok_or("invalid temp path")?)? == r.writer_public,
             "writer mismatch"
         );
-        let payload = json!({"private_key":writer,"passphrase":r.passphrase,"locator":r.locator});
+        // Keep the escrowed assignment inside the encrypted grant. The host must
+        // reject resource changes that would make its backups unrecoverable.
+        let payload = json!({
+            "private_key":writer, "passphrase":r.passphrase, "locator":r.locator,
+            "project":r.project, "host":r.host, "deployment":r.deployment,
+            "repository_id":r.repository, "assignment":r.assignment
+        });
         let mut grants = json!({(id):{"repository":format!("test-{}",r.repository),"writer":format!("test-{payload}"),"escrow":format!("test-{item}")}});
         for added in plan
             .guests

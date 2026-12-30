@@ -181,13 +181,32 @@ plan=dict(schema=1,project="prod",repository="NicholasBehr/infrastructure",host=
 def repository(base,request,commands):
     locator="deployments/demo/repository"
     repo=base/locator
+    def local(*args, data=None):
+        return subprocess.check_output(args, cwd=base, input=data, stderr=subprocess.DEVNULL)
+    assignment=dict(service="reference",protected=["persist"])
+    approval=dict(schema=1,project="test",id="metal",system="incus",hostname="host",guests=dict(demo=assignment))
+    (base/"plans").write_text(json.dumps(dict(metal=dict(provisioning=approval))))
+    for identity in ("disaster","machine"):
+        local("age-keygen","-o",identity)
+    local("ssh-keygen","-qt","ed25519","-N","","-f","signer")
+    local("admin","init","ledger","disaster","signer")
+    local("admin","pair","ledger","plans","metal",local("age-keygen","-y","machine").decode().strip(),"signer")
+    local("admin","provision","ledger","plans","signer","demo")
+    signed=json.loads((base/"ledger/hosts/metal.json").read_text())
+    cipher=json.loads(signed["body"])["records"]["demo"]
+    grant=json.loads(local("age","-d","-i","machine",data=cipher.encode()))["grant"]
+    payload=json.loads(grant["writer"].removeprefix("test-"))
+    assert payload["locator"]==locator
+    password=payload["passphrase"]
     repo.parent.mkdir(parents=True)
-    password="a"*64
+    (base/"ledger"/locator).rename(repo)
+    (base/"ledger/deployments/demo/recovery.age").rename(base/"escrow.age")
+    (base/"ledger").rename(base/"unavailable")
     def borg(*args):
         return subprocess.check_output(["borg",*args],env=dict(os.environ,
             BORG_BASE_DIR=str(base/"client"),BORG_PASSPHRASE_FD="0"),input=password.encode(),cwd=base)
-    borg("init","--encryption=repokey-blake2","--append-only",locator)
     request["repository_id"]=json.loads(borg("info","--json",locator))["repository"]["id"]
+    assert grant["repository"]=="test-"+request["repository_id"]
     for key in ("before","after"):
         request[key]["image"]=hashlib.sha256(b"metadata"+request[key]["version"].encode()).hexdigest()
     scope={k:v for k,v in request.items() if k not in ("before","after","issued","expires","generation")}
@@ -195,7 +214,7 @@ def repository(base,request,commands):
     (base/"etc/infrastructure/backups.json").write_text(json.dumps(config))
     writer=base/"run/infrastructure-backup/demo.json"
     writer.parent.mkdir(mode=0o700)
-    writer.write_text(json.dumps(dict(locator=locator,private_key="-----BEGIN OPENSSH PRIVATE KEY-----",passphrase=password)))
+    writer.write_text(json.dumps(payload))
     writer.chmod(0o600)
     (commands/"backup-guests").unlink()
     (commands/"backup-guests").symlink_to(Path(binary).with_name("backup-guests"))
@@ -229,6 +248,13 @@ def verify_backup(base,commands,request,borg,apply):
     with (base/"var/lib/incus-backup/journals/.writer-0").open("a+") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
         capture(False)
+    credential=base/"run/infrastructure-backup/demo.json"
+    original_writer=json.loads(credential.read_text())
+    for key,value in (("project","prod"),("host","other"),("deployment","foreign"),("repository_id","0"*64)):
+        credential.write_text(json.dumps({**original_writer,key:value}))
+        capture(False)
+    assert "incus stop" not in (base/"calls").read_text()
+    credential.write_text(json.dumps(original_writer))
     capture(True,"capture-due")
     capture(True,"capture-due")
     apply(True)
@@ -238,7 +264,7 @@ def verify_backup(base,commands,request,borg,apply):
     assert not (journals/"demo.pending").exists()
     repo="deployments/demo/repository"
     archives=json.loads(borg("list","--json",repo))["archives"]
-    assert len(archives)==8
+    assert len(archives)==9 and any(a["name"]=="probe" for a in archives)
     for phase,key in (("pre","before"),("post","after")):
         point=j[phase]
         record=json.loads((journals/("prod-demo-"+point)/"state.json").read_text())
@@ -266,6 +292,12 @@ def verify_backup(base,commands,request,borg,apply):
     registry.write_text(json.dumps(config))
     state.write_text(json.dumps(row))
     (base/"fault").write_text("stopped")
+    capture(False)
+    assert json.loads((journals/"demo.latest").read_text())==j["post"]
+    # Inject an expanded writer only to exercise two-volume capture and prove
+    # the original escrow still refuses an incompatible protected set.
+    original_writer["assignment"]["protected"].append("data")
+    credential.write_text(json.dumps(original_writer))
     capture(True)
     assert json.loads(state.read_text())["status"]=="Stopped"
     point=json.loads((journals/"demo.latest").read_text())
@@ -288,7 +320,30 @@ def verify_backup(base,commands,request,borg,apply):
     operation=json.loads((journals/"demo.pending").read_text())["recovery_point"]
     capture(True,"resolve","demo",operation)
     assert (journals/("demo-"+operation+".resolved")).exists()
-    print("real Borg backup, rotation, extraction and incident blocking passed",flush=True)
+    # The recovery process has no live host state, client cache, writer or admin ledger.
+    with tempfile.TemporaryDirectory() as tmp:
+        dest=Path(tmp)
+        for phase in ("pre","post","expanded"):
+            selected=point if phase=="expanded" else j[phase]
+            receipt=json.loads((journals/("prod-demo-"+selected)/"state.json").read_text())
+            (dest/phase).write_text(receipt["manifest_sha256"])
+        for item in (repo,"disaster","escrow.age"):
+            (base/item).rename(dest/Path(item).name)
+        escrow=subprocess.check_output(["age","-d","-i","disaster","escrow.age"],cwd=dest)
+        for phase,key in (("pre","before"),("post","after")):
+            result=dest/("staged-"+phase)
+            trusted=(dest/phase).read_text()
+            subprocess.run(["admin","recover-point","repository",j[phase],trusted,result],
+                           input=escrow,cwd=dest,check=True)
+            assert (result/"VERIFIED").read_text()==trusted
+            assert (result/"persist.zfs").read_bytes()==b"synthetic stream persist\n"
+            assert not (result/"data.zfs").exists()
+            assert (result/"image.root").read_text()==request[key]["version"]
+        # A later change of protected membership needs matching escrow.
+        outcome=subprocess.run(["admin","recover-point","repository",point,(dest/"expanded").read_text(),"wrong"],
+                               input=escrow,cwd=dest,capture_output=True)
+        assert outcome.returncode and not (dest/"wrong").exists()
+    print("real Borg backup, rotation, escrow recovery and incident blocking passed",flush=True)
 
 def trial(fault):
     with tempfile.TemporaryDirectory() as tmp:

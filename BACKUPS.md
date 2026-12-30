@@ -23,9 +23,17 @@ inside the encrypted grant.
 
 | Field | Binding |
 | --- | --- |
+| project, host, deployment | Trust domain, current owner and deployment ID |
+| repository_id | Exact Borg repository ID recorded in escrow |
+| assignment | Service and ordered protected roles, persist followed by data when protected |
 | locator | deployments/DEPLOYMENT/repository relative to the SSH account home |
 | private_key | Dedicated OpenSSH writer key |
 | passphrase | Borg repokey passphrase as 64 lowercase hexadecimal characters |
+
+The credential must match the enrolled scope before the runner opens Borg or
+stops the instance. Changing protected roles requires fresh matching escrow and
+a new grant. Old test grants lack these bindings. Use a fresh disposable ledger
+for this rehearsal and preserve earlier records for their original archives.
 
 The existing administrative grants are test-only. Production grant delivery,
 revocation and registry installation still need integration. Never store a
