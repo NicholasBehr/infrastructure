@@ -25,6 +25,15 @@ mod incus;
 use authority::*;
 use incus::*;
 
+// Project selection is compiled in. Never accept it from an operator flag.
+#[cfg(all(feature = "native-test", feature = "fixture"))]
+compile_error!("native and simulated fixtures cannot be combined");
+const PROJECT: &str = if cfg!(feature = "native-test") {
+    "test"
+} else {
+    "prod"
+};
+
 fn root() -> PathBuf {
     #[cfg(feature = "fixture")]
     {
@@ -300,6 +309,15 @@ fn main() -> Result<()> {
     require!(
         fs::metadata("/proc/self")?.uid() == 0,
         "host administrator required"
+    );
+    #[cfg(feature = "native-test")]
+    require!(
+        words == ["capture-due"]
+            && fs::read_to_string("/etc/infrastructure/identity")?
+                .split_whitespace()
+                .take(3)
+                .eq(["test", "vm", "incus"]),
+        "native test runner requires the isolated test installation and capture-due"
     );
     if Path::new(&env::args_os().next().unwrap())
         .file_name()

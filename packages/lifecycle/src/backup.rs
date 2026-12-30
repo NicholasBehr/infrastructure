@@ -135,7 +135,7 @@ fn supplied() -> Result<(Registry, Runtime)> {
 }
 impl Scope {
     fn live(&self) -> Result<(Release, State)> {
-        let rows = list(&["list", "local:", "--project", "prod", "--format", "json"])?;
+        let rows = list(&["list", "local:", "--project", PROJECT, "--format", "json"])?;
         let row = rows
             .iter()
             .find(|i| i["name"] == self.instance)
@@ -167,7 +167,9 @@ impl Scope {
     fn capture(&self, endpoint: &Endpoint, pending: &Path, rotation: bool) -> Result<()> {
         let (release, state) = self.live()?;
         require!(
-            if rotation {
+            if cfg!(feature = "native-test") {
+                !rotation && state == State::Isolated
+            } else if rotation {
                 state != State::StoppedOnline
             } else {
                 state != State::Isolated
@@ -218,7 +220,7 @@ impl Scope {
         } else {
             State::StoppedOnline
         };
-        let mut record = json!({"schema_version":1,"project":"prod","instance":self.instance,"instance_id":self.uuid,
+        let mut record = json!({"schema_version":1,"project":PROJECT,"instance":self.instance,"instance_id":self.uuid,
             "instance_kind":"container","original_status":if running{"Running"}else{"Stopped"},
             "recovery_point":point,"phase":"prepared","scope":self,"release":release,"since":stamp.to_string(),
             "rotation":rotation,"isolated":state==State::Isolated,
@@ -259,7 +261,7 @@ impl Scope {
                 &source,
                 &point,
                 "--project",
-                "prod",
+                PROJECT,
             ])?;
             let snap = format!("{ds}@snapshot-{point}");
             let id = guid(&snap)?;
@@ -306,10 +308,10 @@ impl Scope {
                 &self.source(role),
                 &point,
                 "--project",
-                "prod",
+                PROJECT,
             ])?;
         }
-        let dir = journals().join(format!("prod-{}-{point}", self.instance));
+        let dir = journals().join(format!("{PROJECT}-{}-{point}", self.instance));
         private(&dir)?;
         record["phase"] = json!("cleaned");
         save(&dir.join("state.json"), &record)?;
@@ -342,7 +344,7 @@ impl Scope {
         )?)?;
         let (release, state) = self.live()?;
         self.recovery(&point, &release)?;
-        let path = journals().join(format!("prod-{}-{point}/state.json", self.instance));
+        let path = journals().join(format!("{PROJECT}-{}-{point}/state.json", self.instance));
         let receipt: Value = serde_json::from_slice(&read(&path)?)?;
         let stamp = receipt["since"]
             .as_str()
@@ -386,7 +388,7 @@ impl Scope {
 }
 fn capture_all(action: &str) -> Result<()> {
     let (registry, runtime) = supplied()?;
-    let guests = list(&["list", "local:", "--project", "prod", "--format", "json"])?;
+    let guests = list(&["list", "local:", "--project", PROJECT, "--format", "json"])?;
     let mut names: BTreeSet<_> = registry
         .deployments
         .iter()
@@ -394,11 +396,11 @@ fn capture_all(action: &str) -> Result<()> {
         .collect();
     for guest in guests {
         require!(
-            guest["project"] == "prod"
+            guest["project"] == PROJECT
                 && guest["type"] == "container"
                 && guest["ephemeral"] == false
                 && names.remove(guest["name"].as_str().ok_or("missing instance name")?),
-            "production inventory mismatch"
+            "backup inventory mismatch"
         );
     }
     require!(names.is_empty(), "registered guest absent");

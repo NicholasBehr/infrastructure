@@ -40,7 +40,7 @@ fn archive_project() -> &'static str {
     if cfg!(feature = "fixture") {
         "test"
     } else {
-        "prod"
+        PROJECT
     }
 }
 impl Repository {
@@ -84,6 +84,11 @@ impl Repository {
         require!(
             name(&host.user) && host.host.split('.').all(name) && host.port != 0,
             "invalid storage endpoint"
+        );
+        #[cfg(feature = "native-test")]
+        require!(
+            host.host == "localhost" && host.port == 2222 && host.user == "fixture",
+            "unexpected lab endpoint"
         );
         let address = format!(
             "ssh://{}@{}:{}/./{}",
@@ -209,7 +214,7 @@ impl Repository {
                     .to_str()
                     .ok_or("invalid staging path")?,
                 "--project",
-                "prod",
+                PROJECT,
                 "--quiet",
             ])?;
             require!(

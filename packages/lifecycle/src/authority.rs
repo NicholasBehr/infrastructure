@@ -113,13 +113,13 @@ impl Scope {
         require!(
             self.schema == 1
                 && matches!(self.upgrade.as_str(), "manual" | "patch" | "minor")
-                && self.project == "prod"
+                && self.project == PROJECT
                 && self.repository == "NicholasBehr/infrastructure"
                 && id == self.deployment
                 && hex(&self.service_id, 32)
                 && hex(&self.repository_id, 64)
                 && fields.len() == 5
-                && fields[..3] == ["prod", &self.host, "incus"]
+                && fields[..3] == [PROJECT, &self.host, "incus"]
                 && [
                     &self.host,
                     &self.deployment,

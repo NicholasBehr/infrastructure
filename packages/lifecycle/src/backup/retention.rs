@@ -21,7 +21,7 @@ fn bucket(kind: &str, seconds: i64) -> Result<i64> {
     })
 }
 pub fn report(scope: &Scope, p: &policy::Policy) -> Result<()> {
-    let prefix = format!("prod-{}-backup-guests-", scope.instance);
+    let prefix = format!("{PROJECT}-{}-backup-guests-", scope.instance);
     let mut records = vec![];
     for entry in fs::read_dir(journals())? {
         let entry = entry?;
@@ -33,11 +33,12 @@ pub fn report(scope: &Scope, p: &policy::Policy) -> Result<()> {
         let image = record["binding"]["image"].as_str().ok_or("missing image")?;
         require!(
             record["phase"] == "cleaned"
-                && record["project"] == "prod"
+                && record["project"] == PROJECT
                 && record["instance"] == scope.instance
                 && record["binding"]["service_id"] == scope.service_id
                 && record["binding"]["repository_id"] == scope.repository_id
-                && entry.file_name().to_str() == Some(&format!("prod-{}-{point}", scope.instance))
+                && entry.file_name().to_str()
+                    == Some(&format!("{PROJECT}-{}-{point}", scope.instance))
                 && hex(image, 64),
             "unrecognized capture history"
         );

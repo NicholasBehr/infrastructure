@@ -65,10 +65,10 @@ impl Runtime {
         let fields: Vec<_> = identity.split_whitespace().collect();
         require!(
             runtime.schema == 1
-                && runtime.project == "prod"
+                && runtime.project == PROJECT
                 && runtime.system == "incus"
                 && fields.len() == 5
-                && fields[..4] == ["prod", &runtime.id, "incus", &runtime.hostname]
+                && fields[..4] == [PROJECT, &runtime.id, "incus", &runtime.hostname]
                 && runtime.connections > 0
                 && runtime.guests.len() == enrollment.deployments.len(),
             "invalid backup inventory"

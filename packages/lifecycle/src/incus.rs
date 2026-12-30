@@ -55,12 +55,12 @@ impl Scope {
         );
         let path = root()
             .join("var/lib/incus-backup/journals")
-            .join(format!("prod-{}-{point}/state.json", self.instance));
+            .join(format!("{PROJECT}-{}-{point}/state.json", self.instance));
         let record: Value = serde_json::from_slice(&read(&path)?)?;
         let binding = &record["binding"];
         require!(
             record["schema_version"] == 1
-                && record["project"] == "prod"
+                && record["project"] == PROJECT
                 && record["phase"] == "cleaned"
                 && record["window"].is_null()
                 && record["instance"] == self.instance
@@ -104,7 +104,7 @@ impl Plan {
             "list",
             "local:",
             "--project",
-            "prod",
+            PROJECT,
             "--format",
             "json",
         ])?;
@@ -127,7 +127,7 @@ impl Scope {
             "list",
             "local:",
             "--project",
-            "prod",
+            PROJECT,
             "--format",
             "json",
         ])?;
@@ -158,7 +158,7 @@ impl Scope {
             "list",
             &format!("local:{}", v.pool),
             "--project",
-            "prod",
+            PROJECT,
             "--format",
             "json",
         ])?;
@@ -168,16 +168,19 @@ impl Scope {
             .ok_or("missing custom volume")?;
         let c = &vol["config"];
         require!(
-            vol["project"] == "prod"
+            vol["project"] == PROJECT
                 && vol["content_type"] == "filesystem"
                 && vol["used_by"]
-                    == json!([format!("/1.0/instances/{}?project=prod", self.instance)])
+                    == json!([format!(
+                        "/1.0/instances/{}?project={PROJECT}",
+                        self.instance
+                    )])
                 && disabled(&c["zfs.block_mode"])
                 && disabled(&c["zfs.remove_snapshots"])
                 && c["size"] == format!("{}MiB", v.size_mib),
             "wrong or shared storage"
         );
-        let ds = format!("{base}/custom/prod_{source}");
+        let ds = format!("{base}/custom/{PROJECT}_{source}");
         require!(
             guid(&ds)? == v.guid
                 && zfs(&["get", "-Hp", "-o", "value", "type", &ds])? == "filesystem",
@@ -189,7 +192,7 @@ impl Scope {
         json!({"type":"nic","name":"eth0","network":self.network})
     }
     pub fn check(&self, r: &Release, state: State) -> Result<()> {
-        let all = list(&["list", "local:", "--project", "prod", "--format", "json"])?;
+        let all = list(&["list", "local:", "--project", PROJECT, "--format", "json"])?;
         let mut matches = all.iter().filter(|row| {
             row["name"] == self.instance
                 || row["expanded_config"]["user.infrastructure.deployment"] == self.deployment
@@ -200,7 +203,7 @@ impl Scope {
         require!(
             matches.next().is_none()
                 && row["name"] == self.instance
-                && row["project"] == "prod"
+                && row["project"] == PROJECT
                 && row["type"] == "container"
                 && row["ephemeral"] == false
                 && row["profiles"] == json!([])
@@ -237,7 +240,7 @@ impl Scope {
                 "list",
                 &self.target(),
                 "--project",
-                "prod",
+                PROJECT,
                 "--format",
                 "json"
             ])?
@@ -291,7 +294,7 @@ impl Plan {
             &self.source(role),
             &self.label(),
             "--project",
-            "prod",
+            PROJECT,
         ])?;
         guid(&format!("{ds}@snapshot-{}", self.label()))
     }
@@ -311,7 +314,7 @@ impl Plan {
                 &format!("local:{}", v.pool),
                 &self.source(role),
                 "--project",
-                "prod",
+                PROJECT,
                 "--format",
                 "json",
             ])?;
@@ -349,13 +352,13 @@ impl Scope {
             "stop",
             &self.target(),
             "--project",
-            "prod",
+            PROJECT,
             "--timeout",
             "90",
         ])
     }
     pub fn start(&self) -> Result<()> {
-        incus(&["start", &self.target(), "--project", "prod"])
+        incus(&["start", &self.target(), "--project", PROJECT])
     }
 }
 impl Plan {
@@ -366,7 +369,7 @@ impl Plan {
             &self.target(),
             "boot.autostart=false",
             "--project",
-            "prod",
+            PROJECT,
         ])?;
         self.stop()?;
         incus(&[
@@ -376,7 +379,7 @@ impl Plan {
             &self.target(),
             "eth0",
             "--project",
-            "prod",
+            PROJECT,
         ])
     }
     pub fn rebuild(&self) -> Result<()> {
@@ -385,7 +388,7 @@ impl Plan {
             &format!("local:{}", self.after.image),
             &self.target(),
             "--project",
-            "prod",
+            PROJECT,
         ])?;
         incus(&[
             "config",
@@ -394,7 +397,7 @@ impl Plan {
             &format!("user.service.revision={}", self.after.revision),
             &format!("user.infrastructure.version={}", self.after.version),
             "--project",
-            "prod",
+            PROJECT,
         ])
     }
     pub fn health(&self) -> Result<()> {
@@ -405,7 +408,7 @@ impl Plan {
                 "exec",
                 &self.target(),
                 "--project",
-                "prod",
+                PROJECT,
                 "-T",
                 "--",
                 "/run/current-system/sw/bin/systemctl",
@@ -426,7 +429,7 @@ impl Plan {
             "exec",
             &self.target(),
             "--project",
-            "prod",
+            PROJECT,
             "-T",
             "--",
             "/run/current-system/sw/bin/guest-offline-check",
@@ -444,7 +447,7 @@ impl Plan {
             "name=eth0",
             &format!("network={}", self.network),
             "--project",
-            "prod",
+            PROJECT,
         ])?;
         incus(&[
             "config",
@@ -452,7 +455,7 @@ impl Plan {
             &self.target(),
             "boot.autostart=true",
             "--project",
-            "prod",
+            PROJECT,
         ])?;
         self.start()
     }

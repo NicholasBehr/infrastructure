@@ -59,6 +59,7 @@
       packages.x86_64-linux = builds.packages // {
         inherit provision admin;
         inherit lifecycle;
+        lab-backup = pkgs.callPackage ./packages/lifecycle/package.nix { nativeTest = true; };
         lab-executor = labExecutor;
         lab-candidate = candidate;
       };

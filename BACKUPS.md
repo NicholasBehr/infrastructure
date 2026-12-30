@@ -152,3 +152,50 @@ repository mismatch, lock contention and incident handling. The fleet
 check runs concurrent host fixtures through restricted SSH writers and exercises
 revocation and historical recovery. See the [qualification ledger](ACCEPTANCE.md)
 for separate native ZFS trials and the remaining integrated recovery gate.
+
+## Native scheduled capture rehearsal
+
+The separate Linux `lab-backup` output compiles the same runner for the
+`test` project. The project is fixed at build time. The lab executable
+requires root on an installed test Incus VM with ID `vm`, accepts only
+`backup-guests capture-due`, requires an isolated running container and
+restricts the writer endpoint to `fixture@localhost:2222`. It cannot rotate
+roots or release networking. Production packaging does not select this mode.
+
+Use two successive disposable installations without NICs. On the first
+create the [reference fixture](ADMIN.md#reconstruct-the-offline-reference-fixture)
+using a new test image, volumes and credential. On the second use witnessed
+reconstruction. In both cases configure the following before capture.
+
+1. Register the actual instance UUID and filesystem GUIDs in the local
+   binding. Use the same service ID, repository ID and release pins across
+   the two installations. Use the test project in the runtime and grant.
+   Set a nonempty schedule and keep autostart off. Populate the guest's
+   deployment, host, service, upgrade, revision and version properties.
+2. Mount a private encrypted staging dataset. The drill used a 1 GiB quota
+   and a disposable VM-local key. Install the current restricted grant on
+   volatile storage. Pin the test SSH host key for `[localhost]:2222`.
+3. Outside the VM, use a private scratch directory owned by an unprivileged
+   test user. Use the same synthetic SSH configuration as the
+   [fleet fixture](tests/fleet.py) with the provider at `provider`, a
+   `fixture` entry in `passwd` and `group`, and `sshd.conf` restricted to
+   the provider's managed key file. Keep the administrator and witness
+   keys outside the VM. Never use an operator login or hosted storage.
+4. Install the lab runner and Python test interpreter closures in the
+   VM and copy [the transport helper](tests/native-borg.py) to
+   `/run/native-borg.py`. Run the following from the provider's parent
+   directory with the enrolled remote and explicit test VM name.
+
+```sh
+python3 "$checkout/tests/native-borg.py" "lab-test:$vm" "$vm_python" \
+  "$vm_runner/bin/backup-guests" "$local_nss_wrapper"
+```
+
+The helper listens only on VM loopback for the duration of the capture.
+Each SSH session passes through the restricted Incus exec channel to
+an isolated `sshd -i` process. The helper reports encrypted SSH bytes in
+each direction. The guest never mounts the provider directory. Repeat in
+the same window to check deduplication. Verify the original pair outside
+the VM, remove the source, and [replace its writer](ADMIN.md#replace-a-lost-test-installation)
+before capturing from the restored guest. The transport is for disposable
+acceptance tests only. No production timer or service uses it.

@@ -18,7 +18,8 @@ passed all four jobs at `709102d` after the revocation fix.
 All four hosted jobs passed at `d4a4587` with the fleet check enabled and at
 `3df3ab3` with witnessed recovery. All four passed at `e4ec74b` with native receive
 and at `617e671` with fenced reference reconstruction. All four hosted checks
-also passed on `69f740f` with installation replacement.
+also passed on `69f740f` with installation replacement and `cd3bc88` with
+excluded-data recovery.
 
 A temporary copy of the baseline changed only fixture retention from seven to
 eight daily points. The three artifact check derivations stayed identical.
@@ -33,7 +34,7 @@ selection, not cache transfer or wall-clock savings.
 | Fresh installation | Two offline Incus host VM installations and booted closure checks | Physical disks, Secure Boot, gateway routing |
 | Normal upgrade | Real encrypted Borg repository with simulated Incus and ZFS, plus a separate real offline root rebuild | One run combining restricted SSH, native datasets and real guest health |
 | Interrupted upgrade | Fault injection around backup, rebuild, health and network release | Power interruption at each durable phase in a disposable host |
-| Host loss | Protected and excluded reference recovery after source deletion | Combine native capture, replacement grant and scheduling in one drill |
+| Host loss | Native scheduled capture and replacement with protected data, separate excluded-data drill | Repeat combined run with excluded data and measure outage |
 | Reassignment | Same-host reinstallation with fresh SSH keys tested separately | Fence the former owner and verify the new guest is the only active identity |
 | Rollback | Recover both versions from one repository with independent escrow | Restore while preserving newer writes and prove the selected version stays held |
 
@@ -241,19 +242,54 @@ an empty client cache and no old journals. A second call in the same window
 returns the same receipt without another stop. This exercises scheduling
 with real Borg over SSH and simulated Incus and ZFS, without enabling a timer.
 
+## Integrated scheduled backup and clean-host restore
+
+A networkless single-disk Incus test VM ran the reference guest from
+`cd3bc88` with both 128 MiB custom volumes protected. The native lab build
+used real Incus, ZFS, encrypted staging, SSH and append-only Borg on an
+independent test filesystem outside both VMs. The test transport carried
+encrypted SSH traffic through the restricted VM agent. The Rust runner
+exported the image and produced the manifests and streams directly.
+
+| Capture | Elapsed | SSH bytes to provider | SSH bytes to VM |
+| --- | ---: | ---: | ---: |
+| Source | 15.085 s | 287,545,656 | 287,559,472 |
+| Replacement | 11.247 s | 8,604,606 | 287,439,598 |
+
+The second capture reused the archived image and still read it back for
+verification. Each capture produced 48,512 bytes of persist and 8,456,776
+bytes of data streams. A second invocation in the same window transferred
+zero SSH bytes on each installation. These measurements include transport
+startup and verification. They do not measure service downtime.
+
+The test witness extracted the manifest independently, checked the source
+receipt and signed the exact bytes. After staging with disaster escrow the
+source VM was deleted and confirmed absent. A newly installed host with no
+prior Incus database reconstructed the fenced guest in 15.633 s. Offline
+verification accepted the original credential. The payload retained SHA-256
+`e3c37ed7822e96d70c268e069c6511fe60d01bd64853a22892333f12e072ad2c`.
+
+The replacement had a new instance UUID and two new filesystem GUIDs.
+The administrator rotated both the recipient and restricted writer. The
+old key failed authentication before shutdown with no pending or latest
+receipt. The new grant completed scheduled capture against the same
+repository. The replacement point verified with original escrow. Restaging
+the first point produced byte-identical streams. The guest passed another
+offline health check. Both VMs, ISO, provider, keys and scratch files were
+removed.
+
 ## Limits and remaining gates
 
-The earlier two-machine drill joined separate storage and guest tests manually. It did not run
-the production runner against native Incus custom volumes, recreate a guest
-inside the replacement host, preserve a real guest identity or perform network
-release. The test manifest was constructed by the fixture. A production
-escrow record and independent off-host trust record are still required.
-The lifecycle check exercises the real Borg runner against simulated Incus and
-ZFS commands. The admin check separately exercises restricted SSH writers,
-offline key recovery and refusal of untrusted or corrupt recovery points.
+The drill invoked the scheduling command directly. Inventory installation,
+writer materialization and witness signing were test setup. The replacement
+grant still required the administrative ledger. This was a separate test
+repository on the development machine, without hosted storage or a production
+signer. The isolated reference guest remained offline. The runtime test
+build preceded a retention prefix and diagnostic cleanup. The final local
+contract checks compile the updated build.
 
-No phase is promoted to production by these results. The next recovery gate
-requires an integrated source capture, independent trusted point selection,
-isolated import, ownership fencing, verified guest identity and a subsequent
-backup. Further gates include hosted provider acceptance, physical hardware,
-release signing, real service qualification and explicit cutover approval.
+Repeat the combined procedure for excluded data. Measure downtime, peak
+staging and actual loss window. Qualify independent publication, ownership
+fencing, interrupted recovery and network release before rollout. Further
+gates include hosted provider acceptance, physical hardware, release
+signing, real service qualification and explicit cutover approval.
