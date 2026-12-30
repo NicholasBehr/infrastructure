@@ -7,6 +7,8 @@ permissions:
   contents: read
 jobs:
   validate:
+    outputs:
+      targets: ${{ steps.plan.outputs.targets }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -23,7 +25,53 @@ jobs:
           mkdir "$src"
           git archive HEAD | tar -x -C "$src"
           cd "$src"
-          nix run --no-update-lock-file path:.#formatter.x86_64-linux -- --check flake.nix lib/*.nix tests/*.nix tests/deployment-contract/*.nix
-          for check in versions inventory; do
+          nix run --no-update-lock-file path:.#formatter.x86_64-linux -- --check flake.nix lib/*.nix systems/*.nix tests/*.nix tests/deployment-contract/*.nix
+          for check in versions inventory targets; do
             nix build --no-update-lock-file --max-jobs 1 --cores 1 --no-link "path:.#checks.x86_64-linux.$check"
           done
+      - id: plan
+        name: Enumerate build contracts
+        run: |
+          cd "$RUNNER_TEMP/source"
+          targets=$(nix eval --no-update-lock-file --json path:.#lib.contracts --apply builtins.attrNames)
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+
+  artifact:
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.validate.outputs.targets) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        env:
+          GIT_DEFAULT_HASH: sha256
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
+      - name: Build and inspect changed artifacts
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          [[ "$TARGET" =~ ^[a-z][a-z0-9-]*$ ]]
+          src="$RUNNER_TEMP/source"
+          base="$RUNNER_TEMP/base"
+          mkdir "$src" "$base"
+          git archive HEAD | tar -x -C "$src"
+          check="artifact-$TARGET"
+          current=$(nix path-info --no-update-lock-file --derivation "path:$src#checks.x86_64-linux.$check")
+          if git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            git archive "$BASE" | tar -x -C "$base"
+            previous=$(nix eval --no-update-lock-file --raw "path:$base#checks.x86_64-linux" \
+              --apply "checks: checks.$check.drvPath or \"\"")
+            if [[ "$current" == "$previous" ]]; then
+              echo "Unchanged $TARGET at $current"
+              exit 0
+            fi
+          fi
+          nix-store --realise "$current"

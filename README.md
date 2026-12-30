@@ -1,7 +1,7 @@
 # Infrastructure
 
 A fresh release history for declarative NixOS hosts and Incus services.
-This repository currently validates deployment contracts and version metadata.
+This repository builds test systems and validates inventory and version metadata.
 It has no production deployment authority. Existing installations continue
 to use [incus-lab](https://github.com/NicholasBehr/incus-lab).
 
@@ -25,6 +25,47 @@ for every existing installation. Recover using the original image and
 data pair. Treat switching repositories as an explicit migration, even
 when both version strings happen to be equal.
 
+## Build contracts
+
+The [builder](lib/builds.nix) maps each registered module to one NixOS
+configuration and two packages on x86_64 Linux. Deployment inventory selects
+a role. Machine IDs, disk choices, quotas and credentials are not build inputs.
+
+| Target | System closure | Distribution artifact |
+| --- | --- | --- |
+| Gateway host | `gateway-closure` | `gateway-iso` |
+| Incus host | `incus-closure` | `incus-iso` |
+| Test container | `reference-closure` | `reference-image` |
+
+Inspect a contract with `nix eval --json path:.#lib.contracts.incus`.
+Each artifact exposes its package name, derivation path and output store path.
+The closure is `nixosConfigurations.<target>.config.system.build.toplevel`.
+A test can call `extendModules` on that configuration. A modified configuration
+has to be tested separately from the original artifact.
+
+Both host ISOs boot a common offline environment with a local root console,
+`nixos-install` and a link at `/etc/infrastructure/system` to the target closure.
+Use only on trusted test consoles. Booting the medium does not partition disks,
+install a system or enroll a host. Both targets currently assume an ext4
+filesystem labeled `root` and a FAT ESP labeled `ESP`. The Incus role enables
+Incus with nftables. The gateway enables Tailscale routing support. Network
+configuration, pool creation, per-machine ZFS host IDs, Secure Boot and
+first enrollment are pending. These targets cannot yet apply the inventory's
+ZFS disk plan or replace an existing host.
+
+The reference image exposes `metadata.tar.xz` and `rootfs.tar.xz` as symlinks.
+Dereference both when exporting. Import metadata first, then the root filesystem.
+The latter contains the closure and selects its init directly. The reference
+service requires a mount at `/persist` and touches a readiness file there.
+This fixture does not validate volume ownership or implement a production service.
+
+CI enumerates targets from the flake and compares each artifact check's
+derivation against the base commit. New or changed checks build in parallel
+across runners. A missing base triggers a build. An unchanged target still
+costs evaluation time. Shared dependencies can be built again on independent
+runners. Each artifact check realizes its closure as a dependency and inspects
+the resulting ISO or tar files. CI does not publish artifacts or boot VMs.
+
 ## Validation
 
 On x86_64 Linux with Nix flakes enabled, run the checks sequentially.
@@ -33,6 +74,11 @@ On x86_64 Linux with Nix flakes enabled, run the checks sequentially.
 nix eval --json path:.#lib.catalog
 nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.versions
 nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.inventory
+nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.targets
+for target in gateway incus reference; do
+  drv=$(nix path-info --derivation "path:.#checks.x86_64-linux.artifact-$target") || exit 1
+  nix-store --realise --option max-jobs 1 --option cores 1 "$drv" || exit 1
+done
 ```
 
 The [compiler](lib/deployment-inventory.nix) and [synthetic tests](tests/deployment-contract)
@@ -43,7 +89,7 @@ data. CI has read-only repository permissions and no custom artifact cache.
 
 ## Migration gates
 
-1. Bring up the common host closure and ISO pipeline and one reference container
+1. Qualify host installation and container deployment
    using synthetic inventory. Establish independent signing and cache trust.
 2. Exercise provisioning, backup, loss of the host and full recovery in an
    isolated test environment. Verify owner fencing and independent escrow.
