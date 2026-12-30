@@ -52,6 +52,8 @@ Both roles use zram plus encrypted disk swap.
 The [first boot and enrollment guide](INSTALL.md#first-boot-and-enrollment)
 covers machine-local identity, optional DHCP, Tailscale and automatic Incus
 pool registration.
+The optional [administrative client](ADMIN.md) provisions individual test
+deployments and verifies independent Borg recovery before signing a grant.
 See the [test provisioning guide](PROVISIONING.md) for pairing, encrypted
 grants, independent renewal and read-only SFTP polling.
 
@@ -79,6 +81,7 @@ nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.inventory
 nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.targets
 nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.install
 nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.bootstrap
+nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.admin
 for target in gateway incus reference; do
   drv=$(nix path-info --derivation "path:.#checks.x86_64-linux.artifact-$target") || exit 1
   nix-store --realise --option max-jobs 1 --option cores 1 "$drv" || exit 1

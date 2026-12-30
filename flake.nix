@@ -8,6 +8,7 @@
       inherit (nixpkgs) lib;
       pkgs = nixpkgs.legacyPackages.x86_64-linux;
       provision = pkgs.callPackage ./packages/provision/package.nix { };
+      admin = pkgs.callPackage ./packages/admin/package.nix { inherit provision; };
       builds = import ./lib/builds.nix {
         inherit nixpkgs pkgs;
         hosts = {
@@ -28,8 +29,13 @@
       packages.aarch64-darwin.provision =
         nixpkgs.legacyPackages.aarch64-darwin.callPackage ./packages/provision/package.nix
           { };
+      packages.aarch64-darwin.admin =
+        nixpkgs.legacyPackages.aarch64-darwin.callPackage ./packages/admin/package.nix
+          {
+            provision = nixpkgs.legacyPackages.aarch64-darwin.callPackage ./packages/provision/package.nix { };
+          };
       packages.x86_64-linux = builds.packages // {
-        inherit provision;
+        inherit provision admin;
       };
       lib = {
         testPlans = import ./tests/deployment-contract { inherit lib; };
@@ -49,6 +55,7 @@
           )
         ) builds.contracts
         // {
+          admin = import ./tests/admin.nix { inherit pkgs admin provision; };
           bootstrap = import ./tests/bootstrap.nix { inherit pkgs; };
           install = import ./tests/install.nix { inherit pkgs; };
           targets = import ./tests/targets.nix {

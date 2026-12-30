@@ -1,0 +1,142 @@
+"""Exercise the administrative contract with local Borg and a synthetic op CLI."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+def run(*args, data="", fail=False):
+    p = subprocess.run(args, text=True, input=data, capture_output=True)
+    if (p.returncode != 0) != fail:
+        raise AssertionError((args[0], args[1], p.returncode, p.stderr[:120]))
+    return p.stdout.strip()
+
+def approval():
+    return json.loads(json.loads(host.read_text())["body"])
+
+def pair(name, identity, fail=False):
+    run("admin", "pair", root, "plans", name, run("age-keygen", "-y", identity),
+        "signer", fail=fail)
+
+def provision(*ids, **opts):
+    return run("admin", "provision", root, "plans", "signer", *ids, **opts)
+
+def grant(name, key):
+    return json.loads(run("age", "-d", "-i", key, data=approval()["records"][name]))["grant"]
+
+plans = json.loads(Path(sys.argv[1]).read_text())
+with tempfile.TemporaryDirectory() as tmp:
+    os.chdir(tmp)
+    Path("plans").write_text(json.dumps(plans))
+    for identity in ("recovery", "vm", "physical", "exit"):
+        run("age-keygen", "-o", identity)
+    for key in ("signer", "publisher"):
+        run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key)
+    root = Path("state")
+    run("admin", "init", root, "recovery", "signer")
+    host = root / "hosts/vm.json"
+    provision("archive", fail=True)
+    pair("vm", "recovery", fail=True)
+    pair("vm", "vm")
+    pair("exit", "vm", fail=True)
+    pair("exit", "exit")
+    pair("physical", "physical")
+    assert approval()["records"] == {"events": None, "archive": None}
+    provision(data="archive\n")
+    archive = root / "deployments/archive"
+    escrow = archive / "recovery.age"
+    repo = archive / "repository"
+    assert not (archive / "writer.age").exists()
+    original = host.read_bytes()
+    record = json.loads(run("age", "-d", "-i", "recovery", escrow))
+    g = grant("archive", "vm")
+    assert g["repository"] == "test-" + record["repository"]
+    assert record["passphrase"] in g["writer"] and record["passphrase"].encode() not in original
+    assert "PRIVATE KEY" not in str(record) and "BORG_KEY" not in str(g)
+    run("age", "-d", "-i", "vm", escrow, fail=True)
+    run("age", "-d", "-i", "physical", data=approval()["records"]["archive"], fail=True)
+    provision("archive")
+    assert host.read_bytes() == original
+    (archive / "receipt").unlink()
+    provision("archive")
+    assert host.read_bytes() == original
+    previous = approval()["records"]["archive"]
+    plans["vm"]["provisioning"]["guests"]["extra"] = plans["vm"]["provisioning"]["guests"]["archive"]
+    Path("plans").write_text(json.dumps(plans))
+    provision("events")
+    assert approval()["records"]["extra"] is None
+    assert approval()["records"]["archive"] == previous
+    assert approval()["revision"] == 3
+    run("provision", "renew", host, "signer.pub", "1", "publisher")
+    provision("documents")
+    host = root / "hosts/physical.json"
+    assert grant("documents", "physical")["repository"] != g["repository"]
+    run("admin", "recover", "recovery", escrow, root / "deployments/events/repository", fail=True)
+    repo.rename("offline")
+    escrow.rename("offline.age")
+    root.rename("lost")
+    run("admin", "recover", "recovery", "offline.age", "offline")
+
+    # Simulate a lost response after a successful create, then bad readback.
+    fake = Path("op")
+    fake.write_text("#!" + sys.executable + "\n" + """
+import sys, json
+from pathlib import Path
+args = sys.argv
+assert args[1] == 'item' and args[-3:] == ['--vault', 'v'*26, '--format=json']
+p = Path('vault.json')
+if args[2] == 'list':
+    rows = [json.loads(p.read_text())] if p.exists() else []
+    print(json.dumps(rows * (2 if Path('duplicate').exists() else 1)))
+elif args[2] == 'create':
+    assert args[3] == '-'
+    obj = json.load(sys.stdin)
+    obj.update(id=('c' if Path('ack').exists() else 'a')*26, vault=dict(id='v'*26))
+    with p.open('x') as f:
+        json.dump(obj, f)
+    if not Path('ack').exists():
+        sys.exit(1)
+    print(json.dumps(obj))
+elif args[2] == 'get':
+    assert args[3] == ('c' if Path('ack').exists() else 'a')*26
+    obj = json.loads(p.read_text())
+    if Path('bad').exists():
+        obj['fields'][0]['value'] = '{}'
+    print(json.dumps(obj))
+else:
+    sys.exit(2)
+""")
+    fake.chmod(0o700)
+    os.environ["PATH"] = tmp + ":" + os.environ["PATH"]
+    run("admin", "init", root, "recovery", "signer", "--test-vault", "v"*26)
+    pair("vm", "vm")
+    host = root / "hosts/vm.json"
+    before = host.read_bytes()
+    provision("archive", fail=True)
+    assert Path("vault.json").exists()
+    Path("bad").touch()
+    provision("archive", fail=True)
+    provision("events", fail=True)
+    assert before == host.read_bytes()
+    Path("bad").unlink()
+    provision("archive")
+    assert grant("archive", "vm")["escrow"] == "test-" + "a"*26
+    item = json.loads(Path("vault.json").read_text())
+    assert item["fields"][0]["type"] == "CONCEALED"
+    run("admin", "recover-json", repo, data=item["fields"][0]["value"])
+    item["id"] = "b"*26
+    Path("vault.json").write_text(json.dumps(item))
+    provision("archive", fail=True)
+    Path("vault.json").rename("previous.json")
+    Path("ack").touch()
+    Path("duplicate").touch()
+    before = host.read_bytes()
+    provision("events", fail=True)
+    assert before == host.read_bytes() and Path("vault.json").exists()
+    Path("duplicate").unlink()
+    provision("events")
+    assert approval()["revision"] == 3
+    plans["vm"]["provisioning"]["project"] = "prod"
+    Path("plans").write_text(json.dumps(plans))
+    run("admin", "list", root, "plans", fail=True)

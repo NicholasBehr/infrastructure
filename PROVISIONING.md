@@ -6,8 +6,10 @@ The host creates both on first successful bootstrap and keeps them under
 a new pairing and revocation of the prior reader and writers.
 
 This is a test protocol. Use synthetic grants and disposable keys only.
-It stages verified records. It cannot grant a Borg writer, attest 1Password
-escrow, assign a real owner, deploy a guest or authorize a release.
+The host stages verified records. The optional [administrative client](ADMIN.md)
+creates disposable local Borg repositories, checks escrow and produces the
+approval used below. Neither tool installs hosted access, deploys a guest
+or authorizes a release.
 
 ## Pair one installation
 
