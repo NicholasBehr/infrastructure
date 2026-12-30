@@ -72,8 +72,11 @@ unexpected devices. It does not import images or change resource allocations.
 4. PostBackup obtains a second verified recovery point for the isolated
    candidate. Under lock the worker repeats health checks, stops the guest
    and verifies the original shutdown set is still current. Released is written
-   **before** restoring eth0. The executor records Committed only after the
-   guest is running and the backup runner finishes successfully.
+   **before** restoring eth0. The executor starts the guest before enabling
+   autostart. A failed start leaves autostart disabled. If enabling autostart
+   fails, the guest may already be serving writes. Inspect it before doing
+   anything else. Committed requires a successful start, configuration
+   verification and backup runner completion.
 
 The runner must implement `rotation-capture INSTANCE` for both online and
 isolated guests, followed by `with-lock --wait --require-backup INSTANCE

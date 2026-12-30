@@ -95,6 +95,9 @@ not block other deployments. Confirm retention by restoring an older retained pa
 - [x] Repeat the integrated run with excluded data and measure the outage.
 - [x] Validate new volume and instance identities against a newly authorized
   binding on a reinstalled host. Keep networking and autostart disabled.
+- [x] Rehearse explicit release in the fleet simulator with signed origin and
+  replacement evidence. Reject uncertain ownership and duplicate identities.
+  Exercise failure after stopping, NIC attachment, start and autostart changes.
 - [ ] Run application and persistence checks offline, fence the prior owner,
   revoke obsolete writer access, establish replacement credentials, verify a
   fresh backup and explicitly release the guest. Preserve newer writes for

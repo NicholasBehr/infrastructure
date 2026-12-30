@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 
 def exercise(runner, script, plan, approve_inventory):
@@ -181,6 +182,7 @@ exec {env} LD_PRELOAD={wrapper} NSS_WRAPPER_PASSWD={base}/passwd NSS_WRAPPER_GRO
         etc = root/"etc/infrastructure"
         state = load(root/"state")
         live = load(etc/"lifecycle/demo.json")
+        prior_uuid = live["uuid"]
         live["uuid"] = "abcd1234-1234-1234-1234-123456789abc"
         for role in ("persist", "data"):
             live["volumes"][role]["guid"] += 100
@@ -193,7 +195,7 @@ exec {env} LD_PRELOAD={wrapper} NSS_WRAPPER_PASSWD={base}/passwd NSS_WRAPPER_GRO
         capture("east", False, error="configuration drift")
         bindings = load(etc/"backups.json")
         binding = bindings["deployments"][0]
-        binding.update(uuid=live["uuid"], network="none")
+        binding.update(uuid=live["uuid"])
         bad_signature = "invalid authorization signature"
         for role in ("persist", "data"):
             write(etc/"backups.json", bindings)
@@ -237,4 +239,88 @@ exec {env} LD_PRELOAD={wrapper} NSS_WRAPPER_PASSWD={base}/passwd NSS_WRAPPER_GRO
         call("admin","recover-point",storage/"deployments/office/repository",*latest,"restore-new",
              data=call("age","-d","-i","disaster",storage/"deployments/office/recovery.age"))
         assert (base/"restore-new/persist.zfs").read_text()=="office stream persist\n"
+        exercise_release(base, root, runner, latest, prior_uuid, call, load, write)
         print("concurrent hosts, SSH isolation, replacement and historical recovery passed",flush=True)
+
+
+def exercise_release(base, root, runner, latest, prior_uuid, call, load, write):
+    """Use only the in-memory network model in the fixture Incus driver."""
+    etc = root/"etc/infrastructure"
+    journal = Path("var/lib/incus-backup/journals")
+    point = journal/f"prod-office-{latest[0]}"
+    receipt = (root/point/"state.json").read_bytes()
+    (etc/"fence-witness.pub").write_bytes((base/"witness.pub").read_bytes())
+    source = load(base/"office.proof")
+    original = source["body"].encode()
+    (etc/"office.origin").write_bytes(original)
+    (etc/"office.origin.sig").write_text(source["signature"])
+    issued = int(time.time())
+    permit = dict(prior_manifest_sha256=hashlib.sha256(original).hexdigest(),
+                  prior_uuid=prior_uuid, prior_owner="destroyed", writer_revoked=True,
+                  receipt_sha256=hashlib.sha256(receipt).hexdigest(), issued=issued, expires=issued+300)
+
+    def sign(**changes):
+        body = json.dumps({**permit, **changes}).encode()
+        (etc/"office.release").write_bytes(body)
+        for role,key in (("admin","signer"),("witness","witness")):
+            sig = call("ssh-keygen","-Y","sign","-q","-f",key,"-n",
+                       f"infrastructure-test-{role}-recovery-release-v1","-",data=body)
+            (etc/f"office.release.{role}.sig").write_bytes(sig)
+
+    def run(directory, error=None, *args):
+        result = subprocess.run([runner,*(args or ("release-recovery","office"))],
+                                env=dict(os.environ,FIXTURE_ROOT=str(directory)),
+                                capture_output=True,text=True,timeout=45)
+        assert (result.returncode==0)==(error is None), result.stderr
+        if error:
+            assert error in result.stderr, result.stderr
+
+    before = (root/"calls").read_text()
+    for change,error in [
+        (dict(prior_owner="unreachable"),"not fenced"),
+        (dict(writer_revoked=False),"not fenced"),
+        (dict(prior_uuid=load(root/"state")["config"]["volatile.uuid"]),"unrelated recovery origin"),
+        (dict(receipt_sha256="1"*64),"wrong or stale"),
+        (dict(issued=issued-400,expires=issued-100),"invalid recovery release lease"),
+    ]:
+        sign(**change)
+        run(root,error)
+    sign()
+    witness = etc/"office.release.witness.sig"
+    witness.write_bytes((etc/"office.release.admin.sig").read_bytes())
+    run(root,"invalid authorization signature")
+    sign()
+    for fault,error in (("duplicate","configuration drift"),("unhealthy","exec failed")):
+        (root/"fault").write_text(fault)
+        run(root,error)
+    (root/"fault").write_text("fleet")
+    assert "incus stop" not in (root/"calls").read_text()[len(before):]
+    assert not (root/journal/"office.pending").exists()
+    for fault,attached in (("stop-release",False),("attach-release",True),
+                           ("after-release",True),("autostart-error",True)):
+        trial = base/fault
+        shutil.copytree(root,trial,symlinks=True)
+        (trial/"fault").write_text(fault)
+        run(trial,"failed")
+        row = load(trial/"state")
+        assert row["status"]==("Running" if fault=="autostart-error" else "Stopped")
+        assert ("eth0" in row["devices"])==attached
+        assert row["config"]["boot.autostart"]=="false"
+        pending = load(trial/journal/"office.pending")
+        assert pending["phase"]==("releasing" if attached else "stopping")
+        run(trial,"unresolved")
+        run(trial,"unresolved","capture","office")
+        if attached:
+            run(trial,None,"resolve","office",pending["operation"])
+            # Even if an operator manually restores the fence, a spent
+            # authorization cannot connect the guest a second time.
+            write(trial/"state",load(root/"state"))
+            run(trial,"already attempted")
+    run(root)
+    row = load(root/"state")
+    assert row["status"]=="Running" and row["config"]["boot.autostart"]=="true"
+    assert row["devices"]["eth0"]["network"]=="br0"
+    assert load(root/point/"release.json")["phase"]=="online"
+    assert not (root/journal/"office.pending").exists()
+    run(root,"expected isolated guest")
+    print("fenced recovery release, duplicate identity and interruption gates passed",flush=True)

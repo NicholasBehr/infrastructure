@@ -436,6 +436,8 @@ impl Plan {
         ])?;
         self.check(&self.after, State::Isolated)
     }
+}
+impl Scope {
     pub fn release(&self) -> Result<()> {
         incus(&[
             "config",
@@ -449,6 +451,8 @@ impl Plan {
             "--project",
             PROJECT,
         ])?;
+        // A failed start must not silently become a successful release on reboot.
+        self.start()?;
         incus(&[
             "config",
             "set",
@@ -456,9 +460,10 @@ impl Plan {
             "boot.autostart=true",
             "--project",
             PROJECT,
-        ])?;
-        self.start()
+        ])
     }
+}
+impl Plan {
     pub fn contain(&self) {
         if self.check(&self.after, State::Isolated).is_ok() {
             let _ = self.stop();

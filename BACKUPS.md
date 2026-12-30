@@ -266,3 +266,36 @@ interval means no failure was observed. Short interruptions and staging
 peaks can fall between samples. For host loss, record the last source check
 and the first successful replacement check on the same controller clock.
 Write a distinct marker after capture to verify the recovery boundary.
+
+### Rehearse release after recovery
+
+Only the simulated Incus runner exposes `release-recovery INSTANCE`.
+The [fleet test](tests/fleet.py) exercises the decision with synthetic
+signers and a simulated NIC. The production and native lab builds exclude
+this command. No real guest gains network access through this drill.
+
+The fixture treats destruction of the previous owner and revocation of its
+writer as separate facts. An unreachable machine might still be serving
+writes. Revoking SSH access to Borg cannot prevent that. The test signs
+the same short-lived permit with the administrator and a separate witness
+key. Each role uses a distinct signature namespace. The permit binds the
+old UUID and witnessed source manifest to the exact cleaned receipt from
+the replacement. The fixture allows five minutes to begin release and
+requires the replacement capture to have begun within an hour before
+approval. These are test values.
+
+Under the backup lock, the runner checks both signatures, the original
+witness signature, deployment and repository continuity, the latest
+receipt, the live isolated guest and its offline health. It records a
+pending incident before stopping the guest. After verifying the stopped
+fence, it marks the recovery point spent before the NIC can return.
+It starts the guest, enables autostart, verifies the online state and
+records completion. A failed operation blocks backups and further
+release attempts until inspection. Acknowledging the incident cannot
+make a spent point reusable. Once networking may have returned, preserve
+any new writes. Never infer that the guest stayed offline from an error.
+
+The synthetic signers attest destruction and revocation in the test.
+A real deployment still needs independently verifiable fencing evidence,
+a trusted history of current owners and a way to invalidate active
+sessions. The simulated journal cannot prevent replay after disk loss.

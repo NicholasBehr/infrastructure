@@ -3,6 +3,8 @@ use super::*;
 use serde_json::{json, Value};
 use std::os::{fd::AsRawFd, unix::process::CommandExt};
 mod policy;
+#[cfg(feature = "fixture")]
+mod recovery_release;
 mod repository;
 mod retention;
 use policy::Runtime;
@@ -169,14 +171,12 @@ impl Scope {
     fn capture(&self, endpoint: &Endpoint, pending: &Path, rotation: bool) -> Result<()> {
         let (release, state) = self.live()?;
         require!(
-            if cfg!(feature = "native-test")
-                || (cfg!(feature = "fixture") && self.network == "none")
-            {
+            if cfg!(feature = "native-test") {
                 !rotation && state == State::Isolated
             } else if rotation {
                 state != State::StoppedOnline
             } else {
-                state != State::Isolated
+                cfg!(feature = "fixture") || state != State::Isolated
             },
             "unexpected backup mode"
         );
@@ -436,6 +436,8 @@ pub fn run(args: &[&str]) -> Result<()> {
     }
     let id =
         match args {
+            #[cfg(feature = "fixture")]
+            ["release-recovery", id] => *id,
             ["resolve", id, _]
             | ["capture" | "scheduled" | "rotation-capture" | "retention-plan", id]
             | ["with-lock", "--wait", "--require-backup", id, _, "--", _, _, _, _] => *id,
@@ -487,6 +489,10 @@ pub fn run(args: &[&str]) -> Result<()> {
         .iter()
         .find(|s| s.instance == id)
         .ok_or("unregistered instance")?;
+    #[cfg(feature = "fixture")]
+    if args[0] == "release-recovery" {
+        return recovery_release::run(scope, &pending);
+    }
     if args[0] == "retention-plan" {
         return retention::report(scope, runtime.policy(scope)?);
     }

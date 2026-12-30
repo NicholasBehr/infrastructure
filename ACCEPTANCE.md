@@ -349,6 +349,34 @@ bytes, the pinned SSH host file or the administrator key failed before
 shutdown. These tests exercise local authorization. They do not establish
 pin provenance, index freshness or exclusive ownership after a partition.
 
+## Recovery release rehearsal
+
+All four hosted jobs passed on `883bdc6`. The subsequent fleet check used
+real restricted SSH, Borg and escrow with simulated Incus, ZFS and guest
+health. After verifying both historical and replacement recovery points,
+the fixture [rehearsed explicit release](BACKUPS.md#rehearse-release-after-recovery).
+The old UUID came from the original signed manifest. The replacement had
+a fresh UUID, two fresh filesystem GUIDs and a new restricted writer.
+
+An unreachable prior owner, missing writer revocation, unrelated origin,
+mismatched receipt, expired lease, substituted witness signature,
+duplicate guest identity and failed health check all blocked release
+before shutdown. The approved case finished online with autostart enabled.
+A repeated request failed.
+
+| Simulated interruption | Guest state at inspection | Autostart |
+| --- | --- | --- |
+| Stop completed but command reported failure | Stopped, no NIC | Off |
+| NIC attached but command reported failure | Stopped with NIC | Off |
+| Start failed | Stopped with NIC | Off |
+| Autostart update failed | Running with NIC | Off |
+
+Every interrupted operation blocked backup and release. For all three cases
+where the NIC had returned, acknowledging the incident and restoring the
+fence still could not reuse the spent point. No real network release,
+physical power fencing or independent ownership service was tested.
+The witness and administrator were synthetic keys on the same machine.
+
 ## Limits and remaining gates
 
 The drill invoked the scheduling command directly. Inventory installation,

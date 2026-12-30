@@ -104,7 +104,7 @@ def simulate():
     assert args[ix+1] == "prod" and any(x.startswith("local:") for x in args)
     del args[ix:ix+2]
     if args[0] == "list":
-        print(json.dumps([row]))
+        print(json.dumps([row,row] if fault=="duplicate" else [row]))
     elif args[:2] == ["snapshot","list"]:
         print(json.dumps([{"name":"manual"}] if fault=="root-snapshot" else []))
     elif args[:2]==["image","export"]:
@@ -137,13 +137,21 @@ def simulate():
             assert Path(args[5]+".snapshot").exists()
             print(json.dumps([dict(name=args[5]+"/shutdown-5",expires_at=None)]))
     elif args[:2] == ["config","set"]:
+        if "boot.autostart=true" in args:
+            assert row["status"]=="Running"
+            if fault=="autostart-error":
+                sys.exit(1)
         cfg.update(x.split("=",1) for x in args[3:])
     elif args[:2] == ["config","device"]:
         assert row["status"]=="Stopped"
         if args[2]=="remove":
             devices.pop("eth0")
         else:
-            assert json.loads(journal.read_text())["phase"]=="Released"
+            if deployment=="office":
+                pending = json.loads(Path("var/lib/incus-backup/journals/office.pending").read_text())
+                assert pending["phase"]=="releasing" and "network=br0" in args
+            else:
+                assert json.loads(journal.read_text())["phase"]=="Released"
             devices["eth0"]={"type":"nic","network":"br0","name":"eth0"}
     elif args[0]=="rebuild":
         assert "eth0" not in devices and row["status"]=="Stopped"
@@ -169,6 +177,9 @@ def simulate():
         row["devices"]=devices
         row["config"]=cfg
         state.write_text(json.dumps(row))
+        if ((fault=="stop-release" and args[0]=="stop") or
+                (fault=="attach-release" and args[:3]==["config","device","add"])):
+            sys.exit(1)
 
 if Path(sys.argv[0]).name in ("incus","backup-guests","zfs"):
     simulate()
@@ -473,6 +484,8 @@ def trial(fault):
             apply(True)
             assert (base/"calls").read_text()==calls
         else:
+            if fault=="after-release":
+                assert status()["status"]=="Stopped" and status()["config"]["boot.autostart"]=="false"
             if fault in ("after-release","runner-finalize"):
                 assert journal()["phase"]=="Released"
             else:

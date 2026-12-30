@@ -159,7 +159,7 @@ impl Scope {
         Ok(())
     }
 }
-fn pin(path: &Path) -> Result<String> {
+pub(super) fn pin(path: &Path) -> Result<String> {
     let key = fs::read_to_string(path)?;
     let mut fields = key.split_ascii_whitespace();
     require!(fields.next() == Some("ssh-ed25519"), "Ed25519 pin required");
@@ -202,7 +202,7 @@ pub fn authorize(id: &str) -> Result<(Plan, String)> {
     ))
 }
 
-fn verify_signature(
+pub(super) fn verify_signature(
     body: &[u8],
     role: &str,
     key: &str,
