@@ -93,7 +93,7 @@ not block other deployments. Confirm retention by restoring an older retained pa
 - [x] Combine native scheduled capture, restricted off-host SSH, source loss,
   witnessed recovery and a replacement writer for protected reference data.
 - [x] Repeat the integrated run with excluded data and measure the outage.
-- [ ] Validate new volume and instance identities against a newly authorized
+- [x] Validate new volume and instance identities against a newly authorized
   binding on a reinstalled host. Keep networking and autostart disabled.
 - [ ] Run application and persistence checks offline, fence the prior owner,
   revoke obsolete writer access, establish replacement credentials, verify a

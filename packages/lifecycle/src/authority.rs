@@ -180,30 +180,14 @@ pub fn authorize(id: &str) -> Result<(Plan, String)> {
     let admin = pin(&dir.join("admin.pub"))?;
     let publisher = pin(&dir.join("publisher.pub"))?;
     require!(admin != publisher, "independent pins required");
-    let tmp = tempfile::tempdir()?;
     for (role, key) in [("admin", admin), ("publisher", publisher)] {
-        fs::write(tmp.path().join("allowed"), format!("{role} {key}\n"))?;
-        let mut child = Command::new(env!("SSH_KEYGEN"))
-            .env_clear()
-            .current_dir(tmp.path())
-            .args([
-                "-Y",
-                "verify",
-                "-n",
-                &format!("infrastructure-prod-{role}-upgrade-v1"),
-                "-I",
-                role,
-                "-f",
-                "allowed",
-                "-s",
-            ])
-            .arg(dir.join(format!("{id}.{role}.sig")))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
-        child.stdin.take().unwrap().write_all(&body)?;
-        require!(child.wait()?.success(), "invalid upgrade signature");
+        verify_signature(
+            &body,
+            role,
+            &key,
+            &format!("infrastructure-prod-{role}-upgrade-v1"),
+            &dir.join(format!("{id}.{role}.sig")),
+        )?;
     }
     let plan: Plan = serde_json::from_slice(&body)?;
     plan.validate(id, &fs::read_to_string(etc.join("identity"))?)?;
@@ -216,4 +200,48 @@ pub fn authorize(id: &str) -> Result<(Plan, String)> {
         plan,
         format!("{:x}", Sha256::digest(serde_json::to_vec(&binding)?)),
     ))
+}
+
+fn verify_signature(
+    body: &[u8],
+    role: &str,
+    key: &str,
+    namespace: &str,
+    signature: &Path,
+) -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    fs::write(tmp.path().join("allowed"), format!("{role} {key}\n"))?;
+    let mut child = Command::new(env!("SSH_KEYGEN"))
+        .env_clear()
+        .current_dir(tmp.path())
+        .args([
+            "-Y", "verify", "-n", namespace, "-I", role, "-f", "allowed", "-s",
+        ])
+        .arg(signature)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    child.stdin.take().unwrap().write_all(body)?;
+    require!(child.wait()?.success(), "invalid authorization signature");
+    Ok(())
+}
+
+pub fn approve_inventory(etc: &Path, runtime: &[u8], bindings: &[u8], known: &[u8]) -> Result<()> {
+    let domain = if cfg!(any(feature = "fixture", feature = "native-test")) {
+        "test"
+    } else {
+        "prod"
+    };
+    let mut body = Vec::with_capacity(96);
+    for file in [runtime, bindings, known] {
+        body.extend_from_slice(&Sha256::digest(file));
+    }
+    verify_signature(
+        &body,
+        "admin",
+        &pin(&etc.join("backup-admin.pub"))?,
+        &format!("infrastructure-{domain}-backup-v1"),
+        &etc.join("backups.sig"),
+    )
 }

@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 
-def exercise(runner, script, plan):
+def exercise(runner, script, plan, approve_inventory):
     shell, wrapper, env = sys.argv[3:]
     assert os.getuid() != 0
     with tempfile.TemporaryDirectory() as work:
@@ -99,6 +99,7 @@ exec {env} LD_PRELOAD={wrapper} NSS_WRAPPER_PASSWD={base}/passwd NSS_WRAPPER_GRO
                                       data=dict(pool="bulk",sizeMiB=256,backup=False)))
             write(etc/"runtime.json", dict(schema=1,project="prod",id=host,system="incus",
                                             hostname=host,backupConnections=1,guests={name:guest}))
+            approve_inventory(base, etc)
             config = {"volatile.uuid":request["uuid"],"volatile.base_image":request["before"]["image"],
                       "user.service.revision":request["before"]["revision"],"user.infrastructure.version":"1.0.0",
                       "user.infrastructure.host":host,"user.infrastructure.deployment":name,
@@ -115,7 +116,7 @@ exec {env} LD_PRELOAD={wrapper} NSS_WRAPPER_PASSWD={base}/passwd NSS_WRAPPER_GRO
 
         assert credentials["east"]["repository_id"] != credentials["west"]["repository_id"]
 
-        def capture(host, success, action="capture-all"):
+        def capture(host, success, action="capture-all", error="Borg info failed"):
             root = base/f"host-{host}"
             calls = root/"calls"
             previous = calls.read_text() if calls.exists() else ""
@@ -123,7 +124,7 @@ exec {env} LD_PRELOAD={wrapper} NSS_WRAPPER_PASSWD={base}/passwd NSS_WRAPPER_GRO
                                     timeout=120, capture_output=True, text=True)
             assert (result.returncode == 0)==success, (host,result.stderr[:300])
             if not success:
-                assert "Borg info failed" in result.stderr, result.stderr[:300]
+                assert error in result.stderr, result.stderr[:300]
                 assert "incus stop" not in calls.read_text()[len(previous):]
                 return
             name = deployments[host]
@@ -174,7 +175,48 @@ exec {env} LD_PRELOAD={wrapper} NSS_WRAPPER_PASSWD={base}/passwd NSS_WRAPPER_GRO
         # The replacement starts without the old Borg cache or backup journals.
         (base/"host-east/var/lib/incus-backup/clients").rename(base/"old-clients")
         (base/"host-east/var/lib/incus-backup/journals").rename(base/"old-journals")
+        # Reinstalled host. Change the live identities before replacing the
+        # signed registry, with the application fenced throughout.
+        root = base/"host-east"
+        etc = root/"etc/infrastructure"
+        state = load(root/"state")
+        live = load(etc/"lifecycle/demo.json")
+        live["uuid"] = "abcd1234-1234-1234-1234-123456789abc"
+        for role in ("persist", "data"):
+            live["volumes"][role]["guid"] += 100
+        write(etc/"lifecycle/demo.json", live)
+        for field in ("config", "expanded_config"):
+            state[field].update({"volatile.uuid":live["uuid"], "boot.autostart":"false"})
+        for field in ("devices", "expanded_devices"):
+            del state[field]["eth0"]
+        write(root/"state", state)
+        capture("east", False, error="configuration drift")
+        bindings = load(etc/"backups.json")
+        binding = bindings["deployments"][0]
+        binding.update(uuid=live["uuid"], network="none")
+        bad_signature = "invalid authorization signature"
+        for role in ("persist", "data"):
+            write(etc/"backups.json", bindings)
+            capture("east", False, error=bad_signature)
+            approve_inventory(base, etc)
+            capture("east", False, error="wrong filesystem")
+            binding["guids"][role] = live["volumes"][role]["guid"]
+        write(etc/"backups.json", bindings)
+        capture("east", False, error=bad_signature)
+        approve_inventory(base, etc)
+        for name in ("runtime.json", "backup_known_hosts", "backup-admin.pub"):
+            path = etc/name
+            original_bytes = path.read_bytes()
+            path.write_bytes((base/"witness.pub").read_bytes() if name.endswith(".pub")
+                             else original_bytes+b" ")
+            capture("east", False, error=bad_signature)
+            path.write_bytes(original_bytes)
+        assert not (root/"var/lib/incus-backup/journals/office.pending").exists()
         latest = capture("east",True,"capture-due")
+        assert load(root/"state") == state
+        verified = load(root/f"var/lib/incus-backup/journals/prod-office-{latest[0]}/state.json")
+        assert verified["isolated"] and verified["scope"]["uuid"] == live["uuid"]
+        assert verified["scope"]["volumes"] == live["volumes"]
         calls = base/"host-east/calls"
         before = calls.read_text()
         assert capture("east",True,"capture-due")==latest

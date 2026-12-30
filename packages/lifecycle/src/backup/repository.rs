@@ -80,7 +80,9 @@ impl Repository {
         let key = home.path().join("writer");
         fs::write(&key, writer.private_key)?;
         fs::set_permissions(&key, fs::Permissions::from_mode(0o600))?;
-        let known = root().join("etc/infrastructure/backup_known_hosts");
+        // Each SSH process must see the bytes covered by this invocation's approval.
+        let known = home.path().join("known_hosts");
+        fs::write(&known, &host.known_hosts)?;
         require!(
             name(&host.user) && host.host.split('.').all(name) && host.port != 0,
             "invalid storage endpoint"

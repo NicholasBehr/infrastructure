@@ -59,8 +59,13 @@ struct Disk {
 impl Runtime {
     pub fn load() -> Result<(Registry, Self)> {
         let etc = root().join("etc/infrastructure");
-        let runtime: Self = serde_json::from_slice(&read(&etc.join("runtime.json"))?)?;
-        let enrollment: Enrollment = serde_json::from_slice(&read(&etc.join("backups.json"))?)?;
+        let inventory = read(&etc.join("runtime.json"))?;
+        let bindings = read(&etc.join("backups.json"))?;
+        let known = read(&etc.join("backup_known_hosts"))?;
+        approve_inventory(&etc, &inventory, &bindings, &known)?;
+        let runtime: Self = serde_json::from_slice(&inventory)?;
+        let mut enrollment: Enrollment = serde_json::from_slice(&bindings)?;
+        enrollment.endpoint.known_hosts = known;
         let identity = fs::read_to_string(etc.join("identity"))?;
         let fields: Vec<_> = identity.split_whitespace().collect();
         require!(

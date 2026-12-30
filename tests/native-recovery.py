@@ -90,6 +90,12 @@ def bind():
                 volumes=volumes)
     write("runtime", dict(schema=1, project="test", id="vm", system="incus",
                           hostname="lab-virtual", backupConnections=1, guests=dict(demo=demo)))
+    body = b"".join(hashlib.sha256(Path(name).read_bytes()).digest()
+                    for name in ("runtime", stage+".bindings", "known"))
+    Path(stage+".sig").write_bytes(call("ssh-keygen", "-Y", "sign", "-q", "-f", "signer",
+                                      "-n", "infrastructure-test-backup-v1", "-", data=body))
+    push("signer.pub", "/etc/infrastructure/backup-admin.pub")
+    push(stage+".sig", "/etc/infrastructure/backups.sig")
     push("runtime", "/etc/infrastructure/runtime.json")
     push(stage+".bindings", "/etc/infrastructure/backups.json")
     push("known", "/etc/infrastructure/backup_known_hosts")

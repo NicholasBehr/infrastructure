@@ -320,6 +320,35 @@ the original escrow. Restaging the source reproduced its exact persist
 stream without data. Final health passed. Both VMs, their disks, the ISO
 and the private provider directory with synthetic credentials were removed.
 
+## Signed bindings after host loss
+
+All four PR checks passed on `97138a0`. The next native test runner required
+a [signed backup enrollment](BACKUPS.md#approve-a-host-binding). A synthetic
+administrator signed exact runtime, binding and SSH pin digests outside the
+VM. Two successive single-disk installations used the same release and
+repository with distinct UUIDs and new GUIDs for both volumes. A transient
+agent timeout before source deletion required repeating the final source
+health check. The source was confirmed absent before target creation.
+
+| Replacement input | Observed result |
+| --- | --- |
+| Source registry with replacement signature | Rejected before SSH |
+| Original signed source registry | Live identity mismatch before SSH |
+| Replacement registry with source signature | Rejected before SSH |
+| Approved replacement with revoked writer | Borg authentication failed, guest running, no pending or latest receipt |
+| Approved replacement with new writer | Verified persist-only point, same-window retry transferred zero SSH bytes |
+
+The original point replayed byte for byte after replacement. The guest
+verified its original token and retained payload. Final inspection found
+only root, persist and data disks with autostart disabled. Both VMs, the
+ISO and private provider directory were removed.
+
+The fleet fixture separately rejected validly signed stale filesystem
+GUIDs, including a mismatch confined to excluded data. Changing runtime
+bytes, the pinned SSH host file or the administrator key failed before
+shutdown. These tests exercise local authorization. They do not establish
+pin provenance, index freshness or exclusive ownership after a partition.
+
 ## Limits and remaining gates
 
 The drill invoked the scheduling command directly. Inventory installation,

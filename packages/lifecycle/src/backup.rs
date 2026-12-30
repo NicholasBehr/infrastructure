@@ -14,6 +14,8 @@ struct Endpoint {
     host: String,
     user: String,
     port: u16,
+    #[serde(skip)]
+    known_hosts: Vec<u8>,
 }
 struct Registry {
     endpoint: Endpoint,
@@ -167,7 +169,9 @@ impl Scope {
     fn capture(&self, endpoint: &Endpoint, pending: &Path, rotation: bool) -> Result<()> {
         let (release, state) = self.live()?;
         require!(
-            if cfg!(feature = "native-test") {
+            if cfg!(feature = "native-test")
+                || (cfg!(feature = "fixture") && self.network == "none")
+            {
                 !rotation && state == State::Isolated
             } else if rotation {
                 state != State::StoppedOnline

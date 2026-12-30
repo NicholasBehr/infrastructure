@@ -229,6 +229,14 @@ def repository(base,request,commands):
     (commands/"backup-guests").symlink_to(Path(binary).with_name("backup-guests"))
     return borg
 
+def approve_inventory(base, etc, namespace="infrastructure-test-backup-v1"):
+    body = b"".join(hashlib.sha256((etc/name).read_bytes()).digest()
+                    for name in ("runtime.json", "backups.json", "backup_known_hosts"))
+    (etc/"backup-admin.pub").write_bytes((base/"signer.pub").read_bytes())
+    (etc/"backups.sig").write_bytes(subprocess.check_output(
+        ["ssh-keygen","-Y","sign","-q","-f",base/"signer","-n",namespace,"-"],
+        input=body))
+
 def verify_backup(base,commands,request,borg,apply):
     runner=commands/"backup-guests"
     def capture(ok,*args):
@@ -247,6 +255,8 @@ def verify_backup(base,commands,request,borg,apply):
         backup=dict(windows=["night"],retention=dict(last=3)))
     inventory=dict(schema=1,project="prod",id="metal",system="incus",hostname="host",backupConnections=1,guests=dict(demo=guest))
     runtime.write_text(json.dumps(inventory))
+    (runtime.parent/"backup_known_hosts").write_text("# local fixture only\n")
+    approve_inventory(base, runtime.parent)
     mount.write_text("")
     capture(False)
     mount.write_text("10 1 0:10 / /var/lib/incus-backup/staging rw - zfs system/host/staging rw\n")
@@ -259,21 +269,32 @@ def verify_backup(base,commands,request,borg,apply):
     capture(False)
     assert leftover.read_text()=="inspect"
     leftover.unlink()
+    (runtime.parent/"backups.sig").unlink()
+    capture(False)
+    approve_inventory(base, runtime.parent, "infrastructure-test-recovery-v1")
+    capture(False)
+    # Authenticate malformed inputs too, so signature checks cannot mask
+    # regressions in the inventory and writer validators.
     registry.write_text(original.replace(request["repository_id"],"0"*64))
+    approve_inventory(base, runtime.parent)
     capture(False)
     assert "incus stop" not in (base/"calls").read_text()
     config=json.loads(original)
     config["deployments"][0]["cpu"]=32
     registry.write_text(json.dumps(config))
+    approve_inventory(base, runtime.parent)
     capture(False)
     config=json.loads(original)
     del config["deployments"][0]["guids"]["data"]
     registry.write_text(json.dumps(config))
+    approve_inventory(base, runtime.parent)
     capture(False)
     config["deployments"]=[]
     registry.write_text(json.dumps(config))
+    approve_inventory(base, runtime.parent)
     capture(False,"capture-all")
     registry.write_text(original)
+    approve_inventory(base, runtime.parent)
     with (base/"var/lib/incus-backup/journals/demo.lock").open("a+") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
         capture(False)
@@ -320,6 +341,7 @@ def verify_backup(base,commands,request,borg,apply):
     guest["volumes"]["data"]["backup"]=True
     runtime.write_text(json.dumps(inventory))
     registry.write_text(json.dumps(config))
+    approve_inventory(base, runtime.parent)
     state.write_text(json.dumps(row))
     (base/"fault").write_text("stopped")
     capture(False)
@@ -464,7 +486,7 @@ def trial(fault):
 
 if len(sys.argv)>2:
     import runpy
-    runpy.run_path(sys.argv[2])["exercise"](Path(binary).with_name("backup-guests"),script,plan)
+    runpy.run_path(sys.argv[2])["exercise"](Path(binary).with_name("backup-guests"),script,plan,approve_inventory)
     sys.exit(0)
 
 for case in ("real-borg","ok","root-snapshot","tamper","expired","test-scope","downgrade","ephemeral","shared","backup-failure",

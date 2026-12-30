@@ -21,6 +21,35 @@ full-scope registries before testing. Extra binding fields are rejected.
 The runner checks installed host identity and live release pins. Rotation
 also requires a matching signed upgrade.
 
+### Approve a host binding
+
+The runner requires an independently installed Ed25519 administrator pin
+in `backup-admin.pub` and a detached OpenSSH signature in `backups.sig`,
+both under `/etc/infrastructure`. The signed message is exactly 96 bytes.
+Concatenate the three raw SHA-256 digests of the following files in order.
+
+1. `runtime.json` defines placement, resources and policy.
+2. `backups.json` identifies the storage endpoint, repositories, guest UUIDs
+   and filesystem GUIDs.
+3. `backup_known_hosts` pins the SSH server.
+
+All file bytes count, including trailing newlines. The signature namespace
+is `infrastructure-test-backup-v1` for simulated and native test runners
+and `infrastructure-prod-backup-v1` for the production build. A missing or
+mismatched signature prevents capture. SSH uses a private copy of the
+verified host keys. Install the signature last when replacing these files.
+A mixed set fails closed during installation.
+
+After reconstruction, keep autostart disabled and all NICs detached.
+Review the replacement UUID and filesystem GUIDs, including unprotected
+data, against the intended deployment before approving a new registry.
+The test helper signs synthetic measurements automatically and supplies
+its own temporary pin. Production requires separate trusted pin delivery,
+review and freshness enforcement. A valid signature authenticates one
+set of files. It cannot establish the newest generation, revoke an earlier
+approval with identical live identities, or authorize network release.
+The writer grant remains independently restricted by the repository.
+
 The receiver must materialize the corresponding writer JSON as
 `/run/infrastructure-backup/DEPLOYMENT.json` on private volatile storage,
 owned by root with mode 0600. The fields match the administrative client payload
