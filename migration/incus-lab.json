@@ -1,0 +1,18 @@
+{
+  "repository": "NicholasBehr/incus-lab",
+  "revision": "fb904338faf7f8657e21e62e79668cabe18d6a7593884f4aa5dfe7f2b042d24f",
+  "versions": {
+    "home-assistant": "3.0.1",
+    "immich": "4.0.0",
+    "jellyfin": "1.0.0",
+    "kafka": "5.0.3",
+    "media-library": "2.3.0",
+    "nextcloud": "4.0.0",
+    "paperless": "4.0.0",
+    "prowlarr": "0.2.0",
+    "radarr": "2.3.0",
+    "recyclarr": "0.4.0",
+    "sonarr": "2.3.0",
+    "t3code": "2.6.1"
+  }
+}
