@@ -42,12 +42,29 @@ a deployment. Local locks do not coordinate different hosts.
 
 * `backup-guests capture-all` checks the exact set of production container names
   against the registry. Unknown, missing, ephemeral or VM instances fail the
-  inventory check. Up to two workers run independently. A busy or failed
+  inventory check. The host inventory sets the worker limit. A busy or failed
   deployment makes the batch fail while other workers can continue.
 * `backup-guests capture INSTANCE` targets one enrolled instance. It also
-  supports an already stopped instance and leaves it stopped.
+  supports an already stopped instance and leaves it stopped. Manual upgrade
+  policy allows capture and does not authorize an automatic upgrade.
+* `backup-guests capture-due` checks the most recent configured six-hour
+  UTC window in the last day. Night starts at 00 UTC, morning at 06,
+  afternoon at 12 and evening at 18. Missed windows coalesce into one
+  capture. A durable per-scope receipt prevents repeating that window.
+  Empty schedules have no automatic capture. No timer is enabled yet.
+* `backup-guests retention-plan INSTANCE` groups completed local receipts by
+  last count and UTC days, Monday-based weeks, months and years. It protects
+  all rotation receipts and the newest complete point. The report is advisory.
+  A lost host may have older archives unknown to local journals. Never use a
+  local report alone as authorization to delete offsite data.
 * The executor uses `rotation-capture` and `with-lock` internally. Only the
   paired lifecycle executable and its two transition workers are accepted.
+
+The runner cross-checks the enrollment against the generated runtime inventory
+in `/etc/infrastructure/runtime.json`. Host-wide writer slots enforce
+`backupConnections` across simultaneous invocations, including upgrade captures.
+An unavailable slot causes a retryable failure before guest shutdown.
+Sharing provider capacity between hosts requires an aggregate allocation.
 
 Each capture checks the Borg repository ID and repokey-blake2 encryption. It
 exports the immutable split Incus image if absent, archives it separately and
@@ -64,7 +81,9 @@ Each protected snapshot becomes a full, non-recursive ZFS send stream. Streams
 are staged in a private directory under the journal root. Provision encrypted
 local storage for two copies of the protected streams per active worker during
 readback, plus image staging, Borg caches and snapshot headroom. A crash can
-leave plaintext staging files. Inspect these during incident recovery. This
+leave plaintext staging files. Inspect these during incident recovery. The runner checks for twice the protected quotas plus
+128 MiB before quiescence. This is a local free-space check, not a reservation.
+Concurrent jobs, stream overhead and other writers can still exhaust it. This
 implementation prioritizes full verification and has no incremental send mode.
 
 ## Recovery points
@@ -78,7 +97,8 @@ implementation prioritizes full verification and has no incremental send mode.
 A stream archive alone is incomplete. The manifest is published only after
 both the image and every protected stream have been extracted and verified.
 The runner checks the manifest by extraction, removes only its own GUID-checked
-capture snapshots and records a cleaned local receipt. The lifecycle shutdown
+capture snapshots and records a cleaned local receipt with the exact manifest digest. Preserve that
+digest independently of the host and storage writer for trusted recovery. The lifecycle shutdown
 set remains separate. No archive pruning or compaction is implemented.
 
 For recovery, verify the manifest against the expected deployment and escrow

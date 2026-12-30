@@ -179,7 +179,7 @@ impl Repository {
         point: &str,
         mut manifest: Value,
         files: &[String],
-    ) -> Result<()> {
+    ) -> Result<String> {
         let parts: Vec<_> = files.iter().map(String::as_str).collect();
         for path in &parts {
             manifest["sha256"][*path] = json!(digest(dir, &[path])?);
@@ -204,6 +204,6 @@ impl Repository {
             read(&restored.path().join("recovery.json"))? == bytes,
             "manifest recovery mismatch"
         );
-        Ok(())
+        Ok(format!("{:x}", Sha256::digest(&bytes)))
     }
 }

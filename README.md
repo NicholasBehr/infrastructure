@@ -5,6 +5,8 @@ This repository builds test systems and validates inventory and version metadata
 It has no production deployment authority. Existing installations continue
 to use [incus-lab](https://github.com/NicholasBehr/incus-lab).
 
+See the [delivery plan](ROADMAP.md) and [acceptance evidence](ACCEPTANCE.md) for rollout gates.
+
 ## Release identity
 
 Each service starts with a proposed first stable version of `1.0.0` under

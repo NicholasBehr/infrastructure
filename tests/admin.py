@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 from writers import exercise
+from recovery import exercise_recovery
 
 def run(*args, data="", fail=False):
     p = subprocess.run(args, text=True, input=data, capture_output=True)
@@ -85,6 +86,7 @@ with tempfile.TemporaryDirectory() as tmp:
     escrow.rename("offline.age")
     root.rename("lost")
     run("admin", "recover", "recovery", "offline.age", "offline")
+    exercise_recovery(run, record)
 
     # Simulate a lost response after a successful create, then bad readback.
     fake = Path("op")

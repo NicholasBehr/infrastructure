@@ -112,7 +112,7 @@ impl Scope {
         let fields: Vec<_> = identity.split_whitespace().collect();
         require!(
             self.schema == 1
-                && matches!(self.upgrade.as_str(), "patch" | "minor")
+                && matches!(self.upgrade.as_str(), "manual" | "patch" | "minor")
                 && self.project == "prod"
                 && self.repository == "NicholasBehr/infrastructure"
                 && id == self.deployment

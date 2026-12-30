@@ -1,0 +1,217 @@
+# Infrastructure delivery plan
+
+Draft against `decentralized-backups` at `bce09b9`. The 12 commits beyond the
+local main branch are a development stack. Existing installations retain their
+original release and recovery authority until a separately approved cutover.
+
+## Target operating model
+
+- Git declares hosts, placements, resources, backup policy and allowed upgrades.
+  The inventory names a service, not a moving image tag or a hard-coded version.
+  A single signed release history selects an exact eligible version, revision,
+  closure and artifact. Journal the selected release before mutation.
+- A host is an installation on physical hardware or a VM. Gateway and Incus
+  hosts use the same installation and update protocol. Only Incus hosts own
+  container deployments. No service VMs or VirtioFS integration are planned.
+- An administrator pairs installations and provisions deployments, then goes
+  offline. Explicit revocation, reassignment, recovery and exceptional approvals
+  remain administrative actions. A release publisher cannot grant deployments.
+- Every deployment owns its identity, immutable image history, protected volumes,
+  Borg repository and restricted writer. One active owner per deployment.
+  Hosts can operate concurrently. Provider connection and storage limits still
+  apply across hosts.
+- Reinstall hosts from scratch. Re-enroll host Tailscale and Secure Boot identities.
+  Recreate Incus, networking, pools and bindings from declarations. Preserve guest
+  identity and state through paired image and data recovery. No host root,
+  Incus database or blanket host persistence archive is required.
+- Poll signed state on a timer. Kafka can later wake the same loop. Installation,
+  recovery and Kafka's own upgrade must work with Kafka unavailable.
+
+## Implementation sequence
+
+### 0. Establish a reproducible baseline
+
+- [ ] Review the accumulated branch against main, confirm the merge base and run
+  the PR workflow on the exact proposed tree. Record local versus hosted results.
+  Keep deployment disabled. Preserve the legacy repository and its archives.
+- [ ] Define one acceptance matrix for fresh install, normal upgrade, interrupted
+  upgrade, host loss, reassignment and rollback. Record image digests, data checks,
+  recovery time, transferred bytes, staging space and service downtime.
+
+**Exit gate** — A clean checkout builds both host ISOs and the reference image.
+A deliberately unchanged target skips realization. A changed shared dependency
+rebuilds all affected targets. No production secrets enter pull request jobs.
+
+### 1. Close the backup contract
+
+- [ ] Separate backup eligibility from upgrade policy. Manual deployments must
+  back up normally. Derive registry and protected volumes from verified inventory
+  plus enrollment bindings. Avoid a second hand-maintained source of truth.
+- [ ] Honor backup windows, missed executions, retention and host connection
+  budgets across scheduled and upgrade captures. Bound total writers by provider
+  capacity. Use independent per-deployment locks. Test two hosts and two instances
+  of one service with separate repositories.
+- [ ] Check available staging capacity and encryption before shutdown. Measure
+  full send and verification at realistic sizes. Evaluate streaming or bounded
+  staging if full readback exceeds the budget. Handle interrupted staging safely.
+- [ ] Keep every referenced image and recovery pair. Separate retention decisions
+  from privileged compaction. Preserve the latest complete shutdown set until its
+  replacement passes health and post-upgrade backup. Alert on orphaned streams,
+  full disks, missing backups, unresolved operations and expiring credentials.
+- [ ] Validate pre-upgrade backup freshness under lock. Retain the verified
+  offsite requirement before production root replacement. Overlap independent
+  checks and uploads across deployments. Measure the isolated post-upgrade
+  window before considering a different release gate.
+
+**Exit gate** — A real disposable Incus/ZFS host sends protected volumes to
+restricted synthetic SSH Borg writers. Wrong keys, wrong repository, missing
+mounts, quota exhaustion and shared volumes fail safely. A stopped guest stays
+stopped. A running guest resumes before volume upload. One failed writer does
+not block other deployments. Confirm retention by restoring an older retained pair.
+
+### 2. Prove disaster recovery from an empty host
+
+- [ ] Build a Rust recovery command with inspect, plan, staged restore, verify
+  and explicit release steps. Start with the existing synthetic escrow format.
+  Recovery credentials are short-lived and separate from scheduled writers.
+- [ ] Select a complete point by deployment and original repository identity.
+  Verify manifest, exact image fingerprint, stream digests, protected membership
+  and release metadata. Document how to locate a trusted point if the writer
+  or local journal was compromised. Test escrow without the original admin ledger.
+- [ ] Receive streams into fresh isolated ZFS datasets and attach them through
+  Incus without restoring the old database. Validate new volume and instance
+  identities against a newly authorized binding. Recreate opted-out data empty
+  only when the service supports it. Keep networking and autostart disabled.
+- [ ] Run application and persistence checks offline, fence the prior owner,
+  revoke obsolete writer access, establish replacement credentials, verify a
+  fresh backup and explicitly release the guest. Preserve newer writes for
+  review on point-in-time recovery. Never automatically overwrite live volumes.
+- [ ] Stop and resume at every durable boundary. Test corrupted input, missing
+  images, partial receive, lost host journals, stale grants, an unreachable prior
+  owner and duplicate guest identity. Uncertain ownership blocks network release.
+
+**Exit gate** — Destroy only a disposable source host. Recover a populated
+reference deployment on a new installation using inventory, escrow, trusted
+release material and off-host storage. No original host disk, Incus database,
+admin ledger or Kafka. Verify data, guest identity, service health and a subsequent
+backup. Repeat with protected and excluded data. Record actual loss window and
+recovery time. This is the first end-to-end milestone.
+
+### 3. Finish provisioning and trust distribution
+
+- [ ] Define long-lived, revocable administrator grants scoped to an installation,
+  deployment and policy. Replace the current 24-hour test approval and per-upgrade
+  dual signatures for routine eligible releases. Keep short-lived independently
+  signed indexes with monotonic generations and a bootstrap trust pin.
+- [ ] Provision a unique restricted writer, escrow and independently verify
+  disaster access before issuing a grant. Support re-pair, withdrawal, revocation,
+  host moves, key rotation and recovery after loss of the administrative client.
+  Separate distribution readers, Borg writers and maintenance credentials.
+- [ ] Publish approved ciphertext, runtime inventory and signed indexes atomically
+  through a protected GitHub Actions job. Pin SFTP host keys. Verify readback,
+  reject replay, handle clock skew, and define outage behavior. A stale lease
+  blocks new changes. Preserve running guests. Define a bounded policy for
+  continuing existing backups through a publisher outage.
+- [ ] Materialize verified credentials only in private volatile storage and
+  reconcile them on reboot. Ensure no secrets enter Nix outputs, logs or reports.
+
+**Exit gate** — With the administrative machine offline beyond the old approval
+lifetime, two enrolled test hosts renew independently. An unauthorized publisher
+cannot add a deployment. Revoked readers and writers lose access. A replayed
+bundle cannot re-enable a moved guest. Exercise synthetic storage first.
+
+### 4. Complete release CI and distribution
+
+- [ ] Keep a single target catalog and shared workflow. Compare derivations,
+  enforce affected service SemVer, build changed closures and artifacts, and
+  reuse identical store paths through a trusted binary cache. Modified test
+  configurations are distinct builds. Independent runners do not share a store by
+  default. Measure cold and warm builds and an inventory-only change.
+- [ ] Test the exact release artifact in isolated VMs and containers. Keep
+  privileged tests separate from untrusted PR code. Promote the tested outputs
+  by digest rather than rebuilding them. Publish signed closure paths, artifact
+  hashes, compatibility policy and immutable release history from protected CI.
+- [ ] Support one release stream with manual, patch and minor eligibility. Require
+  explicit migration approval for major and cross-repository transitions. Support
+  holds and rollback to a specific recovery pair without an automatic re-upgrade.
+
+**Exit gate** — Trace a deployed fingerprint to a tested artifact and commit.
+Reject unsigned, stale and mismatched artifacts. A failed build cannot advance
+the release index. Restore an older image after cache eviction.
+
+### 5. Turn reconciliation into an autonomous guest lifecycle
+
+- [ ] Connect verified desired state, runtime inventory, release selection and
+  local observation to a journaled executor. Require ownership and authorization
+  again immediately before mutation. Keep dry-run and a local pause control.
+- [ ] Implement initial container deployment, exclusive volumes, quotas, Tailscale
+  enrollment, service secrets, offline checks, first verified backup and network
+  release. Keep instance creation distinct from restore. Existing state must
+  never be mistaken for an empty deployment.
+- [ ] Integrate upgrades, compatible rollback, safe growth, controlled moves,
+  withdrawal and explicit retirement. Preserve volumes on removal. Shrink,
+  destructive migration, ownership conflict and ambiguous recovery require review.
+- [ ] Coordinate host updates, snapshots, backups and guest changes. Bound
+  parallelism by memory, I/O and provider capacity. Add retries with backoff,
+  operation IDs, alerting, backup age, release lag and recovery status.
+
+**Exit gate** — Provision once, then deploy, upgrade, interrupt, recover, move
+and retire a reference deployment on two hosts without routine admin access.
+Repeated reconciliation makes no changes. No duplicate identity is online.
+
+### 6. Qualify disposable hosts and self-upgrades
+
+- [ ] Extend the test-only installer to signed production plans, physical machines
+  and VMs. Keep one inspect/apply flow, explicit disk confirmation, fresh disk
+  checks and a separate recovery path for surviving pools. Qualify single and
+  dedicated layouts, EFI replicas, zram, disk swap, degraded boot and disk repair.
+- [ ] Finish Secure Boot key enrollment, host Tailscale re-enrollment, network
+  policies, gateway routing and Incus management boundaries. Verify physical
+  device support without making machine-specific inventory a closure input.
+- [ ] Implement signed closure staging and host self-upgrades for gateway and
+  Incus. Check guest operations before reboot, retain the previous bootable
+  generation, verify health after reboot and support fallback and rescue access.
+
+**Exit gate** — Both roles install and self-upgrade in disposable VMs. A failed
+boot returns to a known-good generation. Qualify representative physical
+hardware separately before production use. No live machine is reformatted
+during development.
+
+### 7. Port services and migrate deliberately
+
+- [ ] Implement shared service requirements for mounts, persistence, Tailscale-only
+  ingress, readiness, migrations, storage permissions and secret injection.
+  Build a dependency map before choosing migration order.
+- [ ] Port the 12 reserved services. Track each independently from module through
+  populated offline upgrade, recovery drill, legacy import, cutover and review.
+  Candidates are home-assistant, immich, jellyfin, kafka, media-library,
+  nextcloud, paperless, prowlarr, radarr, recyclarr, sonarr and t3code.
+- [ ] Start with one low-dependency canary selected from verified dependencies.
+  Keep the development environment and recovery access available until a
+  replacement has been proven. Test large media, databases, external mounts,
+  hardware access and pending background work where applicable.
+- [ ] Inventory actual legacy installations with the operator. Preserve original
+  versions, identities, images, archives and credentials. Test a legacy import
+  into isolated storage. The proposed 1.0.0 versions begin a separate lineage.
+- [ ] Obtain explicit cutover approval per wave. Take a final verified legacy
+  point, fence old writers, migrate, verify, observe and then expand. Document
+  the disposition of writes after cutover. Retire legacy systems only after
+  recovery and retention requirements are satisfied.
+
+**Exit gate** — Each migrated deployment has an independently recoverable pair,
+a tested rollback or forward-recovery procedure, monitored backups and a named
+owner. Complete another clean-host restore after migration.
+
+## Parallel work and decisions
+
+Start phases 1 and 2 as a connected recovery project. The distribution and CI
+tracks can proceed independently once release and authority schemas are agreed.
+Host qualification can use synthetic releases in parallel. Integrate these
+tracks in phase 5 before any production canary. Delay irreversible changes until
+the relevant gates pass.
+
+Before rollout, record per-service recovery time and data loss objectives,
+backup windows, staging budgets, retention, provider connection limits, signer
+custody, outage behavior, hardware targets, migration order and rollback owners.
+Hosted acceptance needs a separately authorized disposable target with explicit
+storage and transfer limits. Production access and cutovers remain operator work.

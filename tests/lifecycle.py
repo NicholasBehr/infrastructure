@@ -209,6 +209,12 @@ def verify_backup(base,commands,request,borg,apply):
         assert (result.returncode==0)==ok,result.stderr
     registry=base/"etc/infrastructure/backups.json"
     original=registry.read_text()
+    runtime=registry.with_name("runtime.json")
+    guest=dict(name="demo",host="metal",service="reference",upgrade="patch",cpu=1,memoryMiB=512,rootMiB=4096,
+        volumes=dict(persist=dict(pool="fast",sizeMiB=128),data=dict(pool="bulk",sizeMiB=256,backup=False)),
+        backup=dict(windows=["night"],retention=dict(last=3)))
+    inventory=dict(schema=1,project="prod",id="metal",system="incus",hostname="host",backupConnections=1,guests=dict(demo=guest))
+    runtime.write_text(json.dumps(inventory))
     registry.write_text(original.replace(request["repository_id"],"0"*64))
     capture(False)
     assert "incus stop" not in (base/"calls").read_text()
@@ -220,7 +226,11 @@ def verify_backup(base,commands,request,borg,apply):
     with (base/"var/lib/incus-backup/journals/demo.lock").open("a+") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
         capture(False)
-    capture(True,"capture-all")
+    with (base/"var/lib/incus-backup/journals/.writer-0").open("a+") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        capture(False)
+    capture(True,"capture-due")
+    capture(True,"capture-due")
     apply(True)
     j=json.loads((base/"var/lib/infrastructure-lifecycle/demo/current.json").read_text())
     assert j["phase"]=="Committed" and j["pre"]!=j["post"]
@@ -235,6 +245,7 @@ def verify_backup(base,commands,request,borg,apply):
         assert record["phase"]=="cleaned" and record["release"]==request[key]
         manifest=json.loads(borg("extract","--stdout",repo+"::"+point,"recovery.json"))
         assert manifest["binding"]==record["binding"]
+        assert record["manifest_sha256"]==hashlib.sha256(borg("extract","--stdout",repo+"::"+point,"recovery.json")).hexdigest()
         assert list(manifest["sha256"])==["persist.zfs"]
         stream=borg("extract","--stdout",repo+"::"+manifest["archive"],"persist.zfs")
         assert stream==b"synthetic stream persist\n"
@@ -246,6 +257,12 @@ def verify_backup(base,commands,request,borg,apply):
         row[field].pop("user.service.data-backup")
     config=json.loads(original)
     config["deployments"][0]["volumes"]["data"]["backup"]=True
+    config["deployments"][0]["upgrade"]="manual"
+    for field in ("config","expanded_config"):
+        row[field]["user.infrastructure.upgrade"]="manual"
+    guest["upgrade"]="manual"
+    guest["volumes"]["data"]["backup"]=True
+    runtime.write_text(json.dumps(inventory))
     registry.write_text(json.dumps(config))
     state.write_text(json.dumps(row))
     (base/"fault").write_text("stopped")
@@ -255,6 +272,9 @@ def verify_backup(base,commands,request,borg,apply):
     manifest=json.loads(borg("extract","--stdout",repo+"::"+point,"recovery.json"))
     assert sorted(manifest["sha256"])==["data.zfs","persist.zfs"]
     assert borg("extract","--stdout",repo+"::"+manifest["archive"],"data.zfs")==b"synthetic stream data\n"
+    retention=json.loads(subprocess.check_output([runner,"retention-plan","demo"],env=dict(os.environ,FIXTURE_ROOT=str(base))))
+    assert retention["advisory"] and len(retention["review"])==1 and len(retention["images"])==2
+    assert {j["pre"],j["post"],point}==set(retention["keep"])
     row["status"]="Running"
     state.write_text(json.dumps(row))
     (base/"fault").write_text("stream-failure")

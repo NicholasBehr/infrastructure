@@ -20,6 +20,7 @@ pkgs.runCommand "admin-escrow"
   }
   ''
     cp ${./writers.py} writers.py
+    cp ${./recovery.py} recovery.py
     cp ${./admin.py} admin.py
     python3 admin.py ${inventory} ${pkgs.bash}/bin/bash ${pkgs.nss_wrapper}/lib/libnss_wrapper.so
     touch "$out"

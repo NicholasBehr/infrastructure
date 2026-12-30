@@ -179,3 +179,29 @@ synthetic probe only. With standard Borg tools the same record supplies
 the exported key for `borg key import` and the passphrase for extraction.
 No guest data restore, hosted storage authorization or production migration
 is performed.
+
+## Stage a test recovery point without the administrative ledger
+
+Use an isolated copy of a disposable Borg repository. Supply the original test
+escrow JSON on stdin, the independently trusted recovery point ID and SHA-256
+of the exact manifest, and a **new** destination directory. For example, from
+a private scratch directory containing synthetic records run
+
+```sh
+age -d -i recovery offline.age |
+  admin recover-point offline "$point" "$trusted_manifest_sha256" recovered
+```
+
+The command imports the escrow key into a private repository copy after
+removing its embedded key. It verifies the original enrollment probe, scope,
+deployment, snapshot membership, manifest digest, image fingerprint and
+stream hashes. It extracts fixed members through stdout. Archive paths and
+permissions never control the recovery filesystem. A failed operation may
+leave a partial directory. Only accept a successful command with a VERIFIED
+file containing the trusted digest. Never obtain that trusted digest solely
+from an untrusted repository under recovery.
+
+This tool accepts test escrow and test manifests only. It does not issue a
+production grant, import datasets, replace live files, move an identity or
+release networking. The complete repository copy, extracted image and ZFS
+streams need private storage. Keep the original repository intact.

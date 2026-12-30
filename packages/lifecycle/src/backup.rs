@@ -2,7 +2,10 @@
 use super::*;
 use serde_json::{json, Value};
 use std::os::{fd::AsRawFd, unix::process::CommandExt};
+mod policy;
 mod repository;
+mod retention;
+use policy::Runtime;
 use repository::Repository;
 
 #[derive(Deserialize)]
@@ -47,6 +50,24 @@ fn save(path: &Path, data: &Value) -> Result<()> {
 }
 fn nanos() -> Result<u128> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos())
+}
+fn check_space(path: &Path, mib: u64) -> Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let p = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    let mut info = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // statvfs initializes the output on success.
+    let free = unsafe {
+        if libc::statvfs(p.as_ptr(), info.as_mut_ptr()) != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        let info = info.assume_init();
+        u128::from(info.f_bavail) * u128::from(info.f_frsize)
+    };
+    require!(
+        free >= (u128::from(mib) * 2 + 128) * 1048576,
+        "insufficient spool space for backup and verification"
+    );
+    Ok(())
 }
 fn supplied() -> Result<Registry> {
     let etc = root().join("etc/infrastructure");
@@ -137,8 +158,16 @@ impl Scope {
         }
         let repo = Repository::open(self, endpoint)?;
         let stage = tempfile::tempdir_in(journals())?;
+        let expected: u64 = self
+            .volumes
+            .values()
+            .filter(|v| v.backup)
+            .map(|v| u64::from(v.size_mib))
+            .sum();
+        check_space(stage.path(), expected)?;
         repo.image(stage.path(), &release.image)?;
         self.check(&release, state)?;
+        check_space(stage.path(), expected)?;
         let stamp = nanos()?;
         let point = format!("backup-guests-{stamp}-{}", std::process::id());
         let running = state != State::StoppedOnline;
@@ -218,7 +247,8 @@ impl Scope {
             );
             files.push(path);
         }
-        repo.publish(stage.path(), &point, record.clone(), &files)?;
+        let digest = repo.publish(stage.path(), &point, record.clone(), &files)?;
+        record["manifest_sha256"] = json!(digest);
         record["phase"] = json!("verified");
         save(pending, &record)?;
         self.check(&release, state)?;
@@ -311,8 +341,9 @@ impl Scope {
         Ok(())
     }
 }
-fn capture_all() -> Result<()> {
+fn capture_all(action: &str) -> Result<()> {
     let registry = supplied()?;
+    let runtime = Runtime::load(&registry)?;
     let guests = list(&["list", "local:", "--project", "prod", "--format", "json"])?;
     let mut names: BTreeSet<_> = registry
         .deployments
@@ -329,16 +360,16 @@ fn capture_all() -> Result<()> {
         );
     }
     require!(names.is_empty(), "registered guest absent");
-    // Keep a rolling pair of workers. A failed deployment cannot starve the rest.
+    // Keep a bounded set of workers. A failed deployment cannot starve the rest.
     let queue = std::sync::Mutex::new(registry.deployments.iter());
     let failed = std::sync::atomic::AtomicBool::new(false);
     std::thread::scope(|threads| {
-        for _ in 0..2 {
+        for _ in 0..runtime.connections.min(registry.deployments.len()) {
             threads.spawn(|| loop {
                 let Some(scope) = queue.lock().unwrap().next() else {
                     break;
                 };
-                if let Err(e) = run(&["capture", &scope.instance]) {
+                if let Err(e) = run(&[action, &scope.instance]) {
                     eprintln!("{}: {e}", scope.instance);
                     failed.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
@@ -350,12 +381,15 @@ fn capture_all() -> Result<()> {
 }
 pub fn run(args: &[&str]) -> Result<()> {
     if args == ["capture-all"] {
-        return capture_all();
+        return capture_all("capture");
+    }
+    if args == ["capture-due"] {
+        return capture_all("scheduled");
     }
     let id =
         match args {
             ["resolve", id, _]
-            | ["capture" | "rotation-capture", id]
+            | ["capture" | "scheduled" | "rotation-capture" | "retention-plan", id]
             | ["with-lock", "--wait", "--require-backup", id, _, "--", _, _, _, _] => *id,
             _ => return Err(
                 "usage: backup-guests capture-all | capture INSTANCE | resolve INSTANCE OPERATION"
@@ -369,7 +403,7 @@ pub fn run(args: &[&str]) -> Result<()> {
         .truncate(false)
         .write(true)
         .open(lock_path(id))?;
-    if args[0] == "capture" {
+    if matches!(args[0], "capture" | "scheduled") {
         lock.try_lock()?;
     } else {
         lock.lock()?;
@@ -405,8 +439,32 @@ pub fn run(args: &[&str]) -> Result<()> {
         .iter()
         .find(|s| s.instance == id)
         .ok_or("unregistered instance")?;
+    let runtime = Runtime::load(&registry)?;
+    if args[0] == "retention-plan" {
+        return retention::report(scope, &runtime.policy(scope)?);
+    }
     if args.len() == 2 {
+        let mut window = None;
+        if args[0] == "scheduled" {
+            let Some(slot) = runtime.policy(scope)?.due(now()?) else {
+                return Ok(());
+            };
+            let path = journals().join(format!("{id}.window"));
+            if path.try_exists()? {
+                let done: Value = serde_json::from_slice(&read(&path)?)?;
+                if done["scope"] == json!(scope)
+                    && done["slot"].as_u64().ok_or("bad window receipt")? >= slot
+                {
+                    return Ok(());
+                }
+            }
+            window = Some((path, slot));
+        }
+        let _slot = runtime.slot()?;
         scope.capture(&registry.endpoint, &pending, args[0] == "rotation-capture")?;
+        if let Some((path, slot)) = window {
+            save(&path, &json!({"scope":scope,"slot":slot}))?;
+        }
     } else {
         scope.transition(
             &lock,
