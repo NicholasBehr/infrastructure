@@ -1,6 +1,7 @@
 { name, closure }:
 {
   lib,
+  config,
   modulesPath,
   pkgs,
   ...
@@ -16,6 +17,18 @@
   isoImage.squashfsCompression = "zstd -Xcompression-level 3";
   image.baseName = lib.mkForce "${name}-installer";
   services.getty.autologinUser = "root";
-  environment.systemPackages = [ pkgs.nixos-install-tools ];
+  boot.extraModulePackages = lib.optional (
+    name == "incus"
+  ) config.boot.kernelPackages.${pkgs.zfs.kernelModuleAttribute};
+  environment.systemPackages = [
+    (import ../packages/host-install { inherit pkgs; })
+    pkgs.nixos-install-tools
+    pkgs.gptfdisk
+    pkgs.dosfstools
+    pkgs.e2fsprogs
+    pkgs.jq
+  ]
+  ++ lib.optional (name == "incus") pkgs.zfs;
+  environment.etc."infrastructure/role".text = name;
   environment.etc."infrastructure/system".source = closure;
 }

@@ -43,15 +43,10 @@ The closure is `nixosConfigurations.<target>.config.system.build.toplevel`.
 A test can call `extendModules` on that configuration. A modified configuration
 has to be tested separately from the original artifact.
 
-Both host ISOs boot a common offline environment with a local root console,
-`nixos-install` and a link at `/etc/infrastructure/system` to the target closure.
-Use only on trusted test consoles. Booting the medium does not partition disks,
-install a system or enroll a host. Both targets currently assume an ext4
-filesystem labeled `root` and a FAT ESP labeled `ESP`. The Incus role enables
-Incus with nftables. The gateway enables Tailscale routing support. Network
-configuration, pool creation, per-machine ZFS host IDs, Secure Boot and
-first enrollment are pending. These targets cannot yet apply the inventory's
-ZFS disk plan or replace an existing host.
+Both ISOs include the [offline host installer](INSTALL.md) and the exact
+target closure at `/etc/infrastructure/system`. The installer accepts only
+schema 1 test plans on UEFI KVM/QEMU VMs. Gateway uses ext4 and Incus uses
+ZFS with a machine-specific host ID supplied at installation.
 
 The reference image exposes `metadata.tar.xz` and `rootfs.tar.xz` as symlinks.
 Dereference both when exporting. Import metadata first, then the root filesystem.
@@ -75,6 +70,7 @@ nix eval --json path:.#lib.catalog
 nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.versions
 nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.inventory
 nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.targets
+nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.install
 for target in gateway incus reference; do
   drv=$(nix path-info --derivation "path:.#checks.x86_64-linux.artifact-$target") || exit 1
   nix-store --realise --option max-jobs 1 --option cores 1 "$drv" || exit 1

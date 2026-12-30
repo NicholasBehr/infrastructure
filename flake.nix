@@ -42,6 +42,7 @@
           )
         ) builds.contracts
         // {
+          install = import ./tests/install.nix { inherit pkgs; };
           targets = import ./tests/targets.nix {
             inherit pkgs catalog;
             inherit (builds) contracts;

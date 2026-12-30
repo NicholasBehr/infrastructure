@@ -1,4 +1,32 @@
+{ lib, config, ... }:
 {
   networking.nftables.enable = true;
   virtualisation.incus.enable = true;
+  # NixOS requires the option for ZFS. Suppress both generated files so only
+  # the installation's binary ID reaches userspace and the boot initrd.
+  networking.hostId = "00000000";
+  environment.etc.hostid.enable = false;
+  boot.initrd.systemd.contents."/etc/hostid".enable = false;
+  boot.initrd.secrets."/etc/hostid" = "/etc/hostid";
+  assertions = [
+    {
+      assertion = config.boot.loader.supportsInitrdSecrets;
+      message = "Install-time hostid requires initrd appending";
+    }
+  ];
+  boot.initrd.systemd.services.zfs-import-fast = {
+    requires = [ "initrd-nixos-copy-secrets.service" ];
+    after = [ "initrd-nixos-copy-secrets.service" ];
+    unitConfig.AssertFileNotEmpty = "/etc/hostid";
+  };
+  boot.zfs = {
+    forceImportRoot = false;
+    forceImportAll = false;
+    extraPools = [ "bulk" ];
+  };
+  fileSystems = lib.genAttrs [ "/" "/nix" "/persist" ] (mount: {
+    device = "fast/host/" + (if mount == "/" then "root" else lib.removePrefix "/" mount);
+    fsType = "zfs";
+    neededForBoot = true;
+  });
 }
