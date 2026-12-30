@@ -14,10 +14,26 @@ let
     "minor"
   ]) "manual";
   disk = types.strMatching "/dev/disk/by-id/[A-Za-z0-9][A-Za-z0-9._+-]*";
-  incusLayout = record {
-    nvmeIds = field (types.listOf disk);
-    hddIds = field (types.listOf disk);
-    espSize = field (types.strMatching "[1-9][0-9]*[MG]");
+  storage = record {
+    layout = field (
+      types.enum [
+        "single"
+        "dedicated"
+      ]
+    );
+    disk = optional (types.nullOr (
+      types.either disk (
+        types.enum [
+          "/dev/sda"
+          "/dev/vda"
+        ]
+      )
+    )) null;
+    fast = optional (types.listOf disk) [ ];
+    bulk = optional (types.listOf disk) [ ];
+    espSize = optional (types.strMatching "[1-9][0-9]*[MG]") "1G";
+    swapSize = optional (types.strMatching "[1-9][0-9]*[MG]") "16G";
+    sharedMiB = optional (types.nullOr positive) null;
   };
   budget = record {
     memoryMiB = field positive;
@@ -36,13 +52,7 @@ let
       ]
     );
     install = field (record {
-      zfs = optional (types.nullOr incusLayout) null;
-      gatewayDisk = optional (types.nullOr (
-        types.enum [
-          "/dev/sda"
-          "/dev/vda"
-        ]
-      )) null;
+      storage = field storage;
     });
     budget = optional (types.nullOr budget) null;
     backupConnections = optional positive 1;
@@ -112,17 +122,36 @@ let
   hostValid =
     id: h:
     let
-      inherit (h.install) zfs gatewayDisk;
+      inherit (h.install.storage)
+        layout
+        disk
+        fast
+        bulk
+        sharedMiB
+        ;
     in
-    if h.system == "gateway" then
-      require (gatewayDisk != null && zfs == null && h.budget == null) "${id} needs just a gateway disk"
-    else
-      require (
-        zfs != null && gatewayDisk == null && h.budget != null
-      ) "${id} needs an Incus layout and budget"
-      && require (
-        lib.length zfs.nvmeIds == 4 && lib.length zfs.hddIds == 3 && unique (zfs.nvmeIds ++ zfs.hddIds)
-      ) "${id} requires seven distinct disk IDs for the current layout";
+    require ((h.system == "incus") == (h.budget != null)) "${id} needs a budget only for Incus"
+    && (
+      if layout == "single" then
+        require (disk != null && fast == [ ] && bulk == [ ]) "${id} requires one disk"
+        && (
+          if h.system == "gateway" then
+            require (sharedMiB == null) "gateway has no guest storage"
+          else
+            require (
+              sharedMiB != null && h.budget.diskMiB.fast + h.budget.diskMiB.bulk <= sharedMiB
+            ) "${id} exceeds shared guest capacity"
+        )
+      else
+        require (
+          h.system == "incus"
+          && disk == null
+          && sharedMiB == null
+          && lib.length fast == 4
+          && lib.length bulk == 3
+          && unique (fast ++ bulk)
+        ) "${id} requires seven distinct disk IDs for dedicated storage"
+    );
   guestValid =
     id: g:
     let

@@ -12,7 +12,7 @@ let
   expanded = render { guests.personal = additional; };
   moved = render { guests.events.host = "physical"; };
   resized = render { guests.archive.memoryMiB = 5120; };
-  diskChange = render { hosts.vm.install.zfs.espSize = "512M"; };
+  diskChange = render { hosts.vm.install.storage.espSize = "512M"; };
   exact = render {
     hosts.vm.budget = {
       cpu = 2;
@@ -54,9 +54,9 @@ let
     };
     nameCollision.guests.events.name = "docs-office";
     gatewayBudget.hosts.exit.budget = declaration.hosts.vm.budget;
-    mixedLayout.hosts.vm.install.gatewayDisk = "/dev/sda";
-    duplicateDisk.hosts.vm.install.zfs.hddIds = [
-      (builtins.head declaration.hosts.vm.install.zfs.nvmeIds)
+    mixedLayout.hosts.vm.install.storage.disk = "/dev/sda";
+    duplicateDisk.hosts.vm.install.storage.bulk = [
+      (builtins.head declaration.hosts.vm.install.storage.fast)
       "/dev/disk/by-id/disk-x"
       "/dev/disk/by-id/disk-y"
     ];

@@ -19,7 +19,7 @@ fn run(tool: &str, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-fn esp_mib(value: &str) -> Result<u64> {
+fn size_mib(value: &str, max: u64) -> Result<u64> {
     let (digits, multiplier) = if let Some(n) = value.strip_suffix('G') {
         (n, 1024)
     } else {
@@ -28,8 +28,8 @@ fn esp_mib(value: &str) -> Result<u64> {
     digits
         .parse::<u64>()?
         .checked_mul(multiplier)
-        .filter(|v| (256..=8192).contains(v))
-        .ok_or_else(|| "ESP must be 256–8192 MiB".into())
+        .filter(|v| (256..=max).contains(v))
+        .ok_or_else(|| "invalid partition size".into())
 }
 
 fn inspect(path: &str, minimum_mib: u64) -> Result<u64> {
@@ -56,7 +56,7 @@ fn part(disk: &str, index: u8) -> String {
     }
 }
 
-fn pools(disks: &[&str]) -> Result<()> {
+fn pools(disks: &[&str], n: usize, shared: u64) -> Result<()> {
     let mut id = [0u8; 4];
     fs::File::open("/dev/urandom")?.read_exact(&mut id)?;
     if id == [0; 4] {
@@ -64,15 +64,20 @@ fn pools(disks: &[&str]) -> Result<()> {
     }
     fs::write("/etc/hostid", id)?;
     run("modprobe", &["zfs"])?;
-    let fast: Vec<_> = disks[..4].iter().map(|d| part(d, 2)).collect();
-    let bulk: Vec<_> = disks[4..].iter().map(|d| part(d, 1)).collect();
-    for (pool, layout) in [
-        (
-            "fast",
-            vec!["mirror", &fast[0], &fast[1], "mirror", &fast[2], &fast[3]],
-        ),
-        ("bulk", vec!["raidz1", &bulk[0], &bulk[1], &bulk[2]]),
-    ] {
+    let fast: Vec<_> = disks[..n].iter().map(|d| part(d, 3)).collect();
+    let bulk: Vec<_> = disks[n..].iter().map(|d| part(d, 1)).collect();
+    let mut layouts = if n == 1 {
+        vec![("system", vec![fast[0].as_str()])]
+    } else {
+        vec![
+            (
+                "system",
+                vec!["mirror", &fast[0], &fast[1], "mirror", &fast[2], &fast[3]],
+            ),
+            ("bulk", vec!["raidz1", &bulk[0], &bulk[1], &bulk[2]]),
+        ]
+    };
+    for (pool, layout) in layouts.drain(..) {
         let mut args = vec![
             "create",
             "-o",
@@ -89,13 +94,18 @@ fn pools(disks: &[&str]) -> Result<()> {
         run("zpool", &args)?;
         run("zfs", &["create", &format!("{pool}/incus")])?;
     }
-    run("zfs", &["create", "fast/host"])?;
+    run("zfs", &["create", "system/incus/fast"])?;
+    if n == 1 {
+        run("zfs", &["set", &format!("quota={shared}M"), "system/incus"])?;
+        run("zfs", &["create", "system/incus/bulk"])?;
+    }
+    run("zfs", &["create", "system/host"])?;
     for (dataset, target) in [
         ("root", "/mnt"),
         ("nix", "/mnt/nix"),
         ("persist", "/mnt/persist"),
     ] {
-        let source = format!("fast/host/{dataset}");
+        let source = format!("system/host/{dataset}");
         run("zfs", &["create", "-o", "mountpoint=legacy", &source])?;
         fs::create_dir_all(target)?;
         run("mount", &["-t", "zfs", &source, target])?;
@@ -120,14 +130,25 @@ fn main() -> Result<()> {
         ],
     )?;
     let fields = plan.lines().collect::<Vec<_>>();
-    let &[id, role, esp, ref disks @ ..] = fields.as_slice() else {
+    let &[id, role, esp, swap, shared, ref disks @ ..] = fields.as_slice() else {
         return Err("invalid plan".into());
     };
     if role != fs::read_to_string("/etc/infrastructure/role")?.trim() {
         return Err("wrong installation medium".into());
     }
     let incus = role == "incus";
-    let size = esp_mib(esp)?;
+    let n = match disks.len() {
+        1 => 1,
+        7 if incus => 4,
+        _ => return Err("invalid disk count".into()),
+    };
+    let size = size_mib(esp, 8192)?;
+    let swap = size_mib(swap, 1048576)?;
+    if n == 4 && swap % 2 != 0 {
+        return Err("mirrored swap needs even MiB".into());
+    }
+    let per_disk = if n == 4 { swap / 2 } else { swap };
+    let shared = shared.parse::<u32>()? as u64;
     let closure = fs::canonicalize("/etc/infrastructure/system")?;
     if !closure.join("init").is_file() || !Path::new("/sys/firmware/efi").exists() {
         return Err("requires UEFI and embedded system".into());
@@ -135,7 +156,11 @@ fn main() -> Result<()> {
     let mut seen = HashSet::new();
     let mut checked = Vec::new();
     for (i, d) in disks.iter().enumerate() {
-        let min = if i >= 4 { 512 } else { size + 4096 };
+        let min = if i >= n {
+            512
+        } else {
+            size + per_disk + 4096 + shared + shared.div_ceil(16) + 2
+        };
         let dev = inspect(d, min)?;
         if !seen.insert(dev) {
             return Err("duplicate physical disk".into());
@@ -143,7 +168,10 @@ fn main() -> Result<()> {
         checked.push((d, min, dev));
         println!("{d} -> {}", fs::canonicalize(d)?.display());
     }
-    println!("test/{id} {role} ESP={esp} target={}", closure.display());
+    println!(
+        "test/{id} {role} ESPs={n} ESP={esp} swap={swap}MiB target={}",
+        closure.display()
+    );
     if args.len() == 1 {
         return Ok(());
     }
@@ -168,14 +196,16 @@ fn main() -> Result<()> {
         if inspect(disk, *min)? != *dev {
             return Err("disk changed".into());
         }
-        if i < 4 {
+        if i < n {
             run(
                 "sgdisk",
                 &[
                     &format!("-n1:0:+{esp}"),
                     "-t1:ef00",
-                    "-n2:0:0",
-                    if incus { "-t2:bf01" } else { "-t2:8300" },
+                    &format!("-n2:0:+{per_disk}M"),
+                    "-t2:8301",
+                    "-n3:0:0",
+                    if incus { "-t3:bf01" } else { "-t3:8300" },
                     disk,
                 ],
             )?;
@@ -184,7 +214,7 @@ fn main() -> Result<()> {
         }
     }
     run("udevadm", &["settle"])?;
-    for (i, d) in disks.iter().take(4).enumerate() {
+    for (i, d) in disks.iter().take(n).enumerate() {
         let label = if i == 0 {
             "ESP".into()
         } else {
@@ -193,9 +223,9 @@ fn main() -> Result<()> {
         run("mkfs.fat", &["-F", "32", "-n", &label, &part(d, 1)])?;
     }
     if incus {
-        pools(disks)?;
+        pools(disks, n, shared)?;
     } else {
-        let root = part(disks[0], 2);
+        let root = part(disks[0], 3);
         run("mkfs.ext4", &["-L", "root", &root])?;
         run("mount", &["-t", "ext4", &root, "/mnt"])?;
     }
@@ -213,6 +243,26 @@ fn main() -> Result<()> {
     )?;
     fs::create_dir_all("/mnt/etc/infrastructure")?;
     fs::write("/mnt/etc/infrastructure/deployment", format!("{id}\n"))?;
+    let mut manifest = String::new();
+    for d in &disks[..n] {
+        let uuid = |i| read("blkid", &["-s", "PARTUUID", "-o", "value", &part(d, i)]);
+        manifest.push_str(&format!("{} {}\n", uuid(1)?, uuid(2)?));
+    }
+    fs::write("/mnt/etc/infrastructure/storage", manifest)?;
+    if incus {
+        let bulk = if n == 1 {
+            "system/incus/bulk"
+        } else {
+            "bulk/incus"
+        };
+        fs::write(
+            "/mnt/etc/infrastructure/pools",
+            format!("fast=system/incus/fast\nbulk={bulk}\n"),
+        )?;
+        if n == 4 {
+            fs::write("/mnt/etc/infrastructure/dedicated", "1\n")?;
+        }
+    }
     run(
         "nixos-install",
         &[
@@ -227,17 +277,12 @@ fn main() -> Result<()> {
     if !Path::new("/mnt/boot/EFI/BOOT/BOOTX64.EFI").exists() {
         return Err("missing EFI fallback loader".into());
     }
-    for d in disks.iter().take(4).skip(1) {
-        fs::create_dir_all("/run/esp-copy")?;
-        run("mount", &["-t", "vfat", &part(d, 1), "/run/esp-copy"])?;
-        run("cp", &["-r", "/mnt/boot/.", "/run/esp-copy/"])?;
-        run("umount", &["/run/esp-copy"])?;
-    }
     run("umount", &["-R", "/mnt"])?;
     if incus {
-        for pool in ["bulk", "fast"] {
-            run("zpool", &["export", pool])?;
+        if n == 4 {
+            run("zpool", &["export", "bulk"])?;
         }
+        run("zpool", &["export", "system"])?;
     }
     println!("Installed {id}. Power off and detach the ISO before booting.");
     Ok(())

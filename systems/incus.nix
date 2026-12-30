@@ -14,18 +14,20 @@
       message = "Install-time hostid requires initrd appending";
     }
   ];
-  boot.initrd.systemd.services.zfs-import-fast = {
+  boot.initrd.systemd.services.zfs-import-system = {
     requires = [ "initrd-nixos-copy-secrets.service" ];
     after = [ "initrd-nixos-copy-secrets.service" ];
     unitConfig.AssertFileNotEmpty = "/etc/hostid";
   };
+  systemd.services.zfs-import-bulk.unitConfig.ConditionPathExists = "/etc/infrastructure/dedicated";
+  systemd.services.zfs-sync-bulk.unitConfig.ConditionPathExists = "/etc/infrastructure/dedicated";
   boot.zfs = {
     forceImportRoot = false;
     forceImportAll = false;
     extraPools = [ "bulk" ];
   };
   fileSystems = lib.genAttrs [ "/" "/nix" "/persist" ] (mount: {
-    device = "fast/host/" + (if mount == "/" then "root" else lib.removePrefix "/" mount);
+    device = "system/host/" + (if mount == "/" then "root" else lib.removePrefix "/" mount);
     fsType = "zfs";
     neededForBoot = true;
   });

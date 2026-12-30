@@ -3,14 +3,15 @@ let
   incus = hostname: virtual: {
     inherit hostname;
     system = "incus";
-    install.zfs = {
-      nvmeIds = disks (if virtual then "scsi" else "nvme") [
+    install.storage = {
+      layout = "dedicated";
+      fast = disks (if virtual then "scsi" else "nvme") [
         1
         2
         3
         4
       ];
-      hddIds = disks (if virtual then "scsi" else "ata") [
+      bulk = disks (if virtual then "scsi" else "ata") [
         5
         6
         7
@@ -71,7 +72,11 @@ in
       exit = {
         system = "gateway";
         hostname = "lab-exit";
-        install.gatewayDisk = "/dev/vda";
+        install.storage = {
+          layout = "single";
+          disk = "/dev/vda";
+          swapSize = "2G";
+        };
       };
     };
     guests = {

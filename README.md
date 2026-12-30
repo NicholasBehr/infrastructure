@@ -47,6 +47,8 @@ Both ISOs include the [offline host installer](INSTALL.md) and the exact
 target closure at `/etc/infrastructure/system`. The installer accepts only
 schema 1 test plans on UEFI KVM/QEMU VMs. Gateway uses ext4 and Incus uses
 ZFS with a machine-specific host ID supplied at installation.
+One Incus ISO supports both a single disk and dedicated mirrored storage.
+Both roles use zram plus encrypted disk swap.
 
 The reference image exposes `metadata.tar.xz` and `rootfs.tar.xz` as symlinks.
 Dereference both when exporting. Import metadata first, then the root filesystem.
