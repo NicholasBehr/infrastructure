@@ -7,8 +7,8 @@ restore, and deletion are outside this command.
 
 ## Activation prerequisites
 
-Before enabling any caller, integrate the production approval publisher, install
-and qualify the backup runner, and qualify each service's offline health check.
+Before enabling any caller, integrate the production approval publisher, qualify
+the [host-local backup runner](BACKUPS.md), and qualify each service's offline health check.
 The existing test provisioning bundle cannot authorize an upgrade. No production
 signer, credential, backup registry or timer is installed by this package.
 
@@ -78,8 +78,8 @@ unexpected devices. It does not import images or change resource allocations.
 The runner must implement `rotation-capture INSTANCE` for both online and
 isolated guests, followed by `with-lock --wait --require-backup INSTANCE
 SINCE_UNIX_NS -- COMMAND ...`. It owns offsite encryption, image retention,
-archive verification, freshness, lifecycle markers and registry refresh.
-It must pass its exclusive flock on `/var/lib/incus-backup/journals/.lock`
+archive verification, freshness, lifecycle markers and receipt finalization.
+It must pass its exclusive flock on `/var/lib/incus-backup/journals/INSTANCE.lock`
 and set `INCUS_BACKUP_RECOVERY_POINT`. The executor checks the corresponding
 cleaned schema-1 journal, identity, revision, fingerprint and exact protected
 volume set. A local journal alone cannot establish remote archive integrity.
@@ -104,8 +104,8 @@ procedures. Monitor free space before further rotations.
 ## Verification boundary
 
 The lifecycle flake check builds both binaries. Only the fixture build accepts
-a redirected test root. Tests use real SSH signatures and inherited file locks
-with simulated Incus, ZFS and backup commands. A separate restricted Incus
+a redirected test root. Tests use real SSH signatures, inherited file locks and disposable encrypted
+Borg storage. Incus and ZFS commands are simulated in the flake check. A separate restricted Incus
 rehearsal exercised the two-volume offline rebuild and persistence checks.
 End-to-end backup, restore, physical host failure and network release remain
 qualification work before rollout.

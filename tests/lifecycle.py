@@ -1,5 +1,6 @@
 """Black-box lifecycle tests. No system Incus, ZFS, credentials or backup storage."""
 import copy
+import hashlib
 import fcntl
 import json
 import os
@@ -54,7 +55,7 @@ def simulate():
         directory = backup / ("prod-demo-" + point)
         directory.mkdir(exist_ok=True)
         (directory / "state.json").write_text(json.dumps(receipt))
-        with (backup / ".lock").open("a+") as lock:
+        with (backup / "demo.lock").open("a+") as lock:
             if fault != "no-lock":
                 fcntl.flock(lock, fcntl.LOCK_EX)
             child = subprocess.run(args[6:], pass_fds=(lock.fileno(),),
@@ -66,7 +67,15 @@ def simulate():
         dataset = args[-1]
         role = dataset.split("prod_demo-")[-1].split("@")[0]
         value = plan["volumes"][role]["guid"]
-        if args[0] == "list":
+        if args[0]=="send":
+            assert "@snapshot-backup-guests-" in dataset
+            assert row["status"]=="Running" or fault=="stopped"
+            if fault=="stream-failure":
+                sys.exit(1)
+            print("synthetic stream "+role)
+        elif args[0]=="list" and "-r" in args:
+            print(dataset)
+        elif args[0] == "list":
             print(dataset + "@snapshot-shutdown-5")
             if fault == "newer-snapshot":
                 print(dataset + "@unexpected")
@@ -90,6 +99,10 @@ def simulate():
         print(json.dumps([row]))
     elif args[:2] == ["snapshot","list"]:
         print(json.dumps([{"name":"manual"}] if fault=="root-snapshot" else []))
+    elif args[:2]==["image","export"]:
+        assert args[2]=="local:"+cfg["volatile.base_image"]
+        Path(args[3]).write_bytes(b"metadata")
+        Path(args[3]+".root").write_text(cfg["user.infrastructure.version"])
     elif args[:2] == ["image","list"]:
         print(json.dumps([dict(fingerprint=plan[r]["image"],auto_update=False,type="container")
                           for r in ("before","after")]))
@@ -102,7 +115,14 @@ def simulate():
                                config=dict(size=str(v["size_mib"])+"MiB"))
                           for role,v in plan["volumes"].items() if "local:"+v["pool"] == args[3]]))
     elif args[:3] == ["storage","volume","snapshot"]:
-        if args[3]=="create":
+        if args[3] in ("create","delete") and args[6].startswith("backup-guests-"):
+            snap=Path(args[5]+"-"+args[6])
+            if args[3]=="create":
+                assert row["status"]=="Stopped"
+                snap.touch(exist_ok=False)
+            else:
+                snap.unlink()
+        elif args[3]=="create":
             assert row["status"]=="Stopped" and "eth0" not in devices
             Path(args[5]+".snapshot").touch(exist_ok=False)
         else:
@@ -120,7 +140,7 @@ def simulate():
     elif args[0]=="rebuild":
         assert "eth0" not in devices and row["status"]=="Stopped"
         assert args[1]=="local:"+plan["after"]["image"]
-        assert json.loads(journal.read_text())["pre"]=="backup-guests-1"
+        assert json.loads(journal.read_text())["pre"].startswith("backup-guests-")
         cfg["volatile.base_image"]=plan["after"]["image"]
         if fault=="crash":
             state.write_text(json.dumps(row))
@@ -158,6 +178,98 @@ plan=dict(schema=1,project="prod",repository="NicholasBehr/infrastructure",host=
           volumes=dict(persist=dict(pool="fast",guid=1,backup=True,size_mib=128),
                        data=dict(pool="bulk",guid=2,backup=False,size_mib=256)))
 
+def repository(base,request,commands):
+    locator="deployments/demo/repository"
+    repo=base/locator
+    repo.parent.mkdir(parents=True)
+    password="a"*64
+    def borg(*args):
+        return subprocess.check_output(["borg",*args],env=dict(os.environ,
+            BORG_BASE_DIR=str(base/"client"),BORG_PASSPHRASE_FD="0"),input=password.encode(),cwd=base)
+    borg("init","--encryption=repokey-blake2","--append-only",locator)
+    request["repository_id"]=json.loads(borg("info","--json",locator))["repository"]["id"]
+    for key in ("before","after"):
+        request[key]["image"]=hashlib.sha256(b"metadata"+request[key]["version"].encode()).hexdigest()
+    scope={k:v for k,v in request.items() if k not in ("before","after","issued","expires","generation")}
+    config=dict(endpoint=dict(host="fixture.invalid",user="fixture",port=22),deployments=[scope])
+    (base/"etc/infrastructure/backups.json").write_text(json.dumps(config))
+    writer=base/"run/infrastructure-backup/demo.json"
+    writer.parent.mkdir(mode=0o700)
+    writer.write_text(json.dumps(dict(locator=locator,private_key="-----BEGIN OPENSSH PRIVATE KEY-----",passphrase=password)))
+    writer.chmod(0o600)
+    (commands/"backup-guests").unlink()
+    (commands/"backup-guests").symlink_to(Path(binary).with_name("backup-guests"))
+    return borg
+
+def verify_backup(base,commands,request,borg,apply):
+    runner=commands/"backup-guests"
+    def capture(ok,*args):
+        result=subprocess.run([runner,*(args or ["capture","demo"])],capture_output=True,text=True,
+                              env=dict(os.environ,FIXTURE_ROOT=str(base)))
+        assert (result.returncode==0)==ok,result.stderr
+    registry=base/"etc/infrastructure/backups.json"
+    original=registry.read_text()
+    registry.write_text(original.replace(request["repository_id"],"0"*64))
+    capture(False)
+    assert "incus stop" not in (base/"calls").read_text()
+    config=json.loads(original)
+    config["deployments"]=[]
+    registry.write_text(json.dumps(config))
+    capture(False,"capture-all")
+    registry.write_text(original)
+    with (base/"var/lib/incus-backup/journals/demo.lock").open("a+") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        capture(False)
+    capture(True,"capture-all")
+    apply(True)
+    j=json.loads((base/"var/lib/infrastructure-lifecycle/demo/current.json").read_text())
+    assert j["phase"]=="Committed" and j["pre"]!=j["post"]
+    journals=base/"var/lib/incus-backup/journals"
+    assert not (journals/"demo.pending").exists()
+    repo="deployments/demo/repository"
+    archives=json.loads(borg("list","--json",repo))["archives"]
+    assert len(archives)==8
+    for phase,key in (("pre","before"),("post","after")):
+        point=j[phase]
+        record=json.loads((journals/("prod-demo-"+point)/"state.json").read_text())
+        assert record["phase"]=="cleaned" and record["release"]==request[key]
+        manifest=json.loads(borg("extract","--stdout",repo+"::"+point,"recovery.json"))
+        assert manifest["binding"]==record["binding"]
+        assert list(manifest["sha256"])==["persist.zfs"]
+        stream=borg("extract","--stdout",repo+"::"+manifest["archive"],"persist.zfs")
+        assert stream==b"synthetic stream persist\n"
+        assert hashlib.sha256(stream).hexdigest()==manifest["sha256"]["persist.zfs"]
+    state=base/"state"
+    row=json.loads(state.read_text())
+    row["status"]="Stopped"
+    for field in ("config","expanded_config"):
+        row[field].pop("user.service.data-backup")
+    config=json.loads(original)
+    config["deployments"][0]["volumes"]["data"]["backup"]=True
+    registry.write_text(json.dumps(config))
+    state.write_text(json.dumps(row))
+    (base/"fault").write_text("stopped")
+    capture(True)
+    assert json.loads(state.read_text())["status"]=="Stopped"
+    point=json.loads((journals/"demo.latest").read_text())
+    manifest=json.loads(borg("extract","--stdout",repo+"::"+point,"recovery.json"))
+    assert sorted(manifest["sha256"])==["data.zfs","persist.zfs"]
+    assert borg("extract","--stdout",repo+"::"+manifest["archive"],"data.zfs")==b"synthetic stream data\n"
+    row["status"]="Running"
+    state.write_text(json.dumps(row))
+    (base/"fault").write_text("stream-failure")
+    capture(False)
+    assert json.loads((journals/"demo.pending").read_text())["phase"]=="captured"
+    assert json.loads(state.read_text())["status"]=="Running"
+    previous=(base/"calls").read_text()
+    capture(False)
+    assert previous==(base/"calls").read_text()
+    capture(False,"resolve","demo","wrong")
+    operation=json.loads((journals/"demo.pending").read_text())["recovery_point"]
+    capture(True,"resolve","demo",operation)
+    assert (journals/("demo-"+operation+".resolved")).exists()
+    print("real Borg backup, rotation, extraction and incident blocking passed",flush=True)
+
 def trial(fault):
     with tempfile.TemporaryDirectory() as tmp:
         base=Path(tmp)
@@ -175,6 +287,8 @@ def trial(fault):
             request.update(issued=now-500,expires=now-100)
         if fault=="test-scope":
             request["project"]="test"
+        if fault=="real-borg":
+            borg=repository(base,request,commands)
         body=json.dumps(request).encode()
         (pins/"demo.json").write_bytes(body)
         for role in ("admin","publisher"):
@@ -185,7 +299,7 @@ def trial(fault):
             (pins/f"demo.{role}.sig").write_bytes(proof)
         if fault=="tamper":
             (pins/"demo.json").write_bytes(body+b" ")
-        cfg={"volatile.uuid":plan["uuid"],"volatile.base_image":plan["before"]["image"],
+        cfg={"volatile.uuid":plan["uuid"],"volatile.base_image":request["before"]["image"],
              "user.service.revision":plan["before"]["revision"],"user.infrastructure.version":"1.0.0",
              "user.infrastructure.host":"metal","user.infrastructure.deployment":"demo",
              "user.infrastructure.service":"reference","user.infrastructure.upgrade":"patch",
@@ -202,6 +316,8 @@ def trial(fault):
             out=subprocess.run([binary,"apply","demo"],env=dict(os.environ,FIXTURE_ROOT=tmp),capture_output=True,text=True)
             if (out.returncode==0)!=success:
                 raise AssertionError((fault,out.stdout,out.stderr))
+        if fault=="real-borg":
+            return verify_backup(base,commands,request,borg,apply)
         apply(fault=="ok")
         status=lambda:json.loads((base/"state").read_text())
         journal=lambda:json.loads((base/"var/lib/infrastructure-lifecycle/demo/current.json").read_text())
@@ -240,7 +356,7 @@ def trial(fault):
             assert previous==status()
         print(fault, "passed", flush=True)
 
-for case in ("ok","root-snapshot","tamper","expired","test-scope","downgrade","ephemeral","shared","backup-failure",
+for case in ("real-borg","ok","root-snapshot","tamper","expired","test-scope","downgrade","ephemeral","shared","backup-failure",
              "no-lock","no-receipt","incomplete","crash","unhealthy","newer-snapshot","replaced",
              "wrong-image","post-failure","after-release","runner-finalize"):
     trial(case)

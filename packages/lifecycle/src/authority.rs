@@ -8,12 +8,12 @@ pub fn name(id: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
-fn hex(s: &str, len: usize) -> bool {
+pub fn hex(s: &str, len: usize) -> bool {
     s.len() == len
         && s.bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
-fn version(s: &str) -> Result<[u64; 3]> {
+pub fn version(s: &str) -> Result<[u64; 3]> {
     let mut numbers = [0; 3];
     let mut parts = s.split('.');
     for n in &mut numbers {
@@ -40,14 +40,27 @@ pub struct Volume {
     pub backup: bool,
 }
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Plan {
-    schema: u32,
-    project: String,
-    repository: String,
+    #[serde(flatten)]
+    pub scope: Scope,
     issued: u64,
     expires: u64,
     pub generation: u64,
+    pub before: Release,
+    pub after: Release,
+}
+impl std::ops::Deref for Plan {
+    type Target = Scope;
+    fn deref(&self) -> &Scope {
+        &self.scope
+    }
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scope {
+    schema: u32,
+    project: String,
+    repository: String,
     pub service_id: String,
     pub repository_id: String,
     pub host: String,
@@ -60,8 +73,6 @@ pub struct Plan {
     pub cpu: u32,
     pub memory_mib: u32,
     pub root_mib: u32,
-    pub before: Release,
-    pub after: Release,
     pub volumes: BTreeMap<String, Volume>,
 }
 impl Plan {
@@ -75,10 +86,33 @@ impl Plan {
     }
     fn validate(&self, id: &str, identity: &str) -> Result<()> {
         self.valid_time()?;
+        self.scope.validate(id, identity)?;
+        require!(self.generation > 0, "invalid generation");
+        for r in [&self.before, &self.after] {
+            require!(
+                hex(&r.image, 64) && (hex(&r.revision, 64) || hex(&r.revision, 40)),
+                "invalid release pin"
+            );
+        }
+        let old = version(&self.before.version)?;
+        let next = version(&self.after.version)?;
+        require!(
+            self.before.image != self.after.image
+                && self.before.revision != self.after.revision
+                && next > old
+                && old[0] == next[0]
+                && (self.upgrade == "minor" || self.upgrade == "patch" && old[1] == next[1]),
+            "upgrade outside installed policy"
+        );
+        Ok(())
+    }
+}
+impl Scope {
+    pub fn validate(&self, id: &str, identity: &str) -> Result<()> {
         let fields: Vec<_> = identity.split_whitespace().collect();
         require!(
             self.schema == 1
-                && self.generation > 0
+                && matches!(self.upgrade.as_str(), "patch" | "minor")
                 && self.project == "prod"
                 && self.repository == "NicholasBehr/infrastructure"
                 && id == self.deployment
@@ -106,22 +140,6 @@ impl Plan {
                 && self.root_mib > 0
                 && self.memory_mib > 0,
             "wrong deployment scope"
-        );
-        for r in [&self.before, &self.after] {
-            require!(
-                hex(&r.image, 64) && (hex(&r.revision, 64) || hex(&r.revision, 40)),
-                "invalid release pin"
-            );
-        }
-        let old = version(&self.before.version)?;
-        let next = version(&self.after.version)?;
-        require!(
-            self.before.image != self.after.image
-                && self.before.revision != self.after.revision
-                && next > old
-                && old[0] == next[0]
-                && (self.upgrade == "minor" || self.upgrade == "patch" && old[1] == next[1]),
-            "upgrade outside installed policy"
         );
         require!(
             self.volumes.get("persist").is_some_and(|v| v.backup),

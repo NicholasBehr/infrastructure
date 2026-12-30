@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 pub enum State {
     Online,
     Fenced,
+    StoppedOnline,
     Isolated,
 }
 fn command(binary: &str, args: &[&str]) -> Result<Vec<u8>> {
@@ -14,30 +15,34 @@ fn command(binary: &str, args: &[&str]) -> Result<Vec<u8>> {
     }
     Ok(out.stdout)
 }
-fn incus(args: &[&str]) -> Result<()> {
+pub fn incus(args: &[&str]) -> Result<()> {
     command("incus", args)?;
     Ok(())
 }
-fn list(args: &[&str]) -> Result<Vec<Value>> {
+pub fn list(args: &[&str]) -> Result<Vec<Value>> {
     Ok(serde_json::from_slice(&command("incus", args)?)?)
 }
-fn zfs(args: &[&str]) -> Result<String> {
+pub fn zfs(args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(command("zfs", args)?)?.trim().into())
 }
-fn guid(dataset: &str) -> Result<u64> {
+pub fn guid(dataset: &str) -> Result<u64> {
     Ok(zfs(&["get", "-Hp", "-o", "value", "guid", dataset])?.parse()?)
 }
 fn disabled(value: &Value) -> bool {
     value.is_null() || value == "false"
 }
-impl Plan {
+impl Scope {
     fn target(&self) -> String {
         format!("local:{}", self.instance)
     }
+}
+impl Plan {
     fn label(&self) -> String {
         format!("shutdown-{}", self.generation)
     }
-    fn source(&self, role: &str) -> String {
+}
+impl Scope {
+    pub fn source(&self, role: &str) -> String {
         format!("{}-{role}", self.deployment)
     }
     pub fn recovery(&self, point: &str, release: &Release) -> Result<()> {
@@ -91,6 +96,8 @@ impl Plan {
         require!(expected.is_empty(), "incomplete protected volume set");
         Ok(())
     }
+}
+impl Plan {
     pub fn images(&self) -> Result<()> {
         let all = list(&[
             "image",
@@ -111,7 +118,9 @@ impl Plan {
         }
         Ok(())
     }
-    fn dataset(&self, role: &str) -> Result<String> {
+}
+impl Scope {
+    pub fn dataset(&self, role: &str) -> Result<String> {
         let v = &self.volumes[role];
         let pools = list(&[
             "storage",
@@ -186,7 +195,7 @@ impl Plan {
                 || row["expanded_config"]["user.infrastructure.deployment"] == self.deployment
         });
         let row = matches.next().ok_or("missing deployment")?;
-        let online = state == State::Online;
+        let online = matches!(state, State::Online | State::StoppedOnline);
         let c = &row["expanded_config"];
         require!(
             matches.next().is_none()
@@ -199,7 +208,7 @@ impl Plan {
                     .get("snapshots")
                     .is_some_and(|v| v.is_null() || v == &json!([]))
                 && row["status"]
-                    == if state == State::Fenced {
+                    == if matches!(state, State::Fenced | State::StoppedOnline) {
                         "Stopped"
                     } else {
                         "Running"
@@ -264,6 +273,8 @@ impl Plan {
         }
         Ok(())
     }
+}
+impl Plan {
     pub fn snapshot(&self, role: &str) -> Result<u64> {
         let v = &self.volumes[role];
         let ds = self.dataset(role)?;
@@ -331,6 +342,8 @@ impl Plan {
         }
         Ok(())
     }
+}
+impl Scope {
     pub fn stop(&self) -> Result<()> {
         incus(&[
             "stop",
@@ -344,6 +357,8 @@ impl Plan {
     pub fn start(&self) -> Result<()> {
         incus(&["start", &self.target(), "--project", "prod"])
     }
+}
+impl Plan {
     pub fn fence(&self) -> Result<()> {
         incus(&[
             "config",

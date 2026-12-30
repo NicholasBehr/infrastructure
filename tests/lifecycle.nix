@@ -5,8 +5,15 @@ let
     "#!" + pkgs.python3 + "/bin/python3\n" + builtins.readFile ./lifecycle.py
   );
 in
-pkgs.runCommand "lifecycle-contract" { nativeBuildInputs = [ pkgs.openssh ]; } ''
-  test -x ${lifecycle}/bin/lifecycle
-  ${script} ${fixture}/bin/lifecycle
-  touch "$out"
-''
+pkgs.runCommand "lifecycle-contract"
+  {
+    nativeBuildInputs = [
+      pkgs.openssh
+      pkgs.borgbackup
+    ];
+  }
+  ''
+    test -x ${lifecycle}/bin/lifecycle
+    ${script} ${fixture}/bin/lifecycle
+    touch "$out"
+  ''

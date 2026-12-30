@@ -20,6 +20,7 @@ macro_rules! require {
     };
 }
 mod authority;
+mod backup;
 mod incus;
 use authority::*;
 use incus::*;
@@ -210,7 +211,7 @@ impl Run {
         Ok(())
     }
     fn locked(&self, post: bool) -> Result<()> {
-        inherited_lock()?;
+        inherited_lock(&self.plan.instance)?;
         let point = env::var("INCUS_BACKUP_RECOVERY_POINT")?;
         require!(
             !point.is_empty()
@@ -272,8 +273,8 @@ impl Run {
     }
 }
 // The backup runner clears CLOEXEC on its exclusive journal flock for this worker.
-fn inherited_lock() -> Result<()> {
-    let path = root().join("var/lib/incus-backup/journals/.lock");
+fn inherited_lock(id: &str) -> Result<()> {
+    let path = backup::lock_path(id);
     let lock = path.metadata()?;
     for fd in fs::read_dir("/proc/self/fd")? {
         let fd = fd?;
@@ -295,16 +296,22 @@ fn inherited_lock() -> Result<()> {
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let words: Vec<_> = args.iter().map(String::as_str).collect();
-    let (action, id) = match words.as_slice() {
-        ["apply" | "status", id] | ["_rotate" | "_release", id, _] => (words[0], *id),
-        _ => return Err("usage: lifecycle apply|status DEPLOYMENT".into()),
-    };
-    require!(name(id), "invalid deployment name");
     #[cfg(not(feature = "fixture"))]
     require!(
         fs::metadata("/proc/self")?.uid() == 0,
         "host administrator required"
     );
+    if Path::new(&env::args_os().next().unwrap())
+        .file_name()
+        .is_some_and(|n| n == "backup-guests")
+    {
+        return backup::run(&words);
+    }
+    let (action, id) = match words.as_slice() {
+        ["apply" | "status", id] | ["_rotate" | "_release", id, _] => (words[0], *id),
+        _ => return Err("usage: lifecycle apply|status DEPLOYMENT".into()),
+    };
+    require!(name(id), "invalid deployment name");
     let dir = root().join("var/lib/infrastructure-lifecycle").join(id);
     if action == "status" {
         let j: Journal = serde_json::from_slice(&read(&dir.join("current.json"))?)?;
@@ -330,7 +337,7 @@ fn main() -> Result<()> {
     );
     let result = run.locked(action == "_release");
     if result.is_err()
-        && inherited_lock().is_ok()
+        && inherited_lock(&run.plan.instance).is_ok()
         && run
             .current()
             .is_ok_and(|j| matches!(j.phase, Phase::Checking | Phase::Releasing))

@@ -1,0 +1,424 @@
+// One lease per instance spans capture, upload and verification. Other deployments remain independent.
+use super::*;
+use serde_json::{json, Value};
+use std::os::{fd::AsRawFd, unix::process::CommandExt};
+mod repository;
+use repository::Repository;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Endpoint {
+    host: String,
+    user: String,
+    port: u16,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Registry {
+    endpoint: Endpoint,
+    deployments: Vec<Scope>,
+}
+fn journals() -> PathBuf {
+    root().join("var/lib/incus-backup/journals")
+}
+pub fn lock_path(id: &str) -> PathBuf {
+    journals().join(format!("{id}.lock"))
+}
+fn private(dir: &Path) -> Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    let m = dir.symlink_metadata()?;
+    require!(
+        m.is_dir() && m.uid() == fs::metadata("/proc/self")?.uid() && m.mode() & 0o077 == 0,
+        "unsafe backup directory"
+    );
+    Ok(())
+}
+fn save(path: &Path, data: &Value) -> Result<()> {
+    let dir = path.parent().ok_or("bad journal path")?;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer(&mut tmp, data)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path)?;
+    File::open(dir)?.sync_all()?;
+    Ok(())
+}
+fn nanos() -> Result<u128> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos())
+}
+fn supplied() -> Result<Registry> {
+    let etc = root().join("etc/infrastructure");
+    let registry: Registry = serde_json::from_slice(&read(&etc.join("backups.json"))?)?;
+    let identity = fs::read_to_string(etc.join("identity"))?;
+    let mut used = BTreeSet::new();
+    for s in &registry.deployments {
+        s.validate(&s.deployment, &identity)?;
+        for (i, key) in [
+            &s.deployment,
+            &s.instance,
+            &s.uuid,
+            &s.service_id,
+            &s.repository_id,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            require!(used.insert((i, key)), "duplicate backup identity");
+        }
+    }
+    Ok(registry)
+}
+impl Scope {
+    fn live(&self) -> Result<(Release, State)> {
+        let rows = list(&["list", "local:", "--project", "prod", "--format", "json"])?;
+        let row = rows
+            .iter()
+            .find(|i| i["name"] == self.instance)
+            .ok_or("guest absent")?;
+        let config = &row["expanded_config"];
+        let field = |k: &str| config[k].as_str().unwrap_or("").to_string();
+        let release = Release {
+            image: field("volatile.base_image"),
+            revision: field("user.service.revision"),
+            version: field("user.infrastructure.version"),
+        };
+        require!(
+            hex(&release.image, 64) && (hex(&release.revision, 40) || hex(&release.revision, 64)),
+            "invalid installed release"
+        );
+        version(&release.version)?;
+        let state = match (
+            row["status"].as_str(),
+            row["expanded_devices"].get("eth0").is_some(),
+        ) {
+            (Some("Running"), true) => State::Online,
+            (Some("Stopped"), true) => State::StoppedOnline,
+            (Some("Running"), false) => State::Isolated,
+            _ => return Err("unsupported backup state".into()),
+        };
+        self.check(&release, state)?;
+        Ok((release, state))
+    }
+    fn capture(&self, endpoint: &Endpoint, pending: &Path, rotation: bool) -> Result<()> {
+        let (release, state) = self.live()?;
+        require!(
+            if rotation {
+                state != State::StoppedOnline
+            } else {
+                state != State::Isolated
+            },
+            "unexpected backup mode"
+        );
+        let lifecycle = root()
+            .join("var/lib/infrastructure-lifecycle")
+            .join(&self.deployment)
+            .join("current.json");
+        if rotation {
+            let (plan, binding) = authorize(&self.deployment)?;
+            let j: Journal = serde_json::from_slice(&read(&lifecycle)?)?;
+            let (phase, expected) = if state == State::Online {
+                (Phase::PreBackup, &plan.before)
+            } else {
+                (Phase::PostBackup, &plan.after)
+            };
+            require!(
+                j.phase == phase
+                    && j.binding == binding
+                    && j.generation == plan.generation
+                    && json!(plan.scope) == json!(self)
+                    && json!(expected) == json!(release),
+                "wrong rotation request"
+            );
+        } else if lifecycle.try_exists()? {
+            let j: Journal = serde_json::from_slice(&read(&lifecycle)?)?;
+            require!(j.phase == Phase::Committed, "lifecycle unresolved");
+        }
+        let repo = Repository::open(self, endpoint)?;
+        let stage = tempfile::tempdir_in(journals())?;
+        repo.image(stage.path(), &release.image)?;
+        self.check(&release, state)?;
+        let stamp = nanos()?;
+        let point = format!("backup-guests-{stamp}-{}", std::process::id());
+        let running = state != State::StoppedOnline;
+        let stopped = if state == State::Isolated {
+            State::Fenced
+        } else {
+            State::StoppedOnline
+        };
+        let mut record = json!({"schema_version":1,"project":"prod","instance":self.instance,"instance_id":self.uuid,
+            "instance_kind":"container","original_status":if running{"Running"}else{"Stopped"},
+            "recovery_point":point,"phase":"prepared","scope":self,"release":release,"since":stamp.to_string(),
+            "rotation":rotation,"isolated":state==State::Isolated,
+            "binding":{"service_id":self.service_id,"repository_id":self.repository_id,"image":release.image,"revision":release.revision},
+            "snapshots":[]});
+        save(pending, &record)?;
+        if running {
+            self.stop()?;
+        }
+        self.check(&release, stopped)?;
+        let mut snapshots = BTreeMap::new();
+        for (role, v) in self.volumes.iter().filter(|(_, v)| v.backup) {
+            let ds = self.dataset(role)?;
+            require!(
+                zfs(&[
+                    "list",
+                    "-H",
+                    "-r",
+                    "-t",
+                    "filesystem,volume",
+                    "-o",
+                    "name",
+                    &ds
+                ])? == ds,
+                "nested datasets cannot be captured as one filesystem"
+            );
+            require!(
+                zfs(&["get", "-Hp", "-o", "value", "mounted", &ds])? == "no",
+                "volume mounted during quiescence"
+            );
+            let source = self.source(role);
+            incus(&[
+                "storage",
+                "volume",
+                "snapshot",
+                "create",
+                &format!("local:{}", v.pool),
+                &source,
+                &point,
+                "--project",
+                "prod",
+            ])?;
+            let snap = format!("{ds}@snapshot-{point}");
+            let id = guid(&snap)?;
+            require!(id != 0, "invalid snapshot identity");
+            snapshots.insert(role, (snap, id));
+            record["snapshots"].as_array_mut().unwrap().push(
+                json!({"pool":v.pool,"volume":source,"snapshot":point,"guid":id,"role":role}),
+            );
+            save(pending, &record)?;
+        }
+        self.check(&release, stopped)?;
+        if running {
+            self.start()?;
+        }
+        self.check(&release, state)?;
+        record["phase"] = json!("captured");
+        save(pending, &record)?;
+        let mut files = vec![];
+        for (role, (snap, id)) in &snapshots {
+            require!(guid(snap)? == *id, "snapshot changed before export");
+            let path = format!("{role}.zfs");
+            let output = File::create_new(stage.path().join(&path))?;
+            let status = tool("zfs").args(["send", snap]).stdout(output).status()?;
+            require!(
+                status.success() && guid(snap)? == *id,
+                "snapshot stream failed"
+            );
+            files.push(path);
+        }
+        repo.publish(stage.path(), &point, record.clone(), &files)?;
+        record["phase"] = json!("verified");
+        save(pending, &record)?;
+        self.check(&release, state)?;
+        for (role, (snap, id)) in snapshots {
+            require!(guid(&snap)? == id, "snapshot changed during backup");
+            incus(&[
+                "storage",
+                "volume",
+                "snapshot",
+                "delete",
+                &format!("local:{}", self.volumes[role].pool),
+                &self.source(role),
+                &point,
+                "--project",
+                "prod",
+            ])?;
+        }
+        let dir = journals().join(format!("prod-{}-{point}", self.instance));
+        private(&dir)?;
+        record["phase"] = json!("cleaned");
+        save(&dir.join("state.json"), &record)?;
+        save(
+            &journals().join(format!("{}.latest", self.instance)),
+            &json!(point),
+        )?;
+        println!("{} {point}", self.instance);
+        Ok(())
+    }
+    fn transition(
+        &self,
+        lock: &File,
+        pending: &Path,
+        since: u128,
+        exe: &str,
+        action: &str,
+        id: &str,
+        binding: &str,
+    ) -> Result<()> {
+        require!(
+            id == self.deployment
+                && matches!(action, "_rotate" | "_release")
+                && Path::new(exe) == env::current_exe()?
+                && hex(binding, 64),
+            "invalid lifecycle command"
+        );
+        let point: String = serde_json::from_slice(&read(
+            &journals().join(format!("{}.latest", self.instance)),
+        )?)?;
+        let (release, state) = self.live()?;
+        self.recovery(&point, &release)?;
+        let path = journals().join(format!("prod-{}-{point}/state.json", self.instance));
+        let receipt: Value = serde_json::from_slice(&read(&path)?)?;
+        let stamp = receipt["since"]
+            .as_str()
+            .ok_or("missing capture time")?
+            .parse::<u128>()?;
+        require!(
+            stamp >= since
+                && stamp <= nanos()?
+                && receipt["scope"] == json!(self)
+                && receipt["release"] == json!(release)
+                && receipt["rotation"] == true
+                && receipt["isolated"] == (action == "_release")
+                && state
+                    == if action == "_release" {
+                        State::Isolated
+                    } else {
+                        State::Online
+                    },
+            "stale or mismatched recovery point"
+        );
+        save(
+            pending,
+            &json!({"operation":format!("lifecycle-{}",nanos()?),"point":point,"action":action,"binding":binding}),
+        )?;
+        let mut cmd = Command::new(env::current_exe()?);
+        cmd.args([action, id, binding])
+            .env("INCUS_BACKUP_RECOVERY_POINT", point);
+        let fd = lock.as_raw_fd();
+        // Only the re-executed worker inherits this locked open file description.
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        require!(cmd.status()?.success(), "interrupted lifecycle worker");
+        Ok(())
+    }
+}
+fn capture_all() -> Result<()> {
+    let registry = supplied()?;
+    let guests = list(&["list", "local:", "--project", "prod", "--format", "json"])?;
+    let mut names: BTreeSet<_> = registry
+        .deployments
+        .iter()
+        .map(|s| s.instance.as_str())
+        .collect();
+    for guest in guests {
+        require!(
+            guest["project"] == "prod"
+                && guest["type"] == "container"
+                && guest["ephemeral"] == false
+                && names.remove(guest["name"].as_str().ok_or("missing instance name")?),
+            "production inventory mismatch"
+        );
+    }
+    require!(names.is_empty(), "registered guest absent");
+    // Keep a rolling pair of workers. A failed deployment cannot starve the rest.
+    let queue = std::sync::Mutex::new(registry.deployments.iter());
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|threads| {
+        for _ in 0..2 {
+            threads.spawn(|| loop {
+                let Some(scope) = queue.lock().unwrap().next() else {
+                    break;
+                };
+                if let Err(e) = run(&["capture", &scope.instance]) {
+                    eprintln!("{}: {e}", scope.instance);
+                    failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+        }
+    });
+    require!(!failed.into_inner(), "one or more captures failed");
+    Ok(())
+}
+pub fn run(args: &[&str]) -> Result<()> {
+    if args == ["capture-all"] {
+        return capture_all();
+    }
+    let id =
+        match args {
+            ["resolve", id, _]
+            | ["capture" | "rotation-capture", id]
+            | ["with-lock", "--wait", "--require-backup", id, _, "--", _, _, _, _] => *id,
+            _ => return Err(
+                "usage: backup-guests capture-all | capture INSTANCE | resolve INSTANCE OPERATION"
+                    .into(),
+            ),
+        };
+    require!(name(id), "invalid instance");
+    private(&journals())?;
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock_path(id))?;
+    if args[0] == "capture" {
+        lock.try_lock()?;
+    } else {
+        lock.lock()?;
+    }
+    let pending = journals().join(format!("{id}.pending"));
+    if let ["resolve", _, operation] = args {
+        let record: Value = serde_json::from_slice(&read(&pending)?)?;
+        let expected = record
+            .get("operation")
+            .or_else(|| record.get("recovery_point"))
+            .and_then(Value::as_str)
+            .ok_or("unknown incident")?;
+        require!(
+            *operation == expected
+                && operation
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+            "wrong incident ID"
+        );
+        let audit = journals().join(format!("{id}-{operation}.resolved"));
+        require!(!audit.try_exists()?, "incident already acknowledged");
+        fs::rename(pending, audit)?;
+        File::open(journals())?.sync_all()?;
+        return Ok(());
+    }
+    require!(
+        !pending.try_exists()?,
+        "unresolved backup or lifecycle incident"
+    );
+    let registry = supplied()?;
+    let scope = registry
+        .deployments
+        .iter()
+        .find(|s| s.instance == id)
+        .ok_or("unregistered instance")?;
+    if args.len() == 2 {
+        scope.capture(&registry.endpoint, &pending, args[0] == "rotation-capture")?;
+    } else {
+        scope.transition(
+            &lock,
+            &pending,
+            args[4].parse()?,
+            args[6],
+            args[7],
+            args[8],
+            args[9],
+        )?;
+    }
+    fs::remove_file(pending)?;
+    File::open(journals())?.sync_all()?;
+    Ok(())
+}

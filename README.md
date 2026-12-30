@@ -73,7 +73,8 @@ overlaps local Borg backup with offline root replacement and preserves
 later writes during compatible rollback. The reference guest is a test fixture.
 
 The [production upgrade executor](PRODUCTION.md) is packaged separately.
-It remains disabled pending backup, approval and service integration.
+It includes a [decentralized backup runner](BACKUPS.md) with independent Borg
+writers per deployment. Both remain disabled pending production qualification.
 
 CI enumerates targets from the flake and compares each artifact check's
 derivation against the base commit. New or changed checks build in parallel

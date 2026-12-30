@@ -1,0 +1,209 @@
+use super::*;
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Writer {
+    locator: String,
+    private_key: String,
+    passphrase: String,
+}
+pub(super) struct Repository {
+    _secrets: tempfile::TempDir,
+    cache: PathBuf,
+    address: String,
+    password: String,
+    rsh: String,
+}
+fn digest(dir: &Path, names: &[&str]) -> Result<String> {
+    let mut hash = Sha256::new();
+    for name in names {
+        let p = dir.join(name);
+        require!(
+            p.symlink_metadata()?.is_file() && p.metadata()?.len() > 0,
+            "invalid archive member"
+        );
+        std::io::copy(&mut File::open(p)?, &mut hash)?;
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+impl Repository {
+    pub fn open(s: &Scope, host: &Endpoint) -> Result<Self> {
+        let dir = root().join("run/infrastructure-backup");
+        let file = dir.join(format!("{}.json", s.deployment));
+        let meta = file.symlink_metadata()?;
+        require!(
+            meta.is_file()
+                && meta.uid() == fs::metadata("/proc/self")?.uid()
+                && meta.mode() & 0o077 == 0,
+            "unsafe writer credential"
+        );
+        let writer: Writer = serde_json::from_slice(&read(&file)?)?;
+        require!(
+            writer.locator == format!("deployments/{}/repository", s.deployment)
+                && hex(&writer.passphrase, 64)
+                && writer
+                    .private_key
+                    .starts_with("-----BEGIN OPENSSH PRIVATE KEY-----"),
+            "wrong writer"
+        );
+        let home = tempfile::tempdir_in(&dir)?;
+        let key = home.path().join("writer");
+        fs::write(&key, writer.private_key)?;
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o600))?;
+        let known = root().join("etc/infrastructure/backup_known_hosts");
+        require!(
+            name(&host.user) && host.host.split('.').all(name) && host.port != 0,
+            "invalid storage endpoint"
+        );
+        let address = format!(
+            "ssh://{}@{}:{}/./{}",
+            host.user, host.host, host.port, writer.locator
+        );
+        let rsh=format!("{} -F /dev/null -oBatchMode=yes -oIdentitiesOnly=yes -oIdentityAgent=none -oStrictHostKeyChecking=yes -oGlobalKnownHostsFile=/dev/null -oUserKnownHostsFile={} -i {}",env!("SSH"),known.display(),key.display());
+        #[cfg(feature = "fixture")]
+        let address = {
+            require!(
+                host.host == "fixture.invalid" && address.starts_with("ssh://"),
+                "fixture requires local storage"
+            );
+            let path = root().join(writer.locator);
+            require!(
+                path.canonicalize()? == path
+                    && fs::read_to_string(path.join("config"))?
+                        .lines()
+                        .any(|l| l == "append_only = 1"),
+                "unsafe test repository"
+            );
+            path.to_str().ok_or("bad fixture path")?.to_owned()
+        };
+        let cache = root()
+            .join("var/lib/incus-backup/clients")
+            .join(&s.repository_id);
+        private(&cache)?;
+        let repo = Self {
+            _secrets: home,
+            cache,
+            address,
+            password: writer.passphrase,
+            rsh,
+        };
+        let status: Value = serde_json::from_slice(
+            &repo.borg(Path::new("/"), &["info", "--json", &repo.address])?,
+        )?;
+        require!(
+            status["repository"]["id"] == s.repository_id
+                && status["encryption"]["mode"] == "repokey-blake2",
+            "wrong Borg identity or encryption"
+        );
+        Ok(repo)
+    }
+    fn borg(&self, dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
+        let mut child = Command::new(env!("BORG"))
+            .env_clear()
+            .env("HOME", &self.cache)
+            .env("BORG_BASE_DIR", &self.cache)
+            .env("BORG_RSH", &self.rsh)
+            .env("BORG_PASSPHRASE_FD", "0")
+            .env("LC_ALL", "C.UTF-8")
+            .current_dir(dir)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(self.password.as_bytes())?;
+        let out = child.wait_with_output()?;
+        if !out.status.success() {
+            return Err(format!("Borg {} failed", args[0]).into());
+        }
+        Ok(out.stdout)
+    }
+    fn archive(&self, dir: &Path, id: &str, files: &[&str]) -> Result<()> {
+        let target = format!("{}::{id}", self.address);
+        let mut args = vec!["create", "--files-cache=disabled", &target];
+        args.extend(files);
+        self.borg(dir, &args)?;
+        Ok(())
+    }
+    fn restore(&self, dir: &Path, id: &str, files: &[&str]) -> Result<tempfile::TempDir> {
+        let tmp = tempfile::tempdir_in(dir)?;
+        let target = format!("{}::{id}", self.address);
+        let mut args = vec!["extract", &target];
+        args.extend(files);
+        self.borg(tmp.path(), &args)?;
+        Ok(tmp)
+    }
+    pub fn image(&self, dir: &Path, fp: &str) -> Result<()> {
+        let id = format!("image-{fp}");
+        let list: Value =
+            serde_json::from_slice(&self.borg(dir, &["list", "--json", &self.address])?)?;
+        let files = ["image", "image.root"];
+        if !list["archives"]
+            .as_array()
+            .ok_or("missing archive inventory")?
+            .iter()
+            .any(|a| a["name"] == id)
+        {
+            let tmp = tempfile::tempdir_in(dir)?;
+            incus(&[
+                "image",
+                "export",
+                &format!("local:{fp}"),
+                tmp.path()
+                    .join("image")
+                    .to_str()
+                    .ok_or("invalid staging path")?,
+                "--project",
+                "prod",
+                "--quiet",
+            ])?;
+            require!(
+                digest(tmp.path(), &files)? == fp,
+                "image export fingerprint mismatch"
+            );
+            self.archive(tmp.path(), &id, &files)?;
+        }
+        let restored = self.restore(dir, &id, &files)?;
+        require!(
+            digest(restored.path(), &files)? == fp,
+            "image recovery mismatch"
+        );
+        Ok(())
+    }
+    pub fn publish(
+        &self,
+        dir: &Path,
+        point: &str,
+        mut manifest: Value,
+        files: &[String],
+    ) -> Result<()> {
+        let parts: Vec<_> = files.iter().map(String::as_str).collect();
+        for path in &parts {
+            manifest["sha256"][*path] = json!(digest(dir, &[path])?);
+        }
+        let data = format!("streams-{point}");
+        self.archive(dir, &data, &parts)?;
+        {
+            let restored = self.restore(dir, &data, &parts)?;
+            for path in &parts {
+                require!(
+                    manifest["sha256"][*path] == digest(restored.path(), &[path])?,
+                    "stream recovery mismatch"
+                );
+            }
+        }
+        manifest["archive"] = json!(data);
+        let bytes = serde_json::to_vec(&manifest)?;
+        fs::write(dir.join("recovery.json"), &bytes)?;
+        self.archive(dir, point, &["recovery.json"])?;
+        let restored = self.restore(dir, point, &["recovery.json"])?;
+        require!(
+            read(&restored.path().join("recovery.json"))? == bytes,
+            "manifest recovery mismatch"
+        );
+        Ok(())
+    }
+}
