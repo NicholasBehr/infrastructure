@@ -14,10 +14,13 @@ pkgs.runCommand "admin-escrow"
       provision
       pkgs.python3
       pkgs.openssh
+      pkgs.borgbackup
       pkgs.age
     ];
   }
   ''
-    python3 ${./admin.py} ${inventory}
+    cp ${./writers.py} writers.py
+    cp ${./admin.py} admin.py
+    python3 admin.py ${inventory} ${pkgs.bash}/bin/bash ${pkgs.nss_wrapper}/lib/libnss_wrapper.so
     touch "$out"
   ''

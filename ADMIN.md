@@ -56,8 +56,8 @@ these conditions. Do not clear the ledger to bypass a conflict.
 2. Each deployment gets a local append-only Borg 1.x repository using
    `repokey-blake2`, a random passphrase, a new Ed25519 writer key and a
    synthetic probe archive. Pending writer material is age-encrypted.
-   The local repository uses filesystem access. The writer key is generated
-   for the grant but no SSH authorization is installed or exercised.
+   Repository initialization and disaster recovery use local filesystem
+   access. Backup writers use the restricted SSH policy below.
 3. The client reads back the encrypted recovery record and, when configured,
    the independent 1Password copy. It copies the disposable repository to a
    fresh directory, strips its embedded key, imports the exported key, checks
@@ -71,6 +71,66 @@ these conditions. Do not clear the ledger to bypass a conflict.
 5. A retry after interruption resumes the same operation. A pending sibling
    on that host must finish first. Once complete, repeating the ID verifies
    escrow and recovery without rotating keys or increasing the revision.
+
+## Restricted storage provider
+
+The disposable provider owns exactly one file, `state/authorized_keys`.
+Use a fresh test ledger for this contract. Older test ledgers lack the policy
+and writer fingerprints, so the client refuses them. Keep the ledger at its
+original absolute path. Use only letters, digits, slash, dot, dash, plus and
+underscore in the path because OpenSSH passes the forced command to a shell.
+The provider never edits a user's login keys or starts a listening service.
+
+After escrow verification the client stages the new signed approval privately.
+It then atomically installs and reads back the writer policy before replacing
+the current host approval. An interrupted operation can leave an authorized
+key with a staged approval. Resume the same deployment or revoke the writer.
+The deployment receipt pins the public key digest. Missing authorizations,
+duplicate keys and unexpected policy syntax block normal provisioning.
+
+Every active entry uses OpenSSH `restrict` and forces the pinned Borg
+executable to run `serve --append-only --restrict-to-repository` with one
+absolute repository path. The host grant carries a relative locator beneath
+the provider root. Each deployment has a different repository, even when
+two hosts run the same service. Uploads to different repositories can run
+concurrently. Borg's own repository lock still applies within one repository.
+
+The writer can read and decrypt its backups and can logically remove archives.
+Append-only operation preserves underlying transactions for independent
+recovery. Keep maintenance credentials separate and investigate unexpected
+changes before compaction. This policy provides no quota or retention service.
+
+### Emergency revocation
+
+```sh
+admin revoke-writer state signer archive
+admin list state plans.json
+```
+
+Revocation requires the pinned administrative signer and the local policy.
+It works without the inventory, current approval, recovery key, vault or
+mounted repository. It atomically replaces the entry with a disabled comment
+and preserves sibling access. Repeating the command is safe. Provisioning a
+revoked ID stops. Reassignment and writer rotation require separate handling.
+
+This operation denies new SSH sessions. It does not terminate existing
+connections, recall the passphrase or withdraw a previously published grant.
+Fence the old host and withdraw its grant separately. The test ledger and
+policy share a trust boundary. Restoring an old policy can restore access.
+
+### Acceptance test
+
+The Linux `admin` check runs OpenSSH over pipes with a synthetic user, a
+pinned server key and no network listener. Two clients decrypt their grants
+and concurrently create archives. The check verifies repository IDs,
+append-only transaction logs, cross-repository denials using the correct
+target passphrase, policy drift, emergency revocation, continued sibling
+access and offline recovery after revocation.
+
+This is a local provider contract. No hosted storage account is configured.
+A hosted adapter would need its own authorization management, server identity
+pinning and an acceptance test for the provider's actual restrictions.
+Never copy these local Nix paths or the admin ledger to a hosted account.
 
 ## Escrow contract
 

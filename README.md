@@ -54,6 +54,8 @@ covers machine-local identity, optional DHCP, Tailscale and automatic Incus
 pool registration.
 The optional [administrative client](ADMIN.md) provisions individual test
 deployments and verifies independent Borg recovery before signing a grant.
+Its [local storage provider](ADMIN.md#restricted-storage-provider) restricts
+each SSH writer to one append-only repository and supports revocation.
 See the [test provisioning guide](PROVISIONING.md) for pairing, encrypted
 grants, independent renewal and read-only SFTP polling.
 

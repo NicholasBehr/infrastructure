@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from writers import exercise
 
 def run(*args, data="", fail=False):
     p = subprocess.run(args, text=True, input=data, capture_output=True)
@@ -69,6 +70,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert approval()["records"]["archive"] == previous
     assert approval()["revision"] == 3
     run("provision", "renew", host, "signer.pub", "1", "publisher")
+    exercise(root, {"archive": g, "events": grant("events", "vm")}, run)
     provision("documents")
     host = root / "hosts/physical.json"
     assert grant("documents", "physical")["repository"] != g["repository"]
@@ -113,12 +115,14 @@ else:
     pair("vm", "vm")
     host = root / "hosts/vm.json"
     before = host.read_bytes()
+    policy_before = (root / "authorized_keys").read_bytes()
     provision("archive", fail=True)
     assert Path("vault.json").exists()
     Path("bad").touch()
     provision("archive", fail=True)
     provision("events", fail=True)
     assert before == host.read_bytes()
+    assert (root / "authorized_keys").read_bytes() == policy_before
     Path("bad").unlink()
     provision("archive")
     assert grant("archive", "vm")["escrow"] == "test-" + "a"*26
@@ -132,8 +136,10 @@ else:
     Path("ack").touch()
     Path("duplicate").touch()
     before = host.read_bytes()
+    policy_before = (root / "authorized_keys").read_bytes()
     provision("events", fail=True)
     assert before == host.read_bytes() and Path("vault.json").exists()
+    assert (root / "authorized_keys").read_bytes() == policy_before
     Path("duplicate").unlink()
     provision("events")
     assert approval()["revision"] == 3

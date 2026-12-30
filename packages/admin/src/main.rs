@@ -128,7 +128,9 @@ use std::{
     path::PathBuf,
 };
 mod borg;
+mod storage;
 mod vault;
+use storage::Policy;
 const SSH_KEYGEN: &str = env!("SSH_KEYGEN");
 const APPROVE: &str = "infrastructure-test-approval-v1";
 #[derive(Deserialize)]
@@ -154,7 +156,8 @@ record!(Recovery {
 record!(Receipt {
     escrow: String,
     item: String,
-    ciphertext: String
+    ciphertext: String,
+    writer: String
 });
 fn random() -> Result<String> {
     let mut b = [0; 32];
@@ -226,15 +229,19 @@ fn init(root: &Path, identity: &str, key: &str, options: &[&str]) -> Result<()> 
     fs::DirBuilder::new().mode(0o700).create(root)?;
     fs::create_dir(root.join("hosts"))?;
     fs::create_dir(root.join("deployments"))?;
+    Policy::default().save(root)?;
     atomic(root, "config", &encode(&cfg)?)
 }
 struct Inventory {
     plans: BTreeMap<String, Entry>,
     owners: BTreeMap<String, String>,
     paired: BTreeMap<String, Approval>,
+    policy: Policy,
 }
 impl Inventory {
     fn load(root: &Path, file: &str, cfg: &Config) -> Result<Self> {
+        let policy = Policy::load(root)?;
+        policy.validate_paths(root)?;
         let plans: BTreeMap<String, Entry> = decode(&read(file)?)?;
         let mut owners = BTreeMap::new();
         let dir = tempfile::tempdir()?;
@@ -282,6 +289,7 @@ impl Inventory {
             let d = f.path();
             if d.join("receipt").exists() {
                 let receipt: Receipt = decode(&read(d.join("receipt"))?)?;
+                policy.verify(&id, &receipt.writer)?;
                 check!(
                     receipt.escrow == digest(&read(d.join("recovery.age"))?)
                         && a.records
@@ -309,7 +317,9 @@ impl Inventory {
             for (id, g) in &e.provisioning.guests {
                 let d = root.join("deployments").join(id);
                 let state = if let Some(a) = a {
-                    if d.join("receipt").exists() {
+                    if policy.revoked(id) {
+                        "revoked"
+                    } else if d.join("receipt").exists() {
                         "provisioned"
                     } else if d.exists() {
                         "resume"
@@ -330,6 +340,7 @@ impl Inventory {
             plans,
             owners,
             paired,
+            policy,
         })
     }
     fn pair(&self, root: &Path, cfg: &Config, host: &str, to: &str, key: &str) -> Result<()> {
@@ -360,6 +371,7 @@ impl Inventory {
     }
 }
 fn provision(root: &Path, cfg: &Config, inventory: &Inventory, key: &str, id: &str) -> Result<()> {
+    check!(!inventory.policy.revoked(id), "writer revoked");
     let host = inventory.owners.get(id).ok_or("unknown deployment")?;
     let current = inventory.paired.get(host).ok_or("pair host first")?;
     let parent = root.join("deployments");
@@ -437,6 +449,7 @@ fn provision(root: &Path, cfg: &Config, inventory: &Inventory, key: &str, id: &s
         "stale approval"
     );
     let ciphertext = digest(a.records[id].as_ref().ok_or("missing grant")?.as_bytes());
+    Policy::enable(root, &r)?;
     atomic(&root.join("hosts"), &format!("{host}.json"), &data)?;
     fs::remove_file(dir.join("writer.age")).or_else(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -451,6 +464,7 @@ fn provision(root: &Path, cfg: &Config, inventory: &Inventory, key: &str, id: &s
         &encode(&Receipt {
             item,
             ciphertext,
+            writer: digest(r.writer_public.as_bytes()),
             escrow: digest(&read(escrow)?),
         })?,
     )?;
@@ -477,7 +491,7 @@ fn main() -> Result<()> {
             return init(Path::new(root), identity, key, opts)
         }
         [_, root, plans, ..] => (fs::canonicalize(root)?, *plans),
-        _ => return Err("expected init, list, pair, provision or recover".into()),
+        _ => return Err("expected init, list, pair, provision, revoke-writer or recover".into()),
     };
     check!(
         root.metadata()?.permissions().mode() & 0o077 == 0,
@@ -487,6 +501,10 @@ fn main() -> Result<()> {
     lock.try_lock()?;
     let cfg: Config = decode(&read(root.join("config"))?)?;
     check!(cfg.schema == 1, "unsupported config");
+    if let ["revoke-writer", _, key, id] = words.as_slice() {
+        check!(signer(key)? == cfg.signer, "untrusted signer");
+        return Policy::load(&root)?.revoke(&root, id);
+    }
     let inv = Inventory::load(&root, plans, &cfg)?;
     match words.as_slice() {
         ["list", _, _] => Ok(()),
