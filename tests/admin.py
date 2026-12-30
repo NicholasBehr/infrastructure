@@ -29,6 +29,12 @@ def grant(name, key):
 plans = json.loads(Path(sys.argv[1]).read_text())
 with tempfile.TemporaryDirectory() as tmp:
     os.chdir(tmp)
+    Path("instances").write_text("[]")
+    for plan in plans.values():
+        runtime = plan["runtime"]
+        Path("runtime").write_text(json.dumps(runtime))
+        observed = json.loads(run("provision", "inspect", "runtime", "instances"))
+        assert observed == {name: "missing" for name in runtime["guests"]}
     Path("plans").write_text(json.dumps(plans))
     for identity in ("recovery", "vm", "physical", "exit"):
         run("age-keygen", "-o", identity)

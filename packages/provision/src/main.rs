@@ -28,6 +28,7 @@ macro_rules! record {($name:ident {$($k:ident:$v:ty),* $(,)?})=>{
 #[serde(deny_unknown_fields)]
 struct $name {$($k:$v),*}
 }}
+mod reconcile;
 record!(Assignment{service:String,protected:Vec<String>});
 record!(Plan{schema:u32,project:String,id:String,system:String,hostname:String,guests:BTreeMap<String,Assignment>});
 record!(Grant {
@@ -358,7 +359,7 @@ fn initialize(dir: &Path) -> Result<()> {
     println!("{}", public(&fs::read_to_string(keys.join("reader.pub"))?)?);
     Ok(())
 }
-fn consume(dir: &Path, identity: &str, cp: &Checkpoint) -> Result<()> {
+fn verified(dir: &Path, identity: &str, cp: &Checkpoint) -> Result<(Approval, Index)> {
     let (a, index) = checked(&cp.bundle, &cp.admin, &cp.publisher, now()?)?;
     let p = &a.plan;
     let scope = identity.split_whitespace().collect::<Vec<_>>();
@@ -368,7 +369,7 @@ fn consume(dir: &Path, identity: &str, cp: &Checkpoint) -> Result<()> {
             && a.recipient == recipient(&dir.join("keys"))?,
         "wrong host or installation"
     );
-    let mut decisions = BTreeMap::new();
+
     let mut bindings = std::collections::BTreeSet::new();
     for (id, record) in &a.records {
         if let Some(cipher) = record {
@@ -397,13 +398,24 @@ fn consume(dir: &Path, identity: &str, cp: &Checkpoint) -> Result<()> {
                     "shared deployment credentials"
                 );
             }
-            decisions.insert(id, "granted");
-        } else {
-            decisions.insert(id, "withdrawn");
         }
     }
     check!(now()? < index.expires, "expired during verification");
-    atomic(dir, "checkpoint", &encode(cp)?)?;
+    Ok((a, index))
+}
+fn consume(dir: &Path, identity: &str, cp: &Checkpoint) -> Result<()> {
+    let (a, index) = verified(dir, identity, cp)?;
+    let p = &a.plan;
+    let decisions: BTreeMap<_, _> = a
+        .records
+        .iter()
+        .map(|(id, g)| (id, if g.is_some() { "granted" } else { "withdrawn" }))
+        .collect();
+    let data = encode(cp)?;
+    if !dir.join("checkpoint").try_exists()? || read(dir.join("checkpoint"))? != data {
+        reconcile::invalidate(dir)?;
+        atomic(dir, "checkpoint", &data)?;
+    }
     println!(
         "{} generation {} revision {} expires {} {}",
         p.id,
@@ -474,6 +486,9 @@ fn receiver(dir: &Path, identity: &str, args: &[String]) -> Result<()> {
                 },
             )
         }
+        ["reconcile"] => {
+            reconcile::reconcile(dir, identity, Path::new("/etc/infrastructure/runtime.json"))
+        }
         ["status"] | ["pull"] | ["receive", _] => {
             let mut cp: Checkpoint = decode(&read(path)?)?;
             if words[0] != "status" {
@@ -489,7 +504,7 @@ fn receiver(dir: &Path, identity: &str, args: &[String]) -> Result<()> {
             consume(dir, identity, &cp)
         }
         _ => Err(
-            "expected init, pair ADMIN.pub INDEX.pub SHA256 FILE, receive FILE, pull or status"
+            "expected init, pair ADMIN.pub INDEX.pub SHA256 FILE, receive FILE, pull, reconcile or status"
                 .into(),
         ),
     }
@@ -507,6 +522,7 @@ fn main() -> Result<()> {
                 prior.first().copied(),
             )?)?
         }
+        ["inspect", runtime, observed] => reconcile::inspect(runtime, observed)?,
         ["plan", plan] => {
             let p: Plan = decode(&read(plan)?)?;
             p.validate()?;
@@ -583,6 +599,7 @@ mod tests {
         receiver(dir, identity, &pair)?;
         assert!(receiver(dir, identity, &pair).is_err());
         let state = read(key("checkpoint"))?;
+        reconcile::test_cycle(dir, identity, true)?;
         assert!(!std::str::from_utf8(&state)?.contains("test-writer"));
         let admin = pin(&key("admin.pub"))?;
         let publisher = pin(&key("index.pub"))?;
@@ -595,18 +612,46 @@ mod tests {
         receive(&first)?;
         let renewal = issue(&approval, 2)?;
         receive(&renewal)?;
+        assert!(!dir.join("reconciliation.json").exists());
+        reconcile::test_cycle(dir, identity, true)?;
         assert!(receive(&first).is_err());
         approval.revision = 2;
         approval.records.insert("first".into(), None);
         assert!(receive(&issue(&approval, 2)?).is_err());
         let removal = issue(&approval, 3)?;
         receive(&removal)?;
+        reconcile::test_cycle(dir, identity, false)?;
         assert!(receive(&renewal).is_err());
         let mut bad = issue(&approval, 4)?;
         bad.approval.signature.push_str("tamper");
         assert!(receive(&bad).is_err());
         let cp: Checkpoint = decode(&read(key("checkpoint"))?)?;
         assert!(cp.bundle == removal);
+        // Gateways use the same lease and approval checks without any Incus dependency.
+        let gateway = tempfile::tempdir()?;
+        let gw = gateway.path();
+        initialize(gw)?;
+        let runtime=br#"{"schema":1,"project":"test","id":"exit","hostname":"edge","system":"gateway","guests":{}}"#;
+        fs::write(gw.join("runtime"), runtime)?;
+        let gateway_approval = Approval {
+            plan: decode(runtime)?,
+            recipient: super::recipient(&gw.join("keys"))?,
+            revision: 1,
+            until: now()? + 86400,
+            records: BTreeMap::new(),
+        };
+        let gw_bundle = encode(&issue(&gateway_approval, 1)?)?;
+        fs::write(key("file"), &gw_bundle)?;
+        pair[3] = digest(&gw_bundle);
+        let edge = "test exit gateway edge -";
+        receiver(gw, edge, &pair)?;
+        reconcile::reconcile(gw, edge, &gw.join("runtime"))?;
+        let report: serde_json::Value = decode(&read(gw.join("reconciliation.json"))?)?;
+        assert_eq!(report["guests"], serde_json::json!({}));
+        assert_eq!(report["system"], "gateway");
+        fs::write(key("checkpoint"), b"broken")?;
+        assert!(receiver(dir, identity, &["reconcile".into()]).is_err());
+        assert!(!dir.join("reconciliation.json").exists());
         Ok(())
     }
 }

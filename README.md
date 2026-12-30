@@ -57,7 +57,10 @@ deployments and verifies independent Borg recovery before signing a grant.
 Its [local storage provider](ADMIN.md#restricted-storage-provider) restricts
 each SSH writer to one append-only repository and supports revocation.
 See the [test provisioning guide](PROVISIONING.md) for pairing, encrypted
-grants, independent renewal and read-only SFTP polling.
+grants, independent renewal and read-only SFTP polling. Both host roles
+[reconcile approved assignments](PROVISIONING.md#autonomous-host-reconciliation)
+against a reviewed runtime inventory every five minutes. The controller
+reports drift without activating deployments.
 
 The reference image exposes `metadata.tar.xz` and `rootfs.tar.xz` as symlinks.
 Dereference both when exporting. Import metadata first, then the root filesystem.

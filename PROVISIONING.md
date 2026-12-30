@@ -95,6 +95,81 @@ Run `systemctl start provision-pull` to request a check now. Inspect
 listener is required on the host. The service skips pulls for unpaired or
 offline-only installations. No hosted storage is configured by this repository.
 
+## Autonomous host reconciliation
+
+Both host roles run `provision-reconcile.timer` after boot and every five
+minutes. The controller runs independently of SFTP, so an offline rehearsal
+can use a paired checkpoint while its lease remains valid. A gateway verifies
+its installation and reports an empty set of guests without calling Incus.
+An Incus host queries its local `test` project. The service permits Unix
+sockets only and uses a fresh Incus client configuration.
+
+### Supply the runtime inventory
+
+Export the matching runtime projection from the reviewed checkout. For
+the synthetic VM use the following command.
+
+```sh
+nix eval --json path:.#lib.testPlans.vm.runtime > runtime.json
+```
+
+Transfer this public file through a trusted administrative channel. Install
+it on the paired test host as root. Replace it atomically when allocations
+change. The gateway fixture uses `lib.testPlans.exit.runtime`.
+
+```sh
+install -m 0600 runtime.json /etc/infrastructure/runtime.next
+mv /etc/infrastructure/runtime.next /etc/infrastructure/runtime.json
+systemctl start provision-reconcile.service
+journalctl -u provision-reconcile.service -n 10
+cat /var/lib/host-provision/reconciliation.json
+```
+
+Each pass takes the same lock as grant receipt. It verifies both signatures,
+the lease, host identity, recipient and decrypted grant bindings before
+comparing inventory. The host, guest IDs, services and protected volume
+sets must match the signed approval exactly. CPU, memory, pool choices and
+instance names come from the trusted local runtime file. The grant signature
+does not authenticate these allocations. Editing the file cannot authorize
+a grant. Assignment changes require a matching new approval.
+
+### Interpret the report
+
+The report includes the approval and runtime digests, generation, revision,
+expiry and per-deployment observations. It contains no grant material.
+Identical results leave the file untouched. A new checkpoint or a failed
+reconciliation invalidates the prior report. A crash can leave an older
+snapshot on disk. Check its expiry and the service journal for freshness.
+Every pass recomputes its decisions from current inputs.
+
+| Observation | Decision |
+| --- | --- |
+| Withdrawn and absent | `hold` |
+| Granted and absent | `needs-install` |
+| Matching stopped container | `needs-start` |
+| Matching running container | `monitor` |
+| Different CPU, memory or root size | `needs-resize` |
+| Other instance status | `wait` |
+| Existing withdrawn guest, orphan, conflict or storage drift | `review` |
+
+A matching container has the inventory name and three Incus configuration
+keys, `user.infrastructure.host`, `user.infrastructure.deployment` and
+`user.infrastructure.service`. Its root disk uses `fast`. Mounts at
+`/persist` and optional `/data` must refer to `ID-persist` and `ID-data`
+on the declared pools. Limits and root size use literal MiB values.
+Unrelated instances are ignored. A name collision or duplicate claim
+requires review. No instance is adopted or deleted.
+
+For an offline comparison, `provision inspect runtime.json instances.json`
+accepts Incus list JSON and prints observations only. It does not access
+the host checkpoint or write a report. Keep raw instance JSON private.
+
+This bootstrap controller is read-only with respect to Incus. Its report
+is diagnostic and cannot authorize lifecycle actions. A running observation
+does not certify application health, volume quotas, writer access, image
+provenance or backup readiness. Host upgrades, guest mutations and automatic
+distribution of the runtime file remain outside this stage.
+
 ## Trust and failure boundaries
 
 The offline signature covers the complete test assignment, installation

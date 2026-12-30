@@ -41,6 +41,28 @@ in
       ExecStart = "${provision}/bin/provision pull";
     };
   };
+  # A failed or unconfigured fetch must not disable local observation.
+  systemd.services.provision-reconcile = {
+    description = "Compare approved test assignments with local guest state";
+    requires = [ "provision-identity.service" ];
+    after = [
+      "provision-identity.service"
+      "provision-pull.service"
+    ];
+    unitConfig.ConditionPathExists = "/var/lib/host-provision/checkpoint";
+    serviceConfig = base // {
+      ExecStart = "${provision}/bin/provision reconcile";
+      RestrictAddressFamilies = [ "AF_UNIX" ];
+    };
+  };
+  systemd.timers.provision-reconcile = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnBootSec = "2min";
+      OnCalendar = "*:1/5";
+      RandomizedDelaySec = "15s";
+    };
+  };
   systemd.timers.provision-pull = {
     wantedBy = [ "timers.target" ];
     timerConfig = {
