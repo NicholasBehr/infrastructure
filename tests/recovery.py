@@ -48,6 +48,13 @@ def exercise_recovery(run, record):
     for file in ("image", "image.root", "persist.zfs", "data.zfs"):
         Path(file).write_bytes(os.urandom(4096))
     valid = point(record, "offline", 1)
+    run("ssh-keygen", "-qt", "ed25519", "-N", "", "-f", "witness")
+    raw = Path("recovery.json").read_text()
+
+    def attest(body, namespace="infrastructure-test-recovery-v1"):
+        signature = run("ssh-keygen", "-Y", "sign", "-n", namespace, "-f", "witness", data=body)
+        Path("proof").write_text(json.dumps(dict(body=body, signature=signature+"\n")))
+
     broken = point(record, "offline", 2, corrupt=True)
     cmd = ["admin", "recover-point", "offline"]
     secret = json.dumps(record)
@@ -55,7 +62,39 @@ def exercise_recovery(run, record):
     assert not Path("untrusted").exists()
     run(*cmd, *broken, "broken", data=secret, fail=True)
     assert not Path("broken/VERIFIED").exists()
-    run(*cmd, *valid, "recovered", data=secret)
+    proof = ["admin", "recovery", "witness.pub", "proof"]
+    attest(raw, "infrastructure-test-approval-v1")
+    run(*proof, "plan", data=secret, fail=True)
+    for field, value in (("version", "01.0.0"), ("revision", "invalid")):
+        invalid = json.loads(raw)
+        invalid["release"][field] = value
+        attest(json.dumps(invalid))
+        run(*proof, "plan", data=secret, fail=True)
+    attest(raw)
+    run("admin", "recovery", "signer.pub", "proof", "plan", data=secret, fail=True)
+    run(*proof, "plan", data=json.dumps(dict(record, repository="0"*64)), fail=True)
+    run(*proof, "plan", data=json.dumps(dict(record, writer_public=Path("witness.pub").read_text())), fail=True)
+    signed = json.loads(Path("proof").read_text())
+    Path("proof").write_text(json.dumps(dict(signed, body=raw+" ")))
+    run(*proof, "stage", "offline", "untrusted", data=secret, fail=True)
+    assert not Path("untrusted").exists()
+    Path("proof").write_text(json.dumps(signed))
+    plan = json.loads(run(*proof, "plan", data=secret))
+    assert plan["manifest_sha256"] == valid[1] and not plan["network_release"]
+    assert plan["point"] == valid[0] and record["passphrase"] not in json.dumps(plan)
+    run(*proof, "stage", "offline", "recovered", data=secret)
+    run(*proof, "verify", "recovered", data=secret)
+    for file in ("image", "image.root", "persist.zfs", "recovery.json", "VERIFIED"):
+        path = Path("recovered") / file
+        saved = path.read_bytes()
+        path.write_bytes(saved+b"x")
+        run(*proof, "verify", "recovered", data=secret, fail=True)
+        path.write_bytes(saved)
+    extra = Path("recovered/unexpected")
+    extra.symlink_to("persist.zfs")
+    run(*proof, "verify", "recovered", data=secret, fail=True)
+    extra.unlink()
+    run(*proof, "verify", "recovered", data=secret)
     assert Path("recovered/VERIFIED").read_text() == valid[1]
     for file in ("image", "image.root", "persist.zfs", "data.zfs"):
         assert Path(file).read_bytes() == (Path("recovered") / file).read_bytes()

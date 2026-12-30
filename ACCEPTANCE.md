@@ -15,6 +15,7 @@ and reference jobs ran in parallel and took 1m50s, 3m08s and 2m34s respectively.
 These are job durations for that commit. They do not establish cold versus
 warm cache performance. [Run 52838221747](https://github.com/NicholasBehr/infrastructure/actions/runs/52838221747)
 passed all four jobs at `709102d` after the revocation fix.
+All four hosted jobs passed again at `d4a4587` with the fleet check enabled.
 
 A temporary copy of the baseline changed only fixture retention from seven to
 eight daily points. The three artifact check derivations stayed identical.
@@ -91,6 +92,23 @@ one synthetic provider with sshd over pipes. A swapped key and a revoked
 writer fail before shutdown. The other host completes another capture.
 The disaster credential recovers both original points after revocation.
 Incus and ZFS are simulated in this check.
+
+## Witnessed point selection
+
+Before writer revocation the fleet fixture independently extracts both
+manifests over local Borg, compares them with capture receipts and signs the
+exact bytes with a dedicated test key. After revocation the recovery client
+uses the pinned public key, signed record and disaster escrow to plan, stage
+and verify both historical pairs. It needs no access to the writer journals.
+The fixture shares a test process and checks the host digest. It cannot
+detect an already compromised source at capture time.
+
+The admin check moves the original ledger aside. It rejects the wrong signer,
+a writer as witness, a different signature namespace, modified signed bytes,
+a mismatched repository and malformed release metadata. Reverification
+rejects modified image parts, persistence, manifest and completion marker,
+and an extra symlink. This covers offline verification before import.
+Independent production publication and freshness policy remain open.
 
 ## Encrypted staging trial
 

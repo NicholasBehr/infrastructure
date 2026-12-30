@@ -206,3 +206,36 @@ This tool accepts test escrow and test manifests only. It does not issue a
 production grant, import datasets, replace live files, move an identity or
 release networking. The complete repository copy, extracted image and ZFS
 streams need private storage. Keep the original repository intact.
+
+## Recover from an independently witnessed test point
+
+Keep a history of signed manifests outside the writer's control. Pin the
+witness public key separately from the repository and the host. Each record
+contains the exact UTF-8 manifest in `body` and an OpenSSH armored `signature`
+over those bytes in namespace `infrastructure-test-recovery-v1`. The writer
+key cannot serve as its own witness. Tests simulate a separate witness.
+Production witness enrollment, publication and custody remain open.
+
+If the host journal or writer is suspect, obtain the point history from the
+independent archive. Select a known-good record from before the suspected
+incident and compare its deployment, original repository, revision and image
+with the expected release history. A signature alone proves neither freshness
+nor application integrity. If the archive or pinned key is unavailable, stop.
+Do not sign a manifest retrieved from the suspect repository to fill a gap.
+
+Use a private scratch directory with no concurrent writers. For each command
+supply the original synthetic escrow on stdin. Only staging needs the Borg copy.
+
+```sh
+age -d -i recovery offline.age | admin recovery witness.pub point.json plan
+age -d -i recovery offline.age | admin recovery witness.pub point.json stage offline recovered
+age -d -i recovery offline.age | admin recovery witness.pub point.json verify recovered
+```
+
+Planning authenticates metadata offline. Staging checks the escrow probe and
+the exact signed manifest before extracting the selected image and streams.
+Verification recomputes the fingerprint and stream hashes and checks both
+the stored manifest and completion marker. It rejects missing files, extra
+entries and symbolic links. Repeat verification after moving files and before
+import. None of these commands authorizes a receive, attachment or network
+release. A historical point may predate newer writes. Preserve them separately.

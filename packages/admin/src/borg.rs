@@ -170,24 +170,31 @@ fn member(home: &Path, r: &Recovery, archive: &str, file: &str, dest: &Path) -> 
     output.sync_all()?;
     Ok(())
 }
-pub fn stage(r: &Recovery, repo: &Path, point: &str, expected: &str, dest: &Path) -> Result<()> {
+fn validate(r: &Recovery, point: &str, raw: &[u8]) -> Result<Value> {
     check!(
-        point.starts_with("backup-guests-")
+        r.project == "test"
+            && r.schema == 1
+            && name(&r.deployment)
+            && point.starts_with("backup-guests-")
             && point.len() <= 128
             && point
                 .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            && expected.len() == 64
-            && expected.bytes().all(|b| b.is_ascii_hexdigit())
-            && !dest.try_exists()?,
-        "invalid restore destination or selection"
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+        "invalid recovery selection"
     );
-    let tmp = verified_copy(r, repo)?;
-    let home = tmp.path();
-    member(home, r, point, "recovery.json", home)?;
-    let raw = read(home.join("recovery.json"))?;
-    check!(digest(&raw) == expected, "untrusted manifest digest");
-    let m: Value = decode(&raw)?;
+    let m: Value = decode(raw)?;
+    let revision = m["release"]["revision"]
+        .as_str()
+        .ok_or("missing revision")?;
+    let version = m["release"]["version"].as_str().ok_or("missing version")?;
+    let canonical = |part: &str| part.parse::<u64>().is_ok_and(|v| v.to_string() == part);
+    check!(
+        matches!(revision.len(), 40 | 64)
+            && revision.bytes().all(|b| b.is_ascii_hexdigit())
+            && version.split('.').count() == 3
+            && version.split('.').all(canonical),
+        "invalid release metadata"
+    );
     let scope = &m["scope"];
     let binding = &m["binding"];
     let image = binding["image"].as_str().ok_or("missing recovery image")?;
@@ -213,7 +220,6 @@ pub fn stage(r: &Recovery, repo: &Path, point: &str, expected: &str, dest: &Path
             && scope["instance"].is_string()
             && scope["instance"] == m["instance"]
             && m["release"]["image"] == image
-            && m["release"]["revision"].is_string()
             && m["release"]["revision"] == binding["revision"]
             && image.len() == 64
             && image.bytes().all(|b| b.is_ascii_hexdigit()),
@@ -229,14 +235,20 @@ pub fn stage(r: &Recovery, repo: &Path, point: &str, expected: &str, dest: &Path
                 .is_some_and(|h| h.len() == roles.len()),
         "unexpected protected membership"
     );
+    let mut guids = BTreeSet::new();
     for snapshot in m["snapshots"].as_array().ok_or("missing snapshots")? {
         let role = snapshot["role"].as_str().ok_or("missing volume role")?;
         let volume = &scope["volumes"][role];
         check!(
             roles.remove(role)
+                && m["sha256"][format!("{role}.zfs")].as_str().is_some_and(
+                    |hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                )
                 && volume["backup"] == true
                 && snapshot["snapshot"] == point
-                && snapshot["guid"].as_u64().is_some_and(|id| id != 0)
+                && snapshot["guid"]
+                    .as_u64()
+                    .is_some_and(|id| id != 0 && guids.insert(id))
                 && snapshot["volume"] == format!("{}-{role}", r.deployment)
                 && matches!(volume["pool"].as_str(), Some("fast" | "bulk"))
                 && snapshot["pool"] == volume["pool"],
@@ -244,30 +256,133 @@ pub fn stage(r: &Recovery, repo: &Path, point: &str, expected: &str, dest: &Path
         );
     }
     check!(roles.is_empty(), "incomplete recovery point");
-    fs::DirBuilder::new().mode(0o700).create(dest)?;
-    let mut h = Sha256::new();
-    for file in ["image", "image.root"] {
-        member(home, r, &format!("image-{image}"), file, dest)?;
-        std::io::copy(&mut File::open(dest.join(file))?, &mut h)?;
+    Ok(m)
+}
+
+fn check_files(dir: &Path, r: &Recovery, m: &Value) -> Result<()> {
+    let mut files = BTreeSet::from([
+        "image".to_owned(),
+        "image.root".to_owned(),
+        "recovery.json".to_owned(),
+    ]);
+    for role in &r.assignment.protected {
+        files.insert(format!("{role}.zfs"));
+    }
+    if dir.join("VERIFIED").try_exists()? {
+        files.insert("VERIFIED".into());
     }
     check!(
-        format!("{:x}", h.finalize()) == image,
+        dir.symlink_metadata()?.is_dir(),
+        "invalid staging directory"
+    );
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        check!(
+            entry.file_type()?.is_file()
+                && entry.file_name().to_str().is_some_and(|s| files.remove(s)),
+            "unexpected staging entry"
+        );
+    }
+    check!(files.is_empty(), "incomplete staging directory");
+    let mut h = Sha256::new();
+    for file in ["image", "image.root"] {
+        std::io::copy(&mut File::open(dir.join(file))?, &mut h)?;
+    }
+    check!(
+        m["release"]["image"] == format!("{:x}", h.finalize()),
         "image fingerprint mismatch"
     );
     for role in &r.assignment.protected {
         let file = format!("{role}.zfs");
-        member(home, r, &archive, &file, dest)?;
         let mut hash = Sha256::new();
-        std::io::copy(&mut File::open(dest.join(&file))?, &mut hash)?;
         check!(
-            m["sha256"][&file] == format!("{:x}", hash.finalize()),
+            std::io::copy(&mut File::open(dir.join(&file))?, &mut hash)? > 0
+                && m["sha256"][&file] == format!("{:x}", hash.finalize()),
             "corrupt volume stream"
         );
+    }
+    Ok(())
+}
+
+// The witness signs the exact archived bytes. Its public key must be pinned
+// independently of both the writer and the repository being recovered.
+pub fn witnessed(r: &Recovery, key: &str, record: &str, action: &[&str]) -> Result<()> {
+    let signed: Signed = decode(&read(record)?)?;
+    let pinned = String::from_utf8(read(key)?)?;
+    check!(
+        public(&pinned)? != public(&r.writer_public)?,
+        "writer cannot witness its own backup"
+    );
+    let document: Value = verify(&signed, "infrastructure-test-recovery-v1", &pinned)?;
+    let point = document["recovery_point"]
+        .as_str()
+        .ok_or("missing recovery point")?;
+    let raw = signed.body.as_bytes();
+    let m = validate(r, point, raw)?;
+    let expected = digest(raw);
+    match action {
+        ["plan"] => {}
+        ["stage", repo, dest] => stage(r, Path::new(repo), point, &expected, Path::new(dest))?,
+        ["verify", dest] => {
+            let dir = Path::new(dest);
+            check_files(dir, r, &m)?;
+            check!(
+                read(dir.join("VERIFIED"))? == expected.as_bytes()
+                    && read(dir.join("recovery.json"))? == raw,
+                "staged receipt mismatch"
+            );
+        }
+        _ => {
+            return Err("expected plan, stage REPOSITORY NEW_DIRECTORY or verify DIRECTORY".into())
+        }
+    }
+    println!(
+        "{}",
+        json!({"action":action[0],"project":r.project,"deployment":r.deployment,
+        "service":r.assignment.service,"repository_id":r.repository,"point":point,
+        "manifest_sha256":expected,"release":m["release"],"snapshots":m["snapshots"],
+        "network_release":false})
+    );
+    Ok(())
+}
+
+pub fn stage(r: &Recovery, repo: &Path, point: &str, expected: &str, dest: &Path) -> Result<()> {
+    check!(
+        point.starts_with("backup-guests-")
+            && point.len() <= 128
+            && point
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && expected.len() == 64
+            && expected.bytes().all(|b| b.is_ascii_hexdigit())
+            && !dest.try_exists()?,
+        "invalid restore destination or selection"
+    );
+    let tmp = verified_copy(r, repo)?;
+    let home = tmp.path();
+    member(home, r, point, "recovery.json", home)?;
+    let raw = read(home.join("recovery.json"))?;
+    check!(digest(&raw) == expected, "untrusted manifest digest");
+    let m = validate(r, point, &raw)?;
+    let image = m["release"]["image"].as_str().ok_or("missing image")?;
+    fs::DirBuilder::new().mode(0o700).create(dest)?;
+    for file in ["image", "image.root"] {
+        member(home, r, &format!("image-{image}"), file, dest)?;
+    }
+    for role in &r.assignment.protected {
+        member(
+            home,
+            r,
+            &format!("streams-{point}"),
+            &format!("{role}.zfs"),
+            dest,
+        )?;
     }
     let mut manifest = File::create_new(dest.join("recovery.json"))?;
     manifest.write_all(&raw)?;
     manifest.sync_all()?;
     File::open(dest)?.sync_all()?;
+    check_files(dest, r, &m)?;
     let mut ready = File::create_new(dest.join("VERIFIED"))?;
     ready.write_all(expected.as_bytes())?;
     ready.sync_all()?;

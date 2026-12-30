@@ -73,13 +73,14 @@ not block other deployments. Confirm retention by restoring an older retained pa
 
 ### 2. Prove disaster recovery from an empty host
 
-- [ ] Build a Rust recovery command with inspect, plan, staged restore, verify
-  and explicit release steps. Start with the existing synthetic escrow format.
-  Recovery credentials are short-lived and separate from scheduled writers.
-- [ ] Select a complete point by deployment and original repository identity.
-  Verify manifest, exact image fingerprint, stream digests, protected membership
-  and release metadata. Document how to locate a trusted point if the writer
-  or local journal was compromised. Test escrow without the original admin ledger.
+- [x] Inspect a signed test manifest offline, plan, stage and reverify the
+  exact release and protected streams with the Rust client. Exercise escrow
+  without the original admin ledger and recover after writer revocation.
+- [x] Bind the selected test point to the original repository and deployment.
+  Document selection after suspected journal or writer compromise.
+- [ ] Qualify independent witness publication, key custody, point history
+  and freshness. Issue short-lived recovery access separately from writers.
+  Implement explicit release after fenced import and health checks.
 - [ ] Receive streams into fresh isolated ZFS datasets and attach them through
   Incus without restoring the old database. Validate new volume and instance
   identities against a newly authorized binding. Recreate opted-out data empty

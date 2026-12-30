@@ -28,7 +28,7 @@ def exercise(runner, script, plan):
         def load(path):
             return json.loads(path.read_text())
 
-        for key in ("signer", "server"):
+        for key in ("signer", "server", "witness"):
             call("ssh-keygen", "-qt", "ed25519", "-N", "", "-f", key)
         for identity in ("disaster", "east", "west"):
             call("age-keygen", "-o", identity)
@@ -136,6 +136,17 @@ exec {env} LD_PRELOAD={wrapper} NSS_WRAPPER_PASSWD={base}/passwd NSS_WRAPPER_GRO
         with ThreadPoolExecutor(max_workers=2) as pool:
             first = {host:pool.submit(capture,host,True) for host in deployments}
             original = {host:job.result() for host,job in first.items()}
+            # Retain independently signed manifest bytes before revocation.
+            for host,name in deployments.items():
+                repo = storage/"deployments"/name/"repository"
+                point, digest = original[host]
+                raw = subprocess.check_output(["borg","extract","--stdout",f"{repo}::{point}","recovery.json"],
+                    env=dict(os.environ,BORG_BASE_DIR=str(base/"witness-cache"),BORG_PASSPHRASE_FD="0"),
+                    input=credentials[host]["passphrase"].encode(),timeout=60)
+                assert hashlib.sha256(raw).hexdigest()==digest
+                signature = call("ssh-keygen","-Y","sign","-n","infrastructure-test-recovery-v1",
+                                 "-f","witness",data=raw)
+                write(base/f"{name}.proof",dict(body=raw.decode(),signature=signature.decode()))
             # Give the wrong writer the correct repository ID and passphrase.
             key = base/"host-east/run/infrastructure-backup/office.json"
             write(key, dict(credentials["east"],private_key=credentials["west"]["private_key"]))
@@ -150,6 +161,10 @@ exec {env} LD_PRELOAD={wrapper} NSS_WRAPPER_PASSWD={base}/passwd NSS_WRAPPER_GRO
         for host,name in deployments.items():
             deployment = storage/"deployments"/name
             secret = call("age","-d","-i","disaster",deployment/"recovery.age")
-            call("admin","recover-point",deployment/"repository",*original[host],"restore-"+name,data=secret)
+            recovery = ["admin","recovery","witness.pub",name+".proof"]
+            plan = json.loads(call(*recovery,"plan",data=secret))
+            assert plan["point"]==original[host][0] and plan["deployment"]==name
+            call(*recovery,"stage",deployment/"repository","restore-"+name,data=secret)
+            call(*recovery,"verify","restore-"+name,data=secret)
             assert (base/f"restore-{name}/persist.zfs").read_text()==name+" stream persist\n"
         print("concurrent hosts, SSH isolation, revocation and historical recovery passed",flush=True)
