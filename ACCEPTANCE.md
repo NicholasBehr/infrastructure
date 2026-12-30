@@ -278,18 +278,60 @@ the first point produced byte-identical streams. The guest passed another
 offline health check. Both VMs, ISO, provider, keys and scratch files were
 removed.
 
+## Integrated recovery with excluded data
+
+All four PR checks passed at `2e7144e`. A separate native drill at this
+revision used two successive networkless installations with 14 GiB disks.
+The source held 2 MiB of random protected content and 8 MiB of random
+excluded content. Both witnessed manifests contained only a persist
+snapshot and a 2,151,456-byte persist stream. Neither stage contained a
+data stream.
+
+| Capture | Elapsed | Readiness gap bound | Largest staging sample | SSH bytes to provider | SSH bytes to VM |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Source | 24.524 s | 12.686 s | 278,597,596 B | 281,229,866 | 281,225,590 |
+| Replacement | 10.248 s | 2.020 s | 2,153,123 B | 2,302,576 | 281,116,144 |
+
+The probe verified the original credential and both mounts. It observed
+92 failures in 180 probes on the source and 14 in 76 on the replacement.
+The bounds enclose observed failures. Staging samples count logical file
+bytes and can miss peaks. The replacement reused the image and read it
+back for verification. Repeating either capture in its window transferred
+zero SSH bytes.
+
+The recovery point was prepared 114.801 seconds before the last source
+timestamp preceding shutdown. The snapshot followed preparation. A marker
+synced 22.552 seconds before that final timestamp was absent after restore.
+This brackets the loss window for this run. It does not establish a
+scheduled recovery objective.
+
+The controller measured 96.040 seconds from starting the final source
+health check through successful offline verification on the replacement.
+This includes source deletion, a fresh install, reconstruction and explicit
+data regeneration. The ISO and independently verified recovery pair were
+already staged. The replacement started with empty data and the original
+protected payload matched SHA-256
+`a010c85f49ea9ea3f7f438708db13c45b477cb3a95617646719a4c5b2ff77234`.
+The instance UUID and both filesystem GUIDs changed.
+
+The revoked writer failed before shutdown with no pending or latest receipt.
+The new writer completed capture and the witness verified the result with
+the original escrow. Restaging the source reproduced its exact persist
+stream without data. Final health passed. Both VMs, their disks, the ISO
+and the private provider directory with synthetic credentials were removed.
+
 ## Limits and remaining gates
 
 The drill invoked the scheduling command directly. Inventory installation,
 writer materialization and witness signing were test setup. The replacement
 grant still required the administrative ledger. This was a separate test
 repository on the development machine, without hosted storage or a production
-signer. The isolated reference guest remained offline. The runtime test
+signer. The isolated reference guest remained offline. The protected-data test
 build preceded a retention prefix and diagnostic cleanup. The final local
 contract checks compile the updated build.
 
-Repeat the combined procedure for excluded data. Measure downtime, peak
-staging and actual loss window. Qualify independent publication, ownership
+Measure production-sized staging and recovery under realistic load.
+Qualify independent publication, ownership
 fencing, interrupted recovery and network release before rollout. Further
 gates include hosted provider acceptance, physical hardware, release
 signing, real service qualification and explicit cutover approval.

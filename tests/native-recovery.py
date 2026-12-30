@@ -1,0 +1,169 @@
+"""Disposable native Borg drill. Run from a new private directory outside the checkout."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+
+def call(*args, data=None, **kwargs):
+    return subprocess.check_output(args, input=data, timeout=180, **kwargs)
+
+
+def write(path, obj):
+    Path(path).write_text(json.dumps(obj))
+
+
+def guest(*args):
+    return call("incus", "exec", vm, "--project", "test", "--", *args).decode().strip()
+
+
+def push(src, dst):
+    call("incus", "file", "push", src, vm+dst, "--project", "test", "--mode=0600")
+
+
+def setup():
+    for key in ("signer", "server", "witness"):
+        call("ssh-keygen", "-qt", "ed25519", "-N", "", "-f", key)
+    for key in ("source", "target", "disaster"):
+        call("age-keygen", "-o", key, stderr=subprocess.DEVNULL)
+    assignment = dict(service="reference", protected=roles)
+    plan = dict(schema=1, project="test", id="vm", system="incus",
+                hostname="lab-virtual", guests=dict(demo=assignment))
+    write("plans", dict(vm=dict(provisioning=plan)))
+    call("admin", "init", root, "disaster", "signer")
+    recipient = call("age-keygen", "-y", "source").decode().strip()
+    call("admin", "pair", root, "plans", "vm", recipient, "signer")
+    call("admin", "provision", root, "plans", "signer", "demo")
+    uid, gid = os.getuid(), os.getgid()
+    Path("passwd").write_text(f"fixture:x:{uid}:{gid}::{root}:/run/current-system/sw/bin/bash\n")
+    Path("group").write_text(f"fixture:x:{gid}:\n")
+    Path("sshd.conf").write_text(f"""HostKey {root.parent}/server
+AuthorizedKeysFile {root}/authorized_keys
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthenticationMethods publickey
+AllowUsers fixture
+UsePAM no
+""")
+    Path("known").write_text("[localhost]:2222 "+Path("server.pub").read_text())
+
+
+def bind():
+    if stage == "source" and not root.exists():
+        setup()
+    if stage == "target" and not Path("rotated").exists():
+        if not Path("source-stage/good/VERIFIED").is_file():
+            raise ValueError("stage the original point first")
+        call("admin", "revoke-writer", root, "signer", "demo")
+        to = call("age-keygen", "-y", "target").decode().strip()
+        call("admin", "replace-host", root, "plans", "vm", to, "signer", "demo")
+        Path("rotated").touch()
+    signed = json.loads((root/"hosts/vm.json").read_text())
+    cipher = json.loads(signed["body"])["records"]["demo"]
+    grant = json.loads(call("age", "-d", "-i", stage, data=cipher.encode()))["grant"]
+    writer = json.loads(grant["writer"].removeprefix("test-"))
+    if writer["assignment"] != dict(service="reference", protected=roles):
+        raise ValueError("wrong test assignment")
+    write(stage+".writer", writer)
+    incus = "/run/current-system/sw/bin/incus"
+    settings = ["user.service.revision="+args.revision, "user.infrastructure.version=1.0.0",
+                "user.infrastructure.service=reference", "user.infrastructure.host=vm",
+                "user.infrastructure.deployment=demo", "user.infrastructure.upgrade=manual"]
+    if args.excluded_data:
+        settings.append("user.service.data-backup=false")
+    guest(incus, "config", "set", "local:demo", "--project", "test", *settings)
+    uuid = guest(incus, "config", "get", "local:demo", "volatile.uuid", "--project", "test")
+    guids = {r: int(guest("/run/current-system/sw/bin/zfs", "get", "-Hp", "-o", "value",
+                         "guid", f"system/incus/{p}/custom/test_demo-{r}"))
+             for r,p in (("persist","fast"), ("data","bulk"))}
+    scope = dict(deployment="demo", uuid=uuid, network="none", service_id="a"*32,
+                 repository_id=writer["repository_id"], guids=guids)
+    endpoint = dict(user="fixture", host="localhost", port=2222)
+    write(stage+".bindings", dict(endpoint=endpoint, deployments=[scope]))
+    volumes = dict(persist=dict(pool="fast", sizeMiB=128),
+                   data=dict(pool="bulk", sizeMiB=128, backup=not args.excluded_data))
+    demo = dict(name="demo", host="vm", service="reference", upgrade="manual", cpu=1,
+                memoryMiB=512, rootMiB=4096, backup=dict(windows=["night"], retention=dict(last=2)),
+                volumes=volumes)
+    write("runtime", dict(schema=1, project="test", id="vm", system="incus",
+                          hostname="lab-virtual", backupConnections=1, guests=dict(demo=demo)))
+    push("runtime", "/etc/infrastructure/runtime.json")
+    push(stage+".bindings", "/etc/infrastructure/backups.json")
+    push("known", "/etc/infrastructure/backup_known_hosts")
+    push(stage+".writer", "/run/infrastructure-backup/demo.json")
+    push("credential", "/run/native-probe")
+    print(stage, uuid, guids)
+
+
+def witness():
+    def inspect(file):
+        return json.loads(guest("/run/current-system/sw/bin/cat",
+                                "/var/lib/incus-backup/journals/"+file))
+    point = inspect("demo.latest")
+    if not re.fullmatch(r"backup-guests-[0-9]+-[0-9]+", point):
+        raise ValueError("invalid point")
+    receipt = inspect(f"test-demo-{point}/state.json")
+    assert receipt["phase"] == "cleaned" and receipt["isolated"]
+    deployment = root/"deployments/demo"
+    secret = call("age", "-d", "-i", "disaster", deployment/"recovery.age")
+    record = json.loads(secret)
+    env = dict(os.environ, BORG_BASE_DIR=str(Path("client").absolute()), BORG_PASSPHRASE_FD="0")
+    raw = call("borg", "extract", "--stdout", str(deployment/"repository")+"::"+point,
+               "recovery.json", env=env, data=record["passphrase"].encode())
+    manifest = json.loads(raw)
+    assert hashlib.sha256(raw).hexdigest() == receipt["manifest_sha256"]
+    assert manifest["release"]["image"] == args.image
+    assert manifest["release"]["revision"] == args.revision
+    assert manifest["scope"]["volumes"]["data"]["backup"] is not args.excluded_data
+    assert sorted(manifest["sha256"]) == sorted(r+".zfs" for r in roles)
+    signature = call("ssh-keygen", "-Y", "sign", "-n", "infrastructure-test-recovery-v1",
+                     "-f", "witness", data=raw)
+    out = Path(stage+"-stage")
+    out.mkdir()
+    write(out/"proof", dict(body=raw.decode(), signature=signature.decode()))
+    (out/"escrow").write_bytes(secret)
+    cmd = ["admin", "recovery", "witness.pub", out/"proof"]
+    call(*cmd, "stage", deployment/"repository", out/"good", data=secret)
+    call(*cmd, "verify", out/"good", data=secret)
+    assert (out/"good/data.zfs").exists() is not args.excluded_data
+    print(point, receipt["manifest_sha256"], manifest["snapshots"])
+    print("verified", [(p.name,p.stat().st_size) for p in (out/"good").glob("*.zfs")])
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["bind", "witness"])
+    parser.add_argument("stage", choices=["source", "target"])
+    parser.add_argument("vm")
+    parser.add_argument("revision")
+    parser.add_argument("image")
+    parser.add_argument("--excluded-data", action="store_true")
+    args = parser.parse_args()
+    stage, vm = args.stage, args.vm
+    root = Path("provider").absolute()
+    if os.getuid() == 0 or Path.cwd().stat().st_mode & 0o077 or not __debug__:
+        raise ValueError("expected private unprivileged test directory and assertions")
+    os.umask(0o077)
+    if not re.fullmatch(r"lab-test:[a-z][a-z0-9-]*-"+stage, vm):
+        raise ValueError("invalid test VM")
+    name = vm.split(":")[1]
+    machines = json.loads(call("incus", "list", "lab-test:", name.removesuffix(stage),
+                               "--project", "test", "--format", "json"))
+    if len(machines) != 1:
+        raise ValueError("expected only the current drill VM")
+    machine = machines[0]
+    if (machine["name"] != name or machine["project"] != "test"
+            or machine["type"] != "virtual-machine" or machine["status"] != "Running"
+            or machine["config"].get("user.infrastructure.operation") != name
+            or set(machine["expanded_devices"]) != {"root"}):
+        raise ValueError("unexpected test resource or attached device")
+    if not guest("/run/current-system/sw/bin/cat", "/etc/infrastructure/identity").startswith("test vm incus lab-virtual "):
+        raise ValueError("unexpected installation")
+    roles = ["persist"] if args.excluded_data else ["persist", "data"]
+    if args.action == "bind":
+        bind()
+    else:
+        witness()

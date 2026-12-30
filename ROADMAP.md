@@ -92,7 +92,7 @@ not block other deployments. Confirm retention by restoring an older retained pa
   deduplication on the SSH fixture.
 - [x] Combine native scheduled capture, restricted off-host SSH, source loss,
   witnessed recovery and a replacement writer for protected reference data.
-- [ ] Repeat the integrated run with excluded data and measure the outage.
+- [x] Repeat the integrated run with excluded data and measure the outage.
 - [ ] Validate new volume and instance identities against a newly authorized
   binding on a reinstalled host. Keep networking and autostart disabled.
 - [ ] Run application and persistence checks offline, fence the prior owner,

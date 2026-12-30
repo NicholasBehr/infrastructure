@@ -199,3 +199,41 @@ the same window to check deduplication. Verify the original pair outside
 the VM, remove the source, and [replace its writer](ADMIN.md#replace-a-lost-test-installation)
 before capturing from the restored guest. The transport is for disposable
 acceptance tests only. No production timer or service uses it.
+
+### Measure the reference drill
+
+[The recovery fixture](tests/native-recovery.py) automates the local
+provider, binding and witness steps above. Use a fresh mode-0700 working
+directory with the original 64-byte synthetic token in `credential`.
+Put the test admin, age, OpenSSH, Borg and Incus tools on PATH. Use names
+`$prefix-source` and `$prefix-target` with the full instance name as
+`user.infrastructure.operation`. Only one may exist at a time. Each
+installed VM must have only its root disk attached. Prepare the encrypted
+staging mount and private volatile grant directory first. The fixture
+overwrites test runtime files and pins the nested `demo` guest to the
+provided revision and reference image. Use the same pins on both hosts.
+
+```sh
+vm="$prefix-$stage" # source first, then target after reconstruction
+fixture="$checkout/tests/native-recovery.py"
+python3 "$fixture" bind "$stage" "lab-test:$vm" "$revision" "$image" --excluded-data
+python3 "$checkout/tests/native-borg.py" "lab-test:$vm" "$vm_python" \
+  "$vm_runner/bin/backup-guests" "$local_nss_wrapper"
+python3 "$fixture" witness "$stage" "lab-test:$vm" "$revision" "$image" --excluded-data
+```
+
+Omit both exclusion flags to protect both volumes. Binding the target
+revokes the old writer and rotates the host recipient. Witnessing checks
+the archived manifest against the cleaned receipt, signs it with the
+separate test key and verifies the staged pair in `$stage-stage/good`.
+Keep the scratch directory private. It contains plaintext synthetic escrow.
+Remove it after replay and resource cleanup.
+
+The binding also installs the credential as a private VM-local probe file.
+The transport checks offline readiness before capture and between staging
+samples. The reported interval spans the last passing check before any
+failure through the first passing check after the last failure. A null
+interval means no failure was observed. Short interruptions and staging
+peaks can fall between samples. For host loss, record the last source check
+and the first successful replacement check on the same controller clock.
+Write a distinct marker after capture to verify the recovery boundary.
