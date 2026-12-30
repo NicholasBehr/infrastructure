@@ -1,0 +1,612 @@
+// Test-only provisioning. No activation or storage administration.
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    env,
+    fs::{self, File},
+    io::{Read, Write},
+    path::Path,
+    process::{Command, Stdio},
+    time::{SystemTime, UNIX_EPOCH},
+};
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+const LIMIT: usize = 1024 * 1024;
+const APPROVE: &str = "infrastructure-test-approval-v1";
+const RENEW: &str = "infrastructure-test-index-v1";
+const STATE: &str = "/var/lib/host-provision";
+const SSH_KEYGEN: &str = env!("SSH_KEYGEN");
+macro_rules! check {
+    ($condition:expr,$message:literal) => {
+        if !($condition) {
+            return Err($message.into());
+        }
+    };
+}
+macro_rules! record {($name:ident {$($k:ident:$v:ty),* $(,)?})=>{
+#[derive(Deserialize,Serialize,PartialEq)]
+#[serde(deny_unknown_fields)]
+struct $name {$($k:$v),*}
+}}
+record!(Assignment{service:String,protected:Vec<String>});
+record!(Plan{schema:u32,project:String,id:String,system:String,hostname:String,guests:BTreeMap<String,Assignment>});
+record!(Grant {
+    repository: String,
+    escrow: String,
+    writer: String
+});
+record!(Payload {
+    host: String,
+    deployment: String,
+    revision: u64,
+    grant: Grant
+});
+record!(Approval{plan:Plan,recipient:String,revision:u64,until:u64,records:BTreeMap<String,Option<String>>});
+record!(Index {
+    digest: String,
+    generation: u64,
+    issued: u64,
+    expires: u64
+});
+record!(Signed {
+    body: String,
+    signature: String
+});
+record!(Bundle {
+    approval: Signed,
+    index: Signed
+});
+record!(Checkpoint {
+    admin: String,
+    publisher: String,
+    bundle: Bundle
+});
+
+fn now() -> Result<u64> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
+}
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+fn bytes(input: impl Read) -> Result<Vec<u8>> {
+    let mut data = vec![];
+    input.take((LIMIT + 1) as u64).read_to_end(&mut data)?;
+    check!(
+        !data.is_empty() && data.len() <= LIMIT,
+        "empty or oversized input"
+    );
+    Ok(data)
+}
+fn read(path: impl AsRef<Path>) -> Result<Vec<u8>> {
+    bytes(File::open(path)?)
+}
+fn encode(x: &impl Serialize) -> Result<Vec<u8>> {
+    let data = serde_json::to_vec(x)?;
+    check!(data.len() <= LIMIT, "snapshot too large");
+    Ok(data)
+}
+fn decode<T: serde::de::DeserializeOwned>(data: &[u8]) -> Result<T> {
+    serde_json::from_slice(data).map_err(|_| "invalid provisioning document".into())
+}
+fn run(cmd: &mut Command, input: &[u8]) -> Result<String> {
+    let mut child = cmd
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut pipe = child.stdin.take().unwrap();
+    let out = std::thread::scope(|scope| -> Result<_> {
+        let writer = scope.spawn(move || pipe.write_all(input));
+        let out = child.wait_with_output()?;
+        writer.join().unwrap()?;
+        Ok(out)
+    })?;
+    check!(
+        out.status.success(),
+        "signature, key or encryption operation failed"
+    );
+    Ok(String::from_utf8(out.stdout).map_err(|_| "invalid tool response")?)
+}
+fn public(input: &str) -> Result<String> {
+    let mut fields = input.split_ascii_whitespace();
+    let (Some("ssh-ed25519"), Some(key)) = (fields.next(), fields.next()) else {
+        return Err("expected Ed25519 public key".into());
+    };
+    check!(
+        key.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)),
+        "invalid signer"
+    );
+    Ok(format!("ssh-ed25519 {key}"))
+}
+fn pin(path: &str) -> Result<String> {
+    public(std::str::from_utf8(&read(path)?)?)
+}
+fn sign(key: &str, ns: &str, value: &impl Serialize) -> Result<Signed> {
+    let body = serde_json::to_string(value)?;
+    let signature = run(
+        Command::new(SSH_KEYGEN).args(["-Y", "sign", "-n", ns, "-f", key, "-"]),
+        body.as_bytes(),
+    )?;
+    Ok(Signed { body, signature })
+}
+fn verify<T: serde::de::DeserializeOwned>(signed: &Signed, ns: &str, pubkey: &str) -> Result<T> {
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("allowed"),
+        format!("test {}\n", public(pubkey)?),
+    )?;
+    fs::write(dir.path().join("proof"), &signed.signature)?;
+    run(
+        Command::new(SSH_KEYGEN).current_dir(dir.path()).args([
+            "-Y", "verify", "-n", ns, "-I", "test", "-f", "allowed", "-s", "proof",
+        ]),
+        signed.body.as_bytes(),
+    )?;
+    decode(signed.body.as_bytes())
+}
+fn name(s: &str) -> bool {
+    s.len() <= 63
+        && s.starts_with(|c: char| c.is_ascii_lowercase())
+        && !s.ends_with('-')
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+impl Plan {
+    fn validate(&self) -> Result<()> {
+        check!(
+            self.project == "test"
+                && self.schema == 1
+                && name(&self.id)
+                && name(&self.hostname)
+                && (self.system == "incus" || self.system == "gateway" && self.guests.is_empty()),
+            "invalid test scope"
+        );
+        for (id, g) in &self.guests {
+            check!(
+                name(id)
+                    && id != &self.id
+                    && name(&g.service)
+                    && (g.protected == ["persist"] || g.protected == ["persist", "data"]),
+                "invalid assignment"
+            );
+        }
+        Ok(())
+    }
+}
+impl Grant {
+    fn validate(&self) -> Result<()> {
+        for item in [&self.repository, &self.escrow, &self.writer] {
+            check!(
+                item.starts_with("test-") && item.len() > 5 && item.len() <= 4096,
+                "only synthetic test grants accepted"
+            );
+        }
+        Ok(())
+    }
+}
+impl Approval {
+    fn validate(&self, time: u64) -> Result<()> {
+        self.plan.validate()?;
+        check!(
+            self.until > time
+                && self.revision > 0
+                && self.records.keys().eq(self.plan.guests.keys()),
+            "expired or incomplete approval"
+        );
+        Ok(())
+    }
+}
+fn approve(
+    plan: &str,
+    recipient: &str,
+    revision: u64,
+    key: &str,
+    prior: Option<&str>,
+) -> Result<Signed> {
+    let plan: Plan = decode(&read(plan)?)?;
+    plan.validate()?;
+    let grants: BTreeMap<String, Option<Grant>> = decode(&bytes(std::io::stdin())?)?;
+    let mut records = BTreeMap::new();
+    if let Some(path) = prior {
+        let signer = public(&run(Command::new(SSH_KEYGEN).args(["-y", "-f", key]), b"")?)?;
+        let old: Approval = verify(&decode(&read(path)?)?, APPROVE, &signer)?;
+        old.validate(now()?)?;
+        check!(
+            old.plan.id == plan.id
+                && old.plan.system == plan.system
+                && old.plan.hostname == plan.hostname
+                && old.recipient == recipient
+                && revision > old.revision,
+            "wrong predecessor"
+        );
+        for (id, record) in old.records {
+            if !plan.guests.contains_key(&id) {
+                check!(record.is_none(), "withdraw before removing an assignment");
+            } else if !grants.contains_key(&id) {
+                check!(
+                    old.plan.guests[&id] == plan.guests[&id],
+                    "changed assignment needs a fresh grant"
+                );
+                records.insert(id, record);
+            }
+        }
+    }
+    let mut repos = std::collections::BTreeSet::new();
+    for (deployment, grant) in grants {
+        let record = if let Some(grant) = grant {
+            grant.validate()?;
+            check!(repos.insert(grant.repository.clone()), "shared repository");
+            let payload = Payload {
+                host: plan.id.clone(),
+                deployment: deployment.clone(),
+                revision,
+                grant,
+            };
+            Some(run(
+                Command::new(env!("AGE")).args(["-a", "-r", recipient]),
+                &encode(&payload)?,
+            )?)
+        } else {
+            None
+        };
+        records.insert(deployment, record);
+    }
+    let approval = Approval {
+        plan,
+        recipient: recipient.into(),
+        revision,
+        until: now()? + 86400,
+        records,
+    };
+    approval.validate(now()?)?;
+    sign(key, APPROVE, &approval)
+}
+fn renew(path: &str, admin: &str, generation: u64, key: &str) -> Result<Bundle> {
+    let approval: Signed = decode(&read(path)?)?;
+    let a: Approval = verify(&approval, APPROVE, admin)?;
+    let issued = now()?;
+    a.validate(issued)?;
+    check!(generation > 0, "invalid generation");
+    let index = Index {
+        generation,
+        issued,
+        expires: a.until.min(issued + 3600),
+        digest: digest(&encode(&approval)?),
+    };
+    Ok(Bundle {
+        approval,
+        index: sign(key, RENEW, &index)?,
+    })
+}
+fn checked(bundle: &Bundle, admin: &str, publisher: &str, time: u64) -> Result<(Approval, Index)> {
+    check!(
+        public(admin)? != public(publisher)?,
+        "distinct pins required"
+    );
+    let index: Index = verify(&bundle.index, RENEW, publisher)?;
+    check!(
+        index.generation > 0
+            && index.issued <= time
+            && time < index.expires
+            && index.expires - index.issued <= 3600
+            && index.digest == digest(&encode(&bundle.approval)?),
+        "invalid index or expired lease"
+    );
+    let a: Approval = verify(&bundle.approval, APPROVE, admin)?;
+    a.validate(time)?;
+    check!(index.expires <= a.until, "index exceeds approval deadline");
+    Ok((a, index))
+}
+fn advance(old: &Bundle, new: &Bundle) -> Result<()> {
+    let previous: Index = decode(old.index.body.as_bytes())?;
+    let next: Index = decode(new.index.body.as_bytes())?;
+    let a: Approval = decode(old.approval.body.as_bytes())?;
+    let b: Approval = decode(new.approval.body.as_bytes())?;
+    check!(
+        old == new
+            || (next.generation > previous.generation
+                && next.issued >= previous.issued
+                && (b.revision > a.revision || old.approval == new.approval)),
+        "rollback or conflicting generation"
+    );
+    Ok(())
+}
+fn atomic(dir: &Path, name: &str, value: &[u8]) -> Result<()> {
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    temp.write_all(value)?;
+    temp.as_file().sync_all()?;
+    temp.persist(dir.join(name))?;
+    File::open(dir)?.sync_all()?;
+    Ok(())
+}
+fn recipient(dir: &Path) -> Result<String> {
+    Ok(run(
+        Command::new(env!("AGE_KEYGEN"))
+            .arg("-y")
+            .arg(dir.join("age")),
+        b"",
+    )?
+    .trim()
+    .to_owned())
+}
+fn initialize(dir: &Path) -> Result<()> {
+    let keys = dir.join("keys");
+    if !keys.try_exists()? {
+        check!(
+            !dir.join("checkpoint").try_exists()?,
+            "installation keys lost"
+        );
+        let t = tempfile::tempdir_in(dir)?;
+        run(
+            Command::new(env!("AGE_KEYGEN"))
+                .arg("-o")
+                .arg(t.path().join("age")),
+            b"",
+        )?;
+        run(
+            Command::new(SSH_KEYGEN)
+                .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+                .arg(t.path().join("reader")),
+            b"",
+        )?;
+        fs::rename(t.path(), &keys)?;
+        File::open(dir)?.sync_all()?;
+    }
+    println!("{}", recipient(&keys)?);
+    println!("{}", public(&fs::read_to_string(keys.join("reader.pub"))?)?);
+    Ok(())
+}
+fn consume(dir: &Path, identity: &str, cp: &Checkpoint) -> Result<()> {
+    let (a, index) = checked(&cp.bundle, &cp.admin, &cp.publisher, now()?)?;
+    let p = &a.plan;
+    let scope = identity.split_whitespace().collect::<Vec<_>>();
+    check!(
+        scope.len() == 5
+            && scope[..4] == ["test", &p.id, &p.system, &p.hostname]
+            && a.recipient == recipient(&dir.join("keys"))?,
+        "wrong host or installation"
+    );
+    let mut decisions = BTreeMap::new();
+    let mut bindings = std::collections::BTreeSet::new();
+    for (id, record) in &a.records {
+        if let Some(cipher) = record {
+            let plain = run(
+                Command::new(env!("AGE"))
+                    .args(["-d", "-i"])
+                    .arg(dir.join("keys/age")),
+                cipher.as_bytes(),
+            )?;
+            let data: Payload = decode(plain.as_bytes())?;
+            check!(
+                data.host == p.id
+                    && data.deployment == *id
+                    && data.revision > 0
+                    && data.revision <= a.revision,
+                "misdirected grant"
+            );
+            data.grant.validate()?;
+            for (kind, value) in [
+                ("repository", data.grant.repository),
+                ("writer", data.grant.writer),
+                ("escrow", data.grant.escrow),
+            ] {
+                check!(
+                    bindings.insert((kind, value)),
+                    "shared deployment credentials"
+                );
+            }
+            decisions.insert(id, "granted");
+        } else {
+            decisions.insert(id, "withdrawn");
+        }
+    }
+    check!(now()? < index.expires, "expired during verification");
+    atomic(dir, "checkpoint", &encode(cp)?)?;
+    println!(
+        "{} generation {} revision {} expires {} {}",
+        p.id,
+        index.generation,
+        a.revision,
+        index.expires,
+        serde_json::to_string(&decisions)?
+    );
+    Ok(())
+}
+fn fetch(dir: &Path) -> Result<Vec<u8>> {
+    let endpoint = fs::read_to_string("/etc/infrastructure/reader")?;
+    let (user, server) = endpoint
+        .trim()
+        .split_once('@')
+        .ok_or("expected user@hostname")?;
+    check!(
+        name(user)
+            && server.split('.').all(|s| !s.is_empty()
+                && s.len() <= 63
+                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')),
+        "invalid SFTP endpoint"
+    );
+    let tmp = tempfile::tempdir_in(dir)?;
+    run(
+        Command::new(env!("SFTP"))
+            .current_dir(tmp.path())
+            .args([
+                "-q",
+                "-F",
+                "/dev/null",
+                "-S",
+                env!("SSH"),
+                "-b",
+                "-",
+                "-oBatchMode=yes",
+                "-oIdentitiesOnly=yes",
+                "-oStrictHostKeyChecking=yes",
+                "-oGlobalKnownHostsFile=/dev/null",
+                "-oUserKnownHostsFile=/etc/infrastructure/known_hosts",
+                "-oConnectTimeout=15",
+                "-i",
+            ])
+            .arg(dir.join("keys/reader"))
+            .arg(endpoint.trim()),
+        b"get bundle.json received\n",
+    )?;
+    read(tmp.path().join("received"))
+}
+fn receiver(dir: &Path, identity: &str, args: &[String]) -> Result<()> {
+    let lock = File::open(dir)?;
+    lock.try_lock()?;
+    let path = dir.join("checkpoint");
+    let words = args.iter().map(String::as_str).collect::<Vec<_>>();
+    match words.as_slice() {
+        ["init"] => initialize(dir),
+        ["pair", admin, publisher, sha, file] => {
+            check!(!path.try_exists()?, "already paired");
+            let raw = read(file)?;
+            check!(digest(&raw) == *sha, "initial digest mismatch");
+            consume(
+                dir,
+                identity,
+                &Checkpoint {
+                    admin: pin(admin)?,
+                    publisher: pin(publisher)?,
+                    bundle: decode(&raw)?,
+                },
+            )
+        }
+        ["status"] | ["pull"] | ["receive", _] => {
+            let mut cp: Checkpoint = decode(&read(path)?)?;
+            if words[0] != "status" {
+                let new: Bundle = decode(&if words[0] == "pull" {
+                    fetch(dir)?
+                } else {
+                    read(words[1])?
+                })?;
+                checked(&new, &cp.admin, &cp.publisher, now()?)?;
+                advance(&cp.bundle, &new)?;
+                cp.bundle = new;
+            }
+            consume(dir, identity, &cp)
+        }
+        _ => Err(
+            "expected init, pair ADMIN.pub INDEX.pub SHA256 FILE, receive FILE, pull or status"
+                .into(),
+        ),
+    }
+}
+fn main() -> Result<()> {
+    let args = env::args().skip(1).collect::<Vec<_>>();
+    let words = args.iter().map(String::as_str).collect::<Vec<_>>();
+    let data = match words.as_slice() {
+        ["approve", plan, recipient, revision, key, prior @ ..] if prior.len() <= 1 => {
+            encode(&approve(
+                plan,
+                recipient,
+                revision.parse()?,
+                key,
+                prior.first().copied(),
+            )?)?
+        }
+        ["plan", plan] => {
+            let p: Plan = decode(&read(plan)?)?;
+            p.validate()?;
+            return {
+                println!("{} ({})", p.id, p.hostname);
+                for (id, g) in p.guests {
+                    println!("{id} {} {}", g.service, g.protected.join(","));
+                }
+                Ok(())
+            };
+        }
+        ["renew", approval, admin, generation, key] => {
+            encode(&renew(approval, &pin(admin)?, generation.parse()?, key)?)?
+        }
+        _ => {
+            return receiver(
+                Path::new(STATE),
+                &fs::read_to_string("/etc/infrastructure/identity")?,
+                &args,
+            )
+        }
+    };
+    std::io::stdout().write_all(&data)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn offline_pairing_and_renewal() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path();
+        initialize(dir)?;
+        let key = |s: &str| dir.join(s).display().to_string();
+        for n in ["admin", "index"] {
+            run(
+                Command::new(SSH_KEYGEN).args(["-q", "-t", "ed25519", "-N", "", "-f", &key(n)]),
+                b"",
+            )?;
+        }
+        let plan:Plan=decode(br#"{"schema":1,"project":"test","id":"vm","hostname":"fixture","system":"incus","guests":{"first":{"service":"app","protected":["persist"]}}}"#)?;
+        let recipient = recipient(&dir.join("keys"))?;
+        let payload=br#"{"host":"vm","deployment":"first","revision":1,"grant":{"repository":"test-repo","writer":"test-writer","escrow":"test-vault"}}"#;
+        let cipher = run(
+            Command::new(env!("AGE")).args(["-a", "-r", &recipient]),
+            payload,
+        )?;
+        let mut approval = Approval {
+            plan,
+            recipient,
+            revision: 1,
+            until: now()? + 86400,
+            records: BTreeMap::from([("first".into(), Some(cipher))]),
+        };
+        let issue = |a: &Approval, n| -> Result<Bundle> {
+            fs::write(key("approved"), encode(&sign(&key("admin"), APPROVE, a)?)?)?;
+            renew(&key("approved"), &pin(&key("admin.pub"))?, n, &key("index"))
+        };
+        let first = issue(&approval, 1)?;
+        let data = encode(&first)?;
+        fs::write(key("file"), &data)?;
+        let identity = "test vm incus fixture -";
+        let mut pair = [
+            "pair".into(),
+            key("admin.pub"),
+            key("index.pub"),
+            "wrong".into(),
+            key("file"),
+        ];
+        assert!(receiver(dir, identity, &pair).is_err());
+        pair[3] = digest(&data);
+        assert!(receiver(dir, "test other incus fixture -", &pair).is_err());
+        receiver(dir, identity, &pair)?;
+        assert!(receiver(dir, identity, &pair).is_err());
+        let state = read(key("checkpoint"))?;
+        assert!(!std::str::from_utf8(&state)?.contains("test-writer"));
+        let admin = pin(&key("admin.pub"))?;
+        let publisher = pin(&key("index.pub"))?;
+        assert!(checked(&first, &admin, &publisher, now()? + 3601).is_err());
+        assert!(checked(&first, &admin, &admin, now()?).is_err());
+        let receive = |b: &Bundle| -> Result<()> {
+            fs::write(key("file"), encode(b)?)?;
+            receiver(dir, identity, &["receive".into(), key("file")])
+        };
+        receive(&first)?;
+        let renewal = issue(&approval, 2)?;
+        receive(&renewal)?;
+        assert!(receive(&first).is_err());
+        approval.revision = 2;
+        approval.records.insert("first".into(), None);
+        assert!(receive(&issue(&approval, 2)?).is_err());
+        let removal = issue(&approval, 3)?;
+        receive(&removal)?;
+        assert!(receive(&renewal).is_err());
+        let mut bad = issue(&approval, 4)?;
+        bad.approval.signature.push_str("tamper");
+        assert!(receive(&bad).is_err());
+        let cp: Checkpoint = decode(&read(key("checkpoint"))?)?;
+        assert!(cp.bundle == removal);
+        Ok(())
+    }
+}

@@ -244,6 +244,7 @@ let
       };
       # Public inputs for future provisioning, never a grant of authority.
       provisioning = identity // {
+        inherit (h) hostname;
         guests = lib.mapAttrs (_: g: {
           inherit (g) service;
           protected = [ "persist" ] ++ lib.optional (g.volumes.data != null && g.volumes.data.backup) "data";

@@ -52,6 +52,8 @@ Both roles use zram plus encrypted disk swap.
 The [first boot and enrollment guide](INSTALL.md#first-boot-and-enrollment)
 covers machine-local identity, optional DHCP, Tailscale and automatic Incus
 pool registration.
+See the [test provisioning guide](PROVISIONING.md) for pairing, encrypted
+grants, independent renewal and read-only SFTP polling.
 
 The reference image exposes `metadata.tar.xz` and `rootfs.tar.xz` as symlinks.
 Dereference both when exporting. Import metadata first, then the root filesystem.

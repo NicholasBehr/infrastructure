@@ -92,10 +92,12 @@ This is a minimum check, not a guarantee that future generations fit.
 
 Incus mounts `system/host/{root,nix,persist}` at `/`, `/nix`, `/persist`.
 The logical fast pool maps to `system/incus/fast`. Bulk maps to
-`system/incus/bulk` on one disk or `bulk/incus` on dedicated disks.
+`system/incus/bulk` on one disk or `bulk/incus/bulk` on dedicated disks.
 The single-disk parent quota limits aggregate use. Both inventory budgets
 must fit together. The mapping in `/etc/infrastructure/pools` is used for automatic
 Incus registration on first boot.
+Older dedicated test hosts using `bulk/incus` need a fresh test install.
+Bootstrap will not rename, destroy or adopt an existing deployment.
 
 ## Boot and swap
 

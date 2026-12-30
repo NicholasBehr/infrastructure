@@ -72,7 +72,7 @@ fn registered(pools: &str, name: &str, dataset: &str) -> Result<bool> {
 }
 fn storage() -> Result<()> {
     let bulk = if Path::new("/etc/infrastructure/dedicated").try_exists()? {
-        "bulk/incus"
+        "bulk/incus/bulk"
     } else {
         "system/incus/bulk"
     };

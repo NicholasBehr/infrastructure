@@ -25,7 +25,7 @@ jobs:
           mkdir "$src"
           git archive HEAD | tar -x -C "$src"
           cd "$src"
-          nix run --no-update-lock-file path:.#formatter.x86_64-linux -- --check flake.nix lib/*.nix systems/*.nix packages/host-install/*.nix tests/*.nix tests/deployment-contract/*.nix
+          nix run --no-update-lock-file path:.#formatter.x86_64-linux -- --check flake.nix lib/*.nix systems/*.nix packages/host-install/*.nix packages/provision/*.nix tests/*.nix tests/deployment-contract/*.nix
           for check in versions inventory targets install bootstrap; do
             nix build --no-update-lock-file --max-jobs 1 --cores 1 --no-link "path:.#checks.x86_64-linux.$check"
           done

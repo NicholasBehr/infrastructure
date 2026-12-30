@@ -7,6 +7,7 @@
     let
       inherit (nixpkgs) lib;
       pkgs = nixpkgs.legacyPackages.x86_64-linux;
+      provision = pkgs.callPackage ./packages/provision/package.nix { };
       builds = import ./lib/builds.nix {
         inherit nixpkgs pkgs;
         hosts = {
@@ -24,8 +25,14 @@
     in
     {
       inherit (builds) nixosConfigurations;
-      packages.x86_64-linux = builds.packages;
+      packages.aarch64-darwin.provision =
+        nixpkgs.legacyPackages.aarch64-darwin.callPackage ./packages/provision/package.nix
+          { };
+      packages.x86_64-linux = builds.packages // {
+        inherit provision;
+      };
       lib = {
+        testPlans = import ./tests/deployment-contract { inherit lib; };
         inherit catalog;
         inherit (builds) contracts;
         compileInventory = services: import ./lib/deployment-inventory.nix { inherit lib services; };

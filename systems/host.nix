@@ -27,6 +27,7 @@ in
   imports = [
     ./platform.nix
     ./bootstrap.nix
+    ./provision.nix
   ];
   boot.loader.systemd-boot = {
     enable = true;

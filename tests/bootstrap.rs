@@ -10,7 +10,7 @@ fn absent_pool_is_distinct_from_drift() {
     for invalid in [
         ok.replace("Created", "Unavailable"),
         ok.replace("\"zfs\"", "\"dir\""),
-        ok.replacen("system/incus/fast", "bulk/incus", 1),
+        ok.replacen("system/incus/fast", "bulk/incus/bulk", 1),
         ok.replace("zfs.pool_name", "unknown"),
         format!("[{0},{0}]", &ok[1..ok.len() - 1]),
         "{}".to_owned(),

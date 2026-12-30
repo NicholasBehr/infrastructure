@@ -98,6 +98,8 @@ fn pools(disks: &[&str], n: usize, shared: u64) -> Result<()> {
     if n == 1 {
         run("zfs", &["set", &format!("quota={shared}M"), "system/incus"])?;
         run("zfs", &["create", "system/incus/bulk"])?;
+    } else {
+        run("zfs", &["create", "bulk/incus/bulk"])?;
     }
     run("zfs", &["create", "system/host"])?;
     for (dataset, target) in [
@@ -274,7 +276,7 @@ fn main() -> Result<()> {
         let bulk = if n == 1 {
             "system/incus/bulk"
         } else {
-            "bulk/incus"
+            "bulk/incus/bulk"
         };
         fs::write(
             "/mnt/etc/infrastructure/pools",
