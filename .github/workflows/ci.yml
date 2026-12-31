@@ -1,12 +1,67 @@
 name: Contracts
 on:
   push:
-    branches: [main]
+    branches: [main, cachix-test]
   pull_request:
 permissions:
   contents: read
 jobs:
+  publish-probe:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/cachix-test'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: cachix-test
+    outputs:
+      probe: ${{ steps.build.outputs.probe }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        env:
+          GIT_DEFAULT_HASH: sha256
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
+      - id: build
+        name: Build and inspect the public fixture
+        run: |
+          set -euo pipefail
+          probe=$(nix build --no-update-lock-file --no-link --print-out-paths path:.#cachix-probe)
+          test "$(nix-store -qR "$probe")" = "$probe"
+          test -f "$probe" && test ! -L "$probe" || exit 1
+          printf 'synthetic cache probe v1\n' | cmp - "$probe"
+          client=$(nix build --no-update-lock-file --no-link --print-out-paths path:.#cachix-client)
+          echo "client=$client" >> "$GITHUB_OUTPUT"
+          echo "probe=$probe" >> "$GITHUB_OUTPUT"
+      - name: Publish only the inspected fixture
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          CLIENT: ${{ steps.build.outputs.client }}
+          PROBE: ${{ steps.build.outputs.probe }}
+        run: |
+          set -euo pipefail
+          test -n "$CACHIX_AUTH_TOKEN"
+          "$CLIENT/bin/cachix" push --omit-deriver nb-infrastructure-test "$PROBE"
+
+  restore-probe:
+    needs: publish-probe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        env:
+          GIT_DEFAULT_HASH: sha256
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
+      - name: Verify anonymous substitution in an empty store
+        env:
+          PROBE: ${{ needs.publish-probe.outputs.probe }}
+        run: |
+          set -euo pipefail
+          test "$PROBE" = "$(nix eval --raw --no-update-lock-file path:.#cachix-probe.outPath)"
+          python3 tests/cache.py --hosted "$PROBE"
+
   validate:
+    if: github.ref != 'refs/heads/cachix-test'
     outputs:
       targets: ${{ steps.plan.outputs.targets }}
     runs-on: ubuntu-24.04

@@ -173,9 +173,24 @@ the rehearsal. No PR runner can publish to a shared trusted cache. A future
 shared cache needs an independently pinned public key, a protected writer
 and a policy for rebuilding when an entry is absent or unusable.
 
+## Public cache qualification
+
+Only a push to the dedicated `cachix-test` branch runs the public probe.
+The GitHub environment of the same name allows that branch alone. GitHub
+does not enforce a reviewer on this plan. Treat write access to this
+branch as access to the cache. Restrict the environment's
+`CACHIX_AUTH_TOKEN` to the disposable cache and revoke it after testing.
+
+The job checks the exact public text and its one-path closure before the
+upload step receives the token. A second runner independently evaluates
+the path and uses an empty store without builders. It rejects an unrelated
+key, verifies the pinned signature and checks the downloaded bytes.
+The public cache is never configured as a global substituter. No host or
+service artifact is approved for this cache.
+
 ## CI artifact selection
 
-Validation runs the contract suite on every change. Before scheduling
+Pull requests and main pushes run the contract suite. Before scheduling
 artifact jobs, the [planner](lib/ci-plan.nix) compares the proposed tree
 with the PR base or previous main commit. It evaluates each target and
 revision separately to bound evaluator memory. A new target, a changed

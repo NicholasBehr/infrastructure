@@ -58,6 +58,10 @@
       packages.x86_64-linux = builds.packages // {
         inherit provision admin;
         inherit lifecycle;
+        cachix-client = pkgs.cachix;
+        cachix-probe = pkgs.runCommand "infrastructure-cache-probe-v1" { } ''
+          printf "synthetic cache probe v1\n" > "$out"
+        '';
         infra-test = pkgs.callPackage ./packages/infra-test/package.nix { };
         lab-backup = pkgs.callPackage ./packages/lifecycle/package.nix { nativeTest = true; };
         lab-executor = labExecutor;
