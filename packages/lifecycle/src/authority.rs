@@ -24,7 +24,7 @@ pub fn version(s: &str) -> Result<[u64; 3]> {
     require!(parts.next().is_none(), "invalid version");
     Ok(numbers)
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Release {
     pub image: String,
@@ -75,6 +75,26 @@ pub struct Scope {
     pub root_mib: u32,
     pub volumes: BTreeMap<String, Volume>,
 }
+impl Release {
+    pub fn validated_version(&self) -> Result<[u64; 3]> {
+        require!(
+            hex(&self.image, 64) && (hex(&self.revision, 40) || hex(&self.revision, 64)),
+            "invalid release pin"
+        );
+        version(&self.version)
+    }
+}
+
+pub fn eligible(before: &Release, after: &Release, policy: &str) -> Result<bool> {
+    let old = before.validated_version()?;
+    let next = after.validated_version()?;
+    Ok(before.image != after.image
+        && before.revision != after.revision
+        && next > old
+        && old[0] == next[0]
+        && (policy == "minor" || policy == "patch" && old[1] == next[1]))
+}
+
 impl Plan {
     pub fn valid_time(&self) -> Result<()> {
         let now = now()?;
@@ -88,20 +108,8 @@ impl Plan {
         self.valid_time()?;
         self.scope.validate(id, identity)?;
         require!(self.generation > 0, "invalid generation");
-        for r in [&self.before, &self.after] {
-            require!(
-                hex(&r.image, 64) && (hex(&r.revision, 64) || hex(&r.revision, 40)),
-                "invalid release pin"
-            );
-        }
-        let old = version(&self.before.version)?;
-        let next = version(&self.after.version)?;
         require!(
-            self.before.image != self.after.image
-                && self.before.revision != self.after.revision
-                && next > old
-                && old[0] == next[0]
-                && (self.upgrade == "minor" || self.upgrade == "patch" && old[1] == next[1]),
+            eligible(&self.before, &self.after, &self.upgrade)?,
             "upgrade outside installed policy"
         );
         Ok(())

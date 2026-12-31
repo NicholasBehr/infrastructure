@@ -55,6 +55,45 @@ of offsite capture. The executor validates the actual guest, labels, disks,
 mounts, exclusive use, dataset GUIDs and root snapshot inventory. It rejects
 unexpected devices. It does not import images or change resource allocations.
 
+## Advisory release selection
+
+`lifecycle select DEPLOYMENT` reports the installed release and the highest
+eligible candidate from one service history. It reads the signed backup
+inventory and checks the online guest, including the enrolled UUID, storage
+and upgrade label. It refuses unresolved backup incidents and lifecycle
+transitions. It acquires the deployment lock, records accepted history
+and issues no guest mutations. No timer invokes it.
+
+The local input under `/etc/infrastructure/lifecycle` is `SERVICE.releases`
+with a detached `SERVICE.releases.sig` from the pinned publisher, distinct
+from both administrator pins. The SSHSIG namespace is
+`infrastructure-prod-releases-v1`. The simulated fixture uses
+`infrastructure-test-releases-v1`. The index has these fields.
+
+| Field | Rule |
+| --- | --- |
+| schema, repository, service | 1, NicholasBehr/infrastructure, enrolled service name |
+| generation | Positive, strictly increasing for changes |
+| issued, expires | Unix seconds, current lease of at most one hour |
+| releases | Append-only array of version, image and revision records, including the exact installed release |
+| withdrawn | Cumulative array of ineligible image fingerprints from that history |
+
+Versions and fingerprints must be unique. A backport can appear after
+a newer minor version. Selection compares numeric version components.
+Patch stays within the current minor series. Minor stays within the
+current major. Manual policy, a local hold or no eligible update yields
+`selected: null`. A hold still permits recording a withdrawal. Withdrawal
+does not stop a running instance or choose a downgrade.
+
+Keep `releases.json` beside the deployment journal. It is the local replay
+boundary. The first observation trusts a currently valid signed index.
+Loss or rollback of this file requires independent verification of current
+history before further use. Checkpoints are local to each deployment.
+The selector does not download images or authorize execution. The separate
+`apply` command still requires a dual-signed plan and does not consume the
+selection checkpoint. Before connecting them, verify the candidate's
+artifact provenance and recheck withdrawal and lease status under lock.
+
 ## Local upgrade hold
 
 Run `lifecycle hold DEPLOYMENT` on the owning host before maintenance or

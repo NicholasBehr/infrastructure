@@ -780,3 +780,23 @@ under renewed signatures with exactly one rebuild and retained the hold.
 These tests use simulated Incus and ZFS. They exercise local admission
 for a specific transition. Release selection, replacement-host hold
 transfer and production activation remain outside this gate.
+
+## Advisory release selection
+
+All four hosted checks passed on `5509175`. The subsequent lifecycle
+fixture signed a synthetic release history for an installed 1.0.0 guest.
+The same history yielded 1.0.10 under patch policy, 1.1.0 under minor
+policy and no selection under manual policy. The selector skipped 2.0.0.
+A hold suppressed selection while recording generation 3. After the hold
+cleared, withdrawal of 1.0.10 left backport 1.0.2 eligible.
+
+The test rejected the wrong signing role, foreign repository or service,
+invalid time windows, installed image mismatch, duplicate version,
+inventory drift, replay, conflicting generations, rescinded withdrawal,
+history truncation and rewritten pins. Rejected reads preserved the last
+checkpoint. An identical read preserved its inode. Selection created no
+transition journal and issued no guest stop.
+
+The test used real SSH signatures with simulated Incus and ZFS state.
+The local publisher input is independent of CI inspection receipts.
+No release signing infrastructure or autonomous execution was enabled.

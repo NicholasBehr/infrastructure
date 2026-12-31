@@ -47,7 +47,7 @@ fn private(dir: &Path) -> Result<()> {
     );
     Ok(())
 }
-fn save(path: &Path, data: &Value) -> Result<()> {
+pub(super) fn save(path: &Path, data: &Value) -> Result<()> {
     let dir = path.parent().ok_or("bad journal path")?;
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     serde_json::to_writer(&mut tmp, data)?;
@@ -143,6 +143,24 @@ fn supplied() -> Result<(Registry, Runtime)> {
     }
     Ok((registry, runtime))
 }
+pub(super) fn installed(id: &str) -> Result<(Scope, Release)> {
+    let scope = supplied()?
+        .0
+        .deployments
+        .into_iter()
+        .find(|s| s.deployment == id)
+        .ok_or("unregistered deployment")?;
+    require!(
+        !journals()
+            .join(format!("{}.pending", scope.instance))
+            .try_exists()?,
+        "unresolved incident"
+    );
+    let (release, state) = scope.live()?;
+    require!(state == State::Online, "expected online guest");
+    Ok((scope, release))
+}
+
 impl Scope {
     fn live(&self) -> Result<(Release, State)> {
         let rows = list(&["list", "local:", "--project", PROJECT, "--format", "json"])?;
@@ -157,11 +175,7 @@ impl Scope {
             revision: field("user.service.revision"),
             version: field("user.infrastructure.version"),
         };
-        require!(
-            hex(&release.image, 64) && (hex(&release.revision, 40) || hex(&release.revision, 64)),
-            "invalid installed release"
-        );
-        version(&release.version)?;
+        release.validated_version()?;
         let state = match (
             row["status"].as_str(),
             row["expanded_devices"].get("eth0").is_some(),

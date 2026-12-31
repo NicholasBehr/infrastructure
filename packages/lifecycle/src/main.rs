@@ -22,6 +22,7 @@ macro_rules! require {
 mod authority;
 mod backup;
 mod incus;
+mod selection;
 use authority::*;
 use incus::*;
 
@@ -379,10 +380,9 @@ fn main() -> Result<()> {
         return backup::run(&words);
     }
     let (action, id) = match words.as_slice() {
-        ["apply" | "status" | "hold" | "unhold" | "held", id] | ["_rotate" | "_release", id, _] => {
-            (words[0], *id)
-        }
-        _ => return Err("usage: lifecycle apply|status|hold|unhold|held DEPLOYMENT".into()),
+        ["select" | "apply" | "status" | "hold" | "unhold" | "held", id]
+        | ["_rotate" | "_release", id, _] => (words[0], *id),
+        _ => return Err("usage: lifecycle select|apply|status|hold|unhold|held DEPLOYMENT".into()),
     };
     require!(name(id), "invalid deployment name");
     let dir = root().join("var/lib/infrastructure-lifecycle").join(id);
@@ -393,6 +393,9 @@ fn main() -> Result<()> {
     }
     if matches!(action, "hold" | "unhold" | "held") {
         return control(&dir, action);
+    }
+    if action == "select" {
+        return selection::run(&dir, id);
     }
     let (plan, binding) = authorize(id)?;
     prepare_directory(&dir)?;

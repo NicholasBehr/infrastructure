@@ -191,8 +191,11 @@ bundle cannot re-enable a moved guest. Exercise synthetic storage first.
 - [x] Exercise manual, patch and minor admission on signed upgrade plans.
   Block major and cross-repository transitions. Support a durable local
   upgrade hold while allowing scheduled backups on healthy deployments.
-- [ ] Select eligible versions from one verified release stream. Require
-  explicit migration approval for major and cross-repository transitions.
+- [x] Select the highest eligible version from a signed local service
+  history. Track withdrawals and reject replay per deployment. Exercise
+  the advisory command with simulated live state and disposable keys.
+- [ ] Bind selection to verified artifact provenance and reauthorize before
+  execution. Require explicit migration approval for major and cross-repository transitions.
   Preserve holds across replacement and roll back to a selected recovery
   pair without an automatic re-upgrade.
 

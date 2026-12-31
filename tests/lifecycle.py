@@ -256,6 +256,74 @@ def control(base, action, expected, deployment="demo"):
     else:
         assert result.returncode == 0 and json.loads(result.stdout) is expected, result.stderr
 
+def selection(base, request):
+    pins=base/"etc/infrastructure/lifecycle"
+    stream=pins/"reference.releases"
+    signature=pins/"reference.releases.sig"
+    checkpoint=base/"var/lib/infrastructure-lifecycle/demo/releases.json"
+    installed=request["before"]
+    patch=request["after"]
+    latest=dict(version="1.0.10",revision="c"*40,image="3"*64)
+    minor=dict(version="1.1.0",revision="d"*40,image="4"*64)
+    major=dict(version="2.0.0",revision="e"*40,image="5"*64)
+    backport=dict(version="1.0.2",revision="f"*40,image="6"*64)
+    index=dict(schema=1,service="reference",repository=request["repository"],generation=1,
+               issued=now-1,expires=now+600,releases=[installed,patch,minor,latest,major,backport],
+               withdrawn=[])
+    def select(record, expected=False, signer="publisher", held=False):
+        data=json.dumps(record).encode()
+        stream.write_bytes(data)
+        signature.write_bytes(subprocess.check_output(["ssh-keygen","-Y","sign","-q","-f",pins/signer,
+                              "-n","infrastructure-test-releases-v1","-"],input=data))
+        previous=checkpoint.read_bytes() if checkpoint.exists() else None
+        result=subprocess.run([binary,"select","demo"],env=dict(os.environ,FIXTURE_ROOT=str(base)),
+                              capture_output=True,text=True,timeout=30)
+        if expected is False:
+            assert result.returncode and not result.stdout
+            assert (checkpoint.read_bytes() if checkpoint.exists() else None)==previous
+            return
+        assert result.returncode==0,result.stderr
+        report=json.loads(result.stdout)
+        assert report["installed"]==installed and report["selected"]==expected
+        assert report["generation"]==record["generation"] and report["held"]==held
+    select(index,signer="admin")
+    select(dict(index,repository="NicholasBehr/incus-lab"))
+    select(dict(index,service="foreign"))
+    select(dict(index,issued=now-200,expires=now-1))
+    select(dict(index,issued=now+600,expires=now+900))
+    select(dict(index,releases=[dict(installed,image="7"*64),patch]))
+    select(dict(index,releases=index["releases"]+[dict(latest,image="7"*64)]))
+    select(index,latest)
+    runtime=pins.parent/"runtime.json"
+    state=base/"state"
+    inventory=json.loads(runtime.read_bytes())
+    row=json.loads(state.read_bytes())
+    for policy, choice in (("minor",minor),("manual",None),("patch",latest)):
+        inventory["guests"]["demo"]["upgrade"]=policy
+        runtime.write_text(json.dumps(inventory))
+        approve_inventory(base,pins.parent)
+        select(index)  # Signed policy disagrees with the installed label.
+        for field in ("config","expanded_config"):
+            row[field]["user.infrastructure.upgrade"]=policy
+        state.write_text(json.dumps(row))
+        select(index,choice)
+    with checkpoint.open() as original:
+        select(index,latest)
+        assert os.path.samestat(os.fstat(original.fileno()),checkpoint.stat())
+    withdrawn=dict(index,generation=3,withdrawn=[latest["image"]])
+    control(base,"hold",True)
+    select(withdrawn,None,held=True)
+    control(base,"unhold",False)
+    select(withdrawn,backport)
+    select(index)
+    select(dict(withdrawn,withdrawn=[]))
+    select(dict(index,generation=4))
+    select(dict(withdrawn,generation=4,releases=index["releases"][:-1]))
+    select(dict(withdrawn,generation=4,releases=index["releases"][:-1]+[dict(backport,revision="9"*40)]))
+    assert not checkpoint.with_name("current.json").exists()
+    assert "incus stop" not in (base/"calls").read_text()
+    print("signed release selection, hold, replay and withdrawal passed",flush=True)
+
 def verify_backup(base,commands,request,borg,apply):
     runner=commands/"backup-guests"
     def capture(ok,*args):
@@ -327,6 +395,7 @@ def verify_backup(base,commands,request,borg,apply):
         capture(False)
     assert "incus stop" not in (base/"calls").read_text()
     credential.write_text(json.dumps(original_writer))
+    selection(base,request)
     control(base,"hold",True)
     control(base,"hold",True)
     control(base,"held",True)
