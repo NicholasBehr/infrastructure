@@ -1,5 +1,6 @@
 // Selection constrains an independently authorized plan. It never grants execution.
 use super::*;
+mod build;
 
 #[derive(Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -85,6 +86,10 @@ pub(super) fn run(dir: &Path, id: &str) -> Result<()> {
     let (index, candidate) = review(dir, &scope, &installed, false)?;
     let paused = held(dir)?;
     let selected = candidate.filter(|_| !paused);
+    if let Some(release) = &selected {
+        build::verify(&scope, release)?;
+        index.current()?;
+    }
     println!(
         "{}",
         serde_json::json!({"deployment":id,"service":scope.service,
@@ -117,6 +122,8 @@ pub(super) fn verify(dir: &Path, plan: &Plan, gate: Gate) -> Result<()> {
         matches!(gate, Gate::Isolated) || candidate.as_ref() == Some(&plan.after),
         "plan is not the current selection"
     );
+    build::verify(&plan.scope, &plan.after)?;
+    index.current()?;
     plan.valid_time()
 }
 

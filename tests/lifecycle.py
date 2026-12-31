@@ -142,6 +142,9 @@ def simulate():
         elif args[3]=="create":
             assert row["status"]=="Stopped" and "eth0" not in devices
             Path(args[5]+".snapshot").touch(exist_ok=False)
+            if fault=="lost-proof":
+                proof=Path("etc/infrastructure/lifecycle")/(plan["after"]["image"]+".build.sig")
+                proof.unlink(missing_ok=True)
             if fault in ("withdraw-fenced","newer-fenced") and Path("next").exists():
                 replace_stream()
         else:
@@ -269,6 +272,31 @@ def control(base, action, expected, deployment="demo"):
     else:
         assert result.returncode == 0 and json.loads(result.stdout) is expected, result.stderr
 
+def attest(pins, release, fault="", inspection=None):
+    prefix="/nix/store/"+"0"*32+"-"
+    record=dict(schema=1,kind="container",target="reference",system="x86_64-linux",
+                repository="NicholasBehr/infrastructure",revision=release["revision"],
+                tree="c"*40,check=prefix+"check-reference",artifact=prefix+"reference-image",
+                closure=prefix+"nixos-system-reference-lxc",metadataSha256="1"*64,
+                rootfsSha256="2"*64,incusFingerprint=release["image"])
+    if inspection is not None:
+        record=inspection.copy()
+    record["version"]=release["version"]
+    if fault=="build-missing":
+        return
+    record.update({"build-foreign":dict(target="other"),"build-revision":dict(revision="9"*40),
+                   "build-version":dict(version="1.9.0"),"build-image":dict(incusFingerprint="0"*64),
+                   "build-path":dict(artifact=prefix+"reference-image/../other")}.get(fault,{}))
+    signer="publisher" if fault in ("build-publisher","build-overlap") else "builder"
+    if fault=="build-overlap":
+        (pins/"builder.pub").write_bytes((pins/"publisher.pub").read_bytes())
+    body=json.dumps(record).encode()
+    path=pins/(release["image"]+".build")
+    path.write_bytes(body+b" " if fault=="build-tamper" else body)
+    path.with_suffix(".build.sig").write_bytes(subprocess.check_output([
+        "ssh-keygen","-Y","sign","-q","-f",pins/signer,
+        "-n","infrastructure-test-build-v1","-"],input=body))
+
 def selection(base, request):
     pins=base/"etc/infrastructure/lifecycle"
     stream=pins/"reference.releases"
@@ -299,6 +327,8 @@ def selection(base, request):
         report=json.loads(result.stdout)
         assert report["installed"]==installed and report["selected"]==expected
         assert report["generation"]==record["generation"] and report["held"]==held
+    for candidate in (latest,minor,backport):
+        attest(pins,candidate)
     select(index,signer="admin")
     select(dict(index,repository="NicholasBehr/incus-lab"))
     select(dict(index,service="foreign"))
@@ -591,7 +621,7 @@ def verify_backup(base,commands,request,borg,apply):
         assert outcome.returncode and not (dest/"wrong").exists()
     print("real Borg backup, rotation, escrow recovery and incident blocking passed",flush=True)
 
-def trial(fault):
+def trial(fault, inspection=None):
     with tempfile.TemporaryDirectory() as tmp:
         base=Path(tmp)
         commands=base/"run/current-system/sw/bin"
@@ -602,6 +632,8 @@ def trial(fault):
         pins.mkdir(parents=True)
         (pins.parent/"identity").write_text("prod metal incus host -")
         request=copy.deepcopy(plan)
+        if inspection is not None:
+            request["after"].update(image=inspection["incusFingerprint"],revision=inspection["revision"])
         if fault=="downgrade":
             request["after"]["version"]="0.9.1"
         if fault in ("major","minor-denied","minor-allowed"):
@@ -618,9 +650,10 @@ def trial(fault):
             request["project"]="test"
         if fault=="real-borg":
             borg=repository(base,request,commands)
-        for role in ("admin","publisher"):
+        for role in ("admin","publisher","builder"):
             subprocess.run(["ssh-keygen","-qt","ed25519","-N","","-f",pins/role],check=True)
         sign_transition(pins,request)
+        attest(pins,request["after"],fault,inspection)
         (pins.parent/"backup-admin.pub").write_bytes((pins/"admin.pub").read_bytes())
         def publish(path, record):
             data=json.dumps(record).encode()
@@ -663,7 +696,7 @@ def trial(fault):
         apply(fault in ("ok","minor-allowed","newer-fenced"))
         status=lambda:json.loads((base/"state").read_text())
         journal=lambda:json.loads((base/"var/lib/infrastructure-lifecycle/demo/current.json").read_text())
-        if fault in ("unsigned-stream","superseded"):
+        if fault.startswith("build-") or fault in ("unsigned-stream","superseded"):
             assert not (base/"calls").exists()
             assert not (base/"var/lib/infrastructure-lifecycle/demo/current.json").exists()
         elif fault in ("withdraw-capture","withdraw-locked","lost-checkpoint"):
@@ -672,10 +705,10 @@ def trial(fault):
             assert ("with-lock" in (base/"calls").read_text())==(fault=="withdraw-locked")
             apply(False)
             assert status()==row
-        elif fault in ("withdraw-fenced","withdraw-release"):
+        elif fault in ("withdraw-fenced","withdraw-release","lost-proof"):
             assert status()["status"]=="Stopped" and "eth0" not in status()["devices"]
             cancel(base,journal()["binding"],False)
-            assert journal()["phase"]==("Capturing" if fault=="withdraw-fenced" else "Releasing")
+            assert journal()["phase"]==("Releasing" if fault=="withdraw-release" else "Capturing")
             assert ("incus rebuild" in (base/"calls").read_text())==(fault=="withdraw-release")
         elif fault in ("tamper","expired","test-scope","downgrade","legacy","manual","major","minor-denied"):
             assert not (base/"calls").exists()
@@ -716,12 +749,17 @@ def trial(fault):
             assert previous==status()
         print(fault, "passed", flush=True)
 
+if len(sys.argv)==4 and sys.argv[2]=="--inspection":
+    trial("ok",json.loads(Path(sys.argv[3]).read_bytes()))
+    sys.exit(0)
+
 if len(sys.argv)>2:
     import runpy
     runpy.run_path(sys.argv[2])["exercise"](Path(binary).with_name("backup-guests"),script,plan,approve_inventory)
     sys.exit(0)
 
-for case in ("unsigned-stream","superseded","withdraw-capture","withdraw-locked","lost-checkpoint",
+for case in ("build-missing","build-publisher","build-overlap","build-foreign","build-revision",
+             "build-version","build-image","build-path","build-tamper","lost-proof","unsigned-stream","superseded","withdraw-capture","withdraw-locked","lost-checkpoint",
              "withdraw-fenced","withdraw-release","newer-fenced","real-borg","ok","manual","legacy","major","minor-denied","minor-allowed","root-snapshot","tamper","expired","test-scope","downgrade","ephemeral","shared","backup-failure",
              "no-lock","no-receipt","incomplete","crash","unhealthy","newer-snapshot","replaced",
              "wrong-image","post-failure","after-release","runner-finalize"):

@@ -200,7 +200,10 @@ bundle cannot re-enable a moved guest. Exercise synthetic storage first.
 - [x] Cancel a pre-fencing transition under both locks after operator
   inspection. Preserve the generation floor and resume scheduled backups
   with the original guest online.
-- [ ] Verify protected CI provenance for the selected artifact. Require
+- [x] Require independent signed build evidence for the selected container
+  and recheck it during upgrades. Exercise the host verifier with a real
+  reference inspection receipt and a disposable builder key.
+- [ ] Establish protected CI signing and verify evidence from that builder. Require
   explicit migration approval for major and cross-repository transitions.
   Preserve holds across replacement and roll back to a selected recovery
   pair without an automatic re-upgrade.

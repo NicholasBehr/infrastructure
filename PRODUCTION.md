@@ -96,8 +96,8 @@ history before further use. Checkpoints are local to each deployment.
 dual-signed plan. Installations with only a transition plan cannot start
 a new upgrade. The selector does not download images or grant execution
 authority. Both images must still be pinned in Incus. The stream binds
-version, revision and fingerprint. Independent proof that protected CI
-built and tested those bytes remains a separate rollout gate.
+version, revision and fingerprint. Both selection and execution require
+separate signed build evidence for the candidate.
 
 | Boundary | Required release evidence |
 | --- | --- |
@@ -119,6 +119,33 @@ checkpoint or replay a superseded approval. After fencing, a failed check
 keeps the network disconnected. Inspect the journal phase, installed root,
 volume snapshots and offsite points before recovery. No automatic downgrade
 or journal reset is provided.
+
+### Build evidence
+
+Install a separate Ed25519 pin `builder.pub` in the lifecycle directory.
+It must differ from both administrator keys and the release publisher.
+For each candidate provide `FINGERPRINT.build` and `FINGERPRINT.build.sig`
+in that directory. The SSHSIG namespace is `infrastructure-prod-build-v1`.
+The fixture uses disposable keys and `infrastructure-test-build-v1`.
+
+The signed JSON contains the container [inspection receipt](README.md#inspection-receipts)
+fields plus the catalog `version`. The builder must independently verify
+the tested commit, tree, version, artifact and check result before signing.
+Never sign an untrusted PR summary. PR jobs have no signing authority.
+
+The host verifies the signature, repository, service, architecture, kind,
+version, revision and Incus fingerprint. It checks the syntax of the
+tree ID, store paths and component hashes. It never dereferences remote
+store paths. The combined fingerprint identifies the pinned Incus image.
+The host relies on the builder for the mapping to source, closure and
+component hashes. Protected builder setup and qualification are still
+required before activation.
+
+A missing or invalid proof fails selection without falling back to an
+older candidate. Execution rechecks the pinned candidate at every release
+gate, even after fencing. A newer candidate cannot replace it during the
+operation. Preserve proofs for in-flight transitions. Continue publishing
+withdrawals through the independently signed release stream.
 
 ## Local upgrade hold
 

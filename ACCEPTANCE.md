@@ -834,3 +834,19 @@ Renewing the cancelled generation failed. Scheduled capture succeeded
 against local encrypted Borg and generation 5 completed rotation and
 escrow recovery. Separate withdrawal cases refused cancellation after
 fencing and during release. These tests simulated Incus and ZFS.
+
+## Independent build evidence
+
+All four hosted checks passed on `4312ed0`. Locally the simulated
+lifecycle executor accepted the inspected reference image from that tree,
+fingerprint `4e784ec584b663a3b19d4985031f837ff3584f2cdeb95f0ed9a2597eb5557793`.
+The fixture's `--inspection` mode used the actual check output with the
+job summary fields, added synthetic version 1.0.1 and signed the result
+with a disposable builder key. Incus and ZFS were simulated.
+
+The lifecycle check rejected missing evidence, a publisher signature,
+an overlapping builder pin, a different service, revision, version or
+fingerprint, an invalid store path and a modified signed document. Loss
+of the signature after fencing left the guest stopped and disconnected
+before root replacement. No protected signer, release publication or
+production keys were used.
