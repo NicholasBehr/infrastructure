@@ -105,6 +105,9 @@ not block other deployments. Confirm retention by restoring an older retained pa
 - [x] Resume a partial two-volume receive on an isolated replacement host.
   Reverify the existing snapshot, reconstruct from the complete set and
   confirm a new backup with both protected roles.
+- [x] Recover from failure during the second Incus volume copy. Preserve the
+  detached first attempt and retry from verified snapshots before publishing
+  final volume names.
 - [ ] Stop and resume at every durable boundary. Test corrupted input, missing
   images, partial receive, lost host journals, stale grants, an unreachable prior
   owner and duplicate guest identity. Uncertain ownership blocks network release.

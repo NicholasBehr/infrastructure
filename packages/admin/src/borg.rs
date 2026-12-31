@@ -344,8 +344,8 @@ pub fn witnessed(r: &Recovery, key: &str, record: &str, action: &[&str]) -> Resu
         ["stage", repo, dest] => stage(r, Path::new(repo), point, &expected, Path::new(dest))?,
         ["verify", dest]
         | ["receive" | "resume-receive", dest, _]
-        | ["reconstruct-reference" | "reconstruct-verified-reference", dest, _, _]
-        | ["reconstruct-reference" | "reconstruct-verified-reference", dest, _, _, "--empty-data"] =>
+        | ["reconstruct-reference" | "reconstruct-verified-reference" | "resume-reference", dest, _, _]
+        | ["reconstruct-reference" | "reconstruct-verified-reference" | "resume-reference", dest, _, _, "--empty-data"] =>
         {
             let dir = Path::new(dest);
             check_files(dir, r, &m)?;
@@ -362,8 +362,9 @@ pub fn witnessed(r: &Recovery, key: &str, record: &str, action: &[&str]) -> Resu
                 };
                 quarantine = Some(receive::quarantine(dir, &m, &expected, target, mode)?.dataset);
             }
-            if let [op @ ("reconstruct-reference" | "reconstruct-verified-reference"), _, target, pin, options @ ..] =
-                action
+            if let [op @ ("reconstruct-reference"
+            | "reconstruct-verified-reference"
+            | "resume-reference"), _, target, pin, options @ ..] = action
             {
                 quarantine = Some(receive::reference::rebuild(
                     dir,
@@ -372,10 +373,10 @@ pub fn witnessed(r: &Recovery, key: &str, record: &str, action: &[&str]) -> Resu
                     target,
                     pin,
                     options == &["--empty-data"],
-                    if *op == "reconstruct-reference" {
-                        receive::Mode::Fresh
-                    } else {
-                        receive::Mode::Verified
+                    match *op {
+                        "reconstruct-reference" => receive::Mode::Fresh,
+                        "resume-reference" => receive::Mode::Populate,
+                        _ => receive::Mode::Verified,
                     },
                 )?);
             }

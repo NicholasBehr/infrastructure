@@ -325,6 +325,8 @@ Verification grants no permission to attach, start or release a guest.
 The trial assumes trusted test streams. It provides no sandbox for hostile
 ZFS inputs. The [native interruption test](tests/native-resume.py) requires
 a fresh offline VM, an empty quarantine root and both protected roles.
+Include a 2 MiB file in persist and an 8 MiB file in data. The test limits
+individual output files to 4 MiB during its first reconstruction attempt.
 Run it from `/run/source-stage` with the absolute admin executable and
 pinned image fingerprint as arguments, the test proof and escrow in that
 directory, staged files under `good` and the witness pin in `/run/witness.pub`.
@@ -347,9 +349,32 @@ If the standalone receive or resume step already completed, substitute
 `reconstruct-verified-reference` for `reconstruct-reference` with the same
 arguments. It requires the exact verified set and checks it again without
 receiving streams. Both paths hold a single VM-local recovery lock through
-Incus reconstruction. The manifest dataset advances to `reconstructing`
-before image import and `reconstructed` only after checking the stopped
-guest. Neither state permits a second attempt.
+Incus reconstruction. While the manifest dataset is in `populating`, the
+client copies both roles into uniquely named, detached Incus volumes.
+The sources are read-only clones outside the verified manifest subtree.
+Only after both copies finish and unmount does the state advance to
+`reconstructing`. The client then renames each volume, imports the pinned
+image and attaches the volumes to a new stopped guest. It records
+`reconstructed` after checking the guest. Neither of these last two
+states permits a second attempt. The two renames are separate operations.
+
+After an interrupted copy, inspect the local state property, remaining
+mounts, detached volumes, free space and running processes. Only proceed
+on an isolated host with no concurrent writers, no guest and state
+`populating`. For that case alone, use the same proof, image pin and
+data policy with the following command.
+
+```sh
+age -d -i recovery offline.age |
+  admin recovery witness.pub point.json resume-reference recovered vm "$fingerprint"
+```
+
+This rechecks the verified snapshots and recopies both roles into fresh
+volumes. Every attempt needs space for another pair. Previous copies and
+clones remain available for inspection. The client never adopts or clears
+a partial copy. If a final name may have been published or a guest created,
+preserve the VM for inspection and use a fresh target. Never use a failed
+result for release.
 
 The rehearsal supports only the reference container named `demo`, deployment
 `demo`, with protected persist on fast and data on bulk. By default both roles
@@ -358,13 +383,9 @@ shifted filesystem volumes, a 4096 MiB root, one CPU and 512 MiB memory.
 Use trusted test streams and a private scratch directory without concurrent
 writers. Only the test fixture has been qualified for this file copy procedure.
 
-The command performs the witnessed receive, imports the exact image, creates
-a stopped guest without profiles, and populates new Incus-managed volumes
-from read-only snapshot clones. It checks for a new instance UUID, the
-expected image and disk-only devices with autostart disabled. Quarantine
-and clones remain available for inspection. It never starts the guest.
-Failure can leave partial resources or temporary mounts. Inspect them on
-the isolated VM and retry on a fresh VM. Never use a failed result for release.
+The final checks require a new instance UUID, the expected image, no
+profiles and disk-only devices with autostart disabled. The administrator
+never starts the guest. Failure can leave temporary mounts.
 
 For a separate offline health test, verify the fence, start the guest and
 supply the original 64-byte synthetic token to `reference-check verify data`

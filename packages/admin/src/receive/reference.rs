@@ -20,11 +20,19 @@ fn incus(args: &[&str]) -> Result<Vec<u8>> {
     a.extend(["--project", "test"]);
     command("incus", &a)
 }
-fn prepare_volume(parent: &str, role: &str, pool: &str, point: Option<&str>) -> Result<()> {
-    let volume = format!("demo-{role}");
+// Never reuse a half-written volume. Only publish names after both copies
+// are unmounted. Failed attempts stay detached for inspection.
+fn prepare_volume(parent: &str, role: &str, pool: &str, point: Option<&str>) -> Result<String> {
+    let scratch = tempfile::tempdir_in("/run")?;
+    let suffix = scratch
+        .path()
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or("invalid temporary directory")?;
+    let volume = format!("recovery-{role}-{:.24}", digest(suffix.as_bytes()));
     let dataset = format!("system/incus/{pool}/custom/test_{volume}");
 
-    let clone = format!("{parent}/copy-{role}");
+    let clone = format!("{ROOT}/{volume}");
     if let Some(point) = point {
         let source = format!("{parent}/{role}@snapshot-{point}");
         // Preserve the verified, unmounted original. The clone is test evidence.
@@ -64,7 +72,6 @@ fn prepare_volume(parent: &str, role: &str, pool: &str, point: Option<&str>) -> 
             && property(&dataset, "type")? == "filesystem",
         "unexpected new volume"
     );
-    let scratch = tempfile::tempdir_in("/run")?;
     let base = scratch.path().to_str().ok_or("invalid scratch directory")?;
     let src = format!("{base}/src");
     let dst = format!("{base}/dst");
@@ -107,6 +114,15 @@ fn prepare_volume(parent: &str, role: &str, pool: &str, point: Option<&str>) -> 
     fs::remove_dir(src)?;
     fs::remove_dir(dst)?;
     fs::remove_dir(scratch)?;
+    check!(
+        property(&dataset, "mounted")? == "no",
+        "copy remains mounted"
+    );
+    Ok(volume)
+}
+
+fn attach(role: &str, pool: &str) -> Result<()> {
+    let volume = format!("demo-{role}");
     incus(&[
         "config",
         "device",
@@ -150,10 +166,33 @@ pub fn rebuild(
     let point = m["recovery_point"].as_str().ok_or("missing point")?;
     let empty: Vec<Value> = decode(&incus(&["list", "local:", "--format=json"])?)?;
     check!(empty.is_empty(), "test project must be empty");
+    if mode != Mode::Populate {
+        zfs(
+            &["set", "infrastructure:state=populating", &parent],
+            Stdio::null(),
+        )?;
+    }
+    let persist = prepare_volume(&parent, "persist", "fast", Some(point))?;
+    let data = prepare_volume(&parent, "data", "bulk", (!empty_data).then_some(point))?;
+    // Beyond this point a crash can leave a published name or a guest.
+    // Further attempts must fail closed, even if the instance is absent.
     zfs(
         &["set", "infrastructure:state=reconstructing", &parent],
         Stdio::null(),
     )?;
+    for (pool, temporary, name) in [
+        ("fast", persist, "demo-persist"),
+        ("bulk", data, "demo-data"),
+    ] {
+        incus(&[
+            "storage",
+            "volume",
+            "rename",
+            &format!("local:{pool}"),
+            &temporary,
+            name,
+        ])?;
+    }
     incus(&[
         "image",
         "import",
@@ -179,8 +218,8 @@ pub fn rebuild(
         "-c",
         &format!("user.infrastructure.recovery={digest}"),
     ])?;
-    prepare_volume(&parent, "persist", "fast", Some(point))?;
-    prepare_volume(&parent, "data", "bulk", (!empty_data).then_some(point))?;
+    attach("persist", "fast")?;
+    attach("data", "bulk")?;
     let rows: Vec<Value> = decode(&incus(&["list", "local:", "--format=json"])?)?;
     let [guest] = rows.as_slice() else {
         return Err("unexpected guest count".into());

@@ -405,7 +405,30 @@ were removed.
 
 This tested a real short ZFS stream and recovery between filesystem
 receives. It did not simulate a power loss during Incus volume population.
-A failed reconstruction still requires inspection and a fresh target.
+
+## Interrupted Incus volume population
+
+All four hosted jobs passed on `aa9bbd5`. The next native drill repeated
+the short ZFS receive and then forced a separate failure during Incus
+volume population. On the fresh test installation the administrator
+process had a 4 MiB per-file limit. The 2 MiB persist payload fit and
+the 8 MiB data copy failed. Both temporary volumes were detached and
+unmounted. Neither final volume name existed and the project had no guest.
+
+The ordinary reconstruction command refused replay. Explicit
+[resume-reference](ADMIN.md#reconstruct-the-offline-reference-fixture)
+retained both temporary filesystem GUIDs, copied a new pair and created
+a stopped guest with only disk devices. A second resume failed. After
+isolated startup, the original credential passed and both payload hashes
+matched. The post-capture marker was absent. The replacement completed
+a witnessed backup and both original streams replayed byte for byte.
+Cleanup removed the two disposable VMs, their disks, ISO and test provider.
+
+This injected a copy error with normal unmount handling. It did not
+simulate sudden power loss, a surviving child process or failure between
+final volume renames. The retry costs another pair of volumes. A failure
+once final names may have been published still requires inspection and a
+fresh target.
 
 ## Limits and remaining gates
 

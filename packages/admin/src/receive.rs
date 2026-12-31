@@ -38,6 +38,7 @@ pub enum Mode {
     Fresh,
     Resume,
     Verified,
+    Populate,
 }
 
 fn members(parent: &str) -> Result<std::collections::BTreeSet<String>> {
@@ -117,11 +118,12 @@ pub fn quarantine(
         )?;
     }
     fenced(&parent)?;
-    let expected_state = if mode == Mode::Verified {
-        "verified"
-    } else {
-        "receiving"
+    let expected_state = match mode {
+        Mode::Fresh | Mode::Resume => "receiving",
+        Mode::Verified => "verified",
+        Mode::Populate => "populating",
     };
+    let receiving = matches!(mode, Mode::Fresh | Mode::Resume);
     check!(
         zfs(
             &[
@@ -152,7 +154,7 @@ pub fn quarantine(
             check!(mode != Mode::Fresh, "unexpected existing dataset");
             inspect(&dataset, point, snapshot)?;
         } else {
-            check!(mode != Mode::Verified, "incomplete verified quarantine");
+            check!(receiving, "incomplete verified quarantine");
             missing.push((role, dataset, snapshot));
         }
     }
@@ -187,7 +189,7 @@ pub fn quarantine(
         inspect(&dataset, point, snapshot)?;
     }
     check!(members(&parent)? == expected, "incomplete quarantine");
-    if mode != Mode::Verified {
+    if receiving {
         zfs(
             &["set", "infrastructure:state=verified", &parent],
             Stdio::null(),
