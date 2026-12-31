@@ -188,7 +188,13 @@ impl Scope {
         self.check(&release, state)?;
         Ok((release, state))
     }
-    fn capture(&self, endpoint: &Endpoint, pending: &Path, rotation: bool) -> Result<()> {
+    fn capture(
+        &self,
+        endpoint: &Endpoint,
+        pending: &Path,
+        rotation: bool,
+        slot: Option<u64>,
+    ) -> Result<(String, String)> {
         let (release, state) = self.live()?;
         require!(
             if cfg!(feature = "native-test") {
@@ -346,18 +352,67 @@ impl Scope {
         if let Some(binding) = transition {
             record["transition"] = json!(binding);
         }
+        if let Some(slot) = slot {
+            record["scheduled_slot"] = json!(slot);
+        }
         save(&dir.join("state.json"), &record)?;
         save(
             &journals().join(format!("{}.latest", self.instance)),
             &json!(point),
         )?;
+        let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&record)?));
         if rotation {
             // Return the exact bytes committed by save(), before releasing the lock.
-            println!("{:x}", Sha256::digest(serde_json::to_vec(&record)?));
+            println!("{digest}");
         } else {
             println!("{} {point}", self.instance);
         }
-        Ok(())
+        Ok((point, digest))
+    }
+    fn receipt(&self, point: &str, expected: &str) -> Result<Value> {
+        require!(
+            point.starts_with("backup-guests-")
+                && point
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-'),
+            "unsafe recovery point"
+        );
+        let path = journals().join(format!("{PROJECT}-{}-{point}/state.json", self.instance));
+        let raw = read(&path)?;
+        require!(
+            expected == format!("{:x}", Sha256::digest(&raw)),
+            "capture receipt changed"
+        );
+        let receipt: Value = serde_json::from_slice(&raw)?;
+        require!(
+            receipt["phase"] == "cleaned"
+                && receipt["project"] == PROJECT
+                && receipt["recovery_point"] == point
+                && receipt["scope"] == json!(self)
+                && receipt["manifest_sha256"]
+                    .as_str()
+                    .is_some_and(|s| hex(s, 64)),
+            "wrong capture binding"
+        );
+        Ok(receipt)
+    }
+    fn completed_window(&self, done: &Value, slot: u64) -> Result<bool> {
+        if done["scope"] != json!(self) {
+            return Ok(false);
+        }
+        let saved = done["slot"].as_u64().ok_or("bad window receipt")?;
+        if saved < slot {
+            return Ok(false);
+        }
+        require!(saved <= now()? / 21600, "future backup window");
+        let point = done["point"].as_str().ok_or("missing scheduled point")?;
+        let digest = done["sha256"].as_str().ok_or("missing scheduled digest")?;
+        let receipt = self.receipt(point, digest)?;
+        require!(
+            receipt["rotation"] == false && receipt["scheduled_slot"] == saved,
+            "wrong scheduled receipt"
+        );
+        Ok(true)
     }
     fn transition(
         &self,
@@ -382,20 +437,8 @@ impl Scope {
         )?)?;
         let (release, state) = self.live()?;
         self.recovery(&point, &release)?;
-        let path = journals().join(format!("{PROJECT}-{}-{point}/state.json", self.instance));
-        let raw = read(&path)?;
-        require!(
-            expected == format!("{:x}", Sha256::digest(&raw)),
-            "capture receipt changed"
-        );
-        let receipt: Value = serde_json::from_slice(&raw)?;
-        require!(
-            receipt["transition"] == binding
-                && receipt["manifest_sha256"]
-                    .as_str()
-                    .is_some_and(|s| hex(s, 64)),
-            "wrong capture binding"
-        );
+        let receipt = self.receipt(&point, expected)?;
+        require!(receipt["transition"] == binding, "wrong capture binding");
         let stamp = receipt["since"]
             .as_str()
             .ok_or("missing capture time")?
@@ -403,7 +446,6 @@ impl Scope {
         require!(
             stamp >= since
                 && stamp <= nanos()?
-                && receipt["scope"] == json!(self)
                 && receipt["release"] == json!(release)
                 && receipt["rotation"] == true
                 && receipt["isolated"] == (action == "_release")
@@ -555,18 +597,24 @@ pub fn run(args: &[&str]) -> Result<()> {
             let path = journals().join(format!("{id}.window"));
             if path.try_exists()? {
                 let done: Value = serde_json::from_slice(&read(&path)?)?;
-                if done["scope"] == json!(scope)
-                    && done["slot"].as_u64().ok_or("bad window receipt")? >= slot
-                {
+                if scope.completed_window(&done, slot)? {
                     return Ok(());
                 }
             }
             window = Some((path, slot));
         }
         let _slot = runtime.slot()?;
-        scope.capture(&registry.endpoint, &pending, args[0] == "rotation-capture")?;
+        let (point, digest) = scope.capture(
+            &registry.endpoint,
+            &pending,
+            args[0] == "rotation-capture",
+            window.as_ref().map(|(_, slot)| *slot),
+        )?;
         if let Some((path, slot)) = window {
-            save(&path, &json!({"scope":scope,"slot":slot}))?;
+            save(
+                &path,
+                &json!({"scope":scope,"slot":slot,"point":point,"sha256":digest}),
+            )?;
         }
     } else {
         scope.transition(

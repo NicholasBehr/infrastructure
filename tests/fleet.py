@@ -330,6 +330,32 @@ exec {env} LD_PRELOAD={wrapper} NSS_WRAPPER_PASSWD={base}/passwd NSS_WRAPPER_GRO
         assert capture("east",True,"capture-due")==latest
         assert "incus stop" not in calls.read_text()[len(before):]
         assert latest[0]!=original["east"][0]
+        journals = root/"var/lib/incus-backup/journals"
+        window = journals/"office.window"
+        done = load(window)
+        journal = journals/f"prod-office-{latest[0]}/state.json"
+        raw = journal.read_bytes()
+        assert done["point"] == latest[0] and done["sha256"] == hashlib.sha256(raw).hexdigest()
+        assert done["slot"] == verified["scheduled_slot"]
+        journal.write_bytes(raw+b" ")
+        capture("east", False, "capture-due", "capture receipt changed")
+        journal.write_bytes(raw)
+        for patch, error in [
+            (dict(point="../other"), "unsafe recovery point"),
+            (dict(slot=2**60), "future backup window"),
+            (dict(point=None), "missing scheduled point"),
+            (dict(sha256="0"*64), "capture receipt changed"),
+        ]:
+            write(window, dict(done, **patch))
+            capture("east", False, "capture-due", error)
+        for patch in [dict(rotation=True), dict(scheduled_slot=done["slot"]-1)]:
+            write(journal, dict(verified, **patch))
+            write(window, dict(done, sha256=hashlib.sha256(journal.read_bytes()).hexdigest()))
+            capture("east", False, "capture-due", "wrong scheduled receipt")
+        journal.write_bytes(raw)
+        write(window, done)
+        assert capture("east", True, "capture-due") == latest
+        assert not (journals/"office.pending").exists()
 
         for host,name in deployments.items():
             deployment = storage/"deployments"/name

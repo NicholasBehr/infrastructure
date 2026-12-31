@@ -883,3 +883,25 @@ new incident marker. Escrow recovery verified both recovery pairs.
 A simulated runner also returned empty and duplicate receipt output.
 Both failures left the original guest online before lock handoff.
 Incus and ZFS were simulated throughout this lifecycle test.
+
+## Scheduled backup journal integrity
+
+All four hosted checks passed on `5f2e6a3`. A fresh single-disk Incus
+test VM booted from the installed system, paired, rebooted and retained
+its checkpoint and reference guest UUID. The guest had no NIC. The new
+runner captured the same reference image as above and both protected
+volumes to a disposable SSH Borg provider. Independent escrow verification
+covered the image and the 2,151,456-byte persist and 8,456,776-byte data
+streams. Both live payload hashes still matched after capture.
+
+The controller sent 289,681,676 bytes and received 289,645,684 bytes in
+18.79 seconds. The sampled staging peak was 278,597,596 bytes. Fifteen
+of 140 readiness probes failed within a 2.104-second interval. A repeat
+in the same window transferred zero SSH bytes.
+
+Appending a space to the cleaned journal caused the next scheduled run
+to fail with `capture receipt changed`. The guest boot ID stayed constant,
+with no pending incident or writer left behind. Restoring the original
+bytes allowed another zero-transfer repeat. The VM, ISO and private
+provider directory were removed. This drill covered scheduled capture.
+The online rotation handoff still needs native qualification.

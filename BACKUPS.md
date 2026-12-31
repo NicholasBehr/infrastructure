@@ -131,7 +131,16 @@ remains a separate approval. Provisioning does not activate a backup timer.
 * `backup-guests capture-due` checks the most recent configured six-hour
   UTC window in the last day. Night starts at 00 UTC, morning at 06,
   afternoon at 12 and evening at 18. Missed windows coalesce into one
-  capture. A durable per-scope receipt prevents repeating that window.
+  capture. Under the instance lock the runner checks the saved window
+  against the exact SHA-256 of its cleaned journal, scope, point and
+  scheduled slot before skipping work. Later manual or rotation captures
+  can advance the latest pointer independently. A future window or a
+  missing or damaged matching journal fails the batch before shutdown.
+  Older window files without a point and digest fail for the remainder
+  of that window. A manual capture is still available. A later due slot
+  supersedes the old file after successful capture. This local consistency
+  check does not establish offsite availability or protect against a
+  privileged writer replacing both files.
   Empty schedules have no automatic capture. No timer is enabled yet.
 * `backup-guests retention-plan INSTANCE` groups completed local receipts by
   last count and UTC days, Monday-based weeks, months and years. It protects
