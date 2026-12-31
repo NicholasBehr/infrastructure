@@ -352,11 +352,11 @@ receiving streams. Both paths hold a single VM-local recovery lock through
 Incus reconstruction. While the manifest dataset is in `populating`, the
 client copies both roles into uniquely named, detached Incus volumes.
 The sources are read-only clones outside the verified manifest subtree.
-Only after both copies finish and unmount does the state advance to
-`reconstructing`. The client then renames each volume, imports the pinned
-image and attaches the volumes to a new stopped guest. It records
-`reconstructed` after checking the guest. Neither of these last two
-states permits a second attempt. The two renames are separate operations.
+Once both copies finish and unmount, the client records their identities
+and advances to `publishing`. It renames each volume separately and checks
+the results. It enters `reconstructing` before importing the pinned image
+and attaching the volumes to a new stopped guest. It records
+`reconstructed` after checking the guest.
 
 After an interrupted copy, inspect the local state property, remaining
 mounts, detached volumes, free space and running processes. Only proceed
@@ -372,9 +372,44 @@ age -d -i recovery offline.age |
 This rechecks the verified snapshots and recopies both roles into fresh
 volumes. Every attempt needs space for another pair. Previous copies and
 clones remain available for inspection. The client never adopts or clears
-a partial copy. If a final name may have been published or a guest created,
-preserve the VM for inspection and use a fresh target. Never use a failed
-result for release.
+a partial copy.
+
+### Resume publication of the two final volume names
+
+If the local state is `publishing`, restore the original private staging
+directory and witness pin if they were on volatile storage. Check that the
+guest is absent and no other writer is active. Keep the original data
+policy, including `--empty-data` when applicable.
+
+```sh
+age -d -i recovery offline.age |
+  admin recovery witness.pub point.json resume-publication recovered vm "$fingerprint"
+```
+
+The manifest dataset's local `infrastructure:publication` property records
+the two temporary names and filesystem GUIDs in persist, data order.
+The client checks both pools before making changes. Each role must have
+exactly one matching name, either temporary or final, with the recorded
+GUID. Both filesystems must still be unmounted, detached and free of
+descendants. Recovery accepts only the expected order. It can complete
+both renames, skip the already completed persist rename or verify two
+completed renames. It never overwrites a conflicting volume.
+
+This procedure assumes a trusted, isolated test host. GUIDs identify
+filesystems and cannot prove that a writer left the contents unchanged.
+If identities, attachments or local state are uncertain, preserve the VM
+for inspection. Use a fresh target after an interruption in
+`reconstructing` or after a guest has been created.
+
+[The power-cut fixture](tests/native-publication.py) runs in the same
+staging layout as the short receive test on a separate, fresh disposable
+VM. It accepts `interrupt` or `resume` before the admin path and image pin.
+The first phase pauses its own administrator during the first rename.
+It creates `/run/rename-held` only after checking the two volume identities.
+The external controller must verify that marker and the disposable VM's
+ownership and disk before cutting power. After a new boot, restore the
+volatile inputs and run the second phase. It tests rejection of a changed
+GUID, restores the test record, resumes publication and checks replay refusal.
 
 The rehearsal supports only the reference container named `demo`, deployment
 `demo`, with protected persist on fast and data on bulk. By default both roles

@@ -121,6 +121,98 @@ fn prepare_volume(parent: &str, role: &str, pool: &str, point: Option<&str>) -> 
     Ok(volume)
 }
 
+// Persist both identities before making either name visible. Incus can finish
+// a rename even if its caller never sees the reply.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CopyIdentity {
+    temporary: String,
+    guid: u64,
+}
+impl CopyIdentity {
+    fn dataset(pool: &str, name: &str) -> String {
+        format!("system/incus/{pool}/custom/test_{name}")
+    }
+
+    fn new(pool: &str, temporary: String) -> Result<Self> {
+        let guid = property(&Self::dataset(pool, &temporary), "guid")?.parse()?;
+        Ok(Self { temporary, guid })
+    }
+
+    fn published(&self, role: &str, pool: &str) -> Result<bool> {
+        let suffix = self
+            .temporary
+            .strip_prefix(&format!("recovery-{role}-"))
+            .ok_or("invalid temporary volume")?;
+        check!(
+            suffix.len() == 24 && suffix.bytes().all(|b| b.is_ascii_hexdigit()) && self.guid != 0,
+            "invalid publication identity"
+        );
+        let name = format!("demo-{role}");
+        let volumes: Vec<Value> = decode(&incus(&[
+            "storage",
+            "volume",
+            "list",
+            &format!("local:{pool}"),
+            "--format=json",
+        ])?)?;
+        let mut matches = volumes.iter().filter(|v| {
+            v["type"] == "custom" && (v["name"] == name || v["name"] == self.temporary)
+        });
+        let v = matches.next().ok_or("missing recovery volume")?;
+        check!(
+            matches.next().is_none()
+                && v["project"] == "test"
+                && v["content_type"] == "filesystem"
+                && v["used_by"] == json!([])
+                && v["config"]["security.shifted"] == "true"
+                && v["config"]["size"] == "128MiB",
+            "ambiguous or unsafe recovery volume"
+        );
+        let published = v["name"] == name;
+        let dataset = Self::dataset(pool, if published { &name } else { &self.temporary });
+        check!(
+            property(&dataset, "guid")?.parse::<u64>()? == self.guid
+                && property(&dataset, "mounted")? == "no"
+                && property(&dataset, "mountpoint")? == "legacy"
+                && property(&dataset, "type")? == "filesystem"
+                && members(&dataset)? == [dataset].into(),
+            "changed recovery volume"
+        );
+        Ok(published)
+    }
+}
+
+fn publish(parent: &str, copies: &[CopyIdentity; 2]) -> Result<()> {
+    let roles = [("persist", "fast"), ("data", "bulk")];
+    let done = [
+        copies[0].published("persist", "fast")?,
+        copies[1].published("data", "bulk")?,
+    ];
+    check!(
+        copies[0].guid != copies[1].guid && (done[0] || !done[1]),
+        "invalid publication order"
+    );
+    for ((role, pool), (copy, already)) in roles.into_iter().zip(copies.iter().zip(done)) {
+        if !already {
+            incus(&[
+                "storage",
+                "volume",
+                "rename",
+                &format!("local:{pool}"),
+                &copy.temporary,
+                &format!("demo-{role}"),
+            ])?;
+        }
+        check!(copy.published(role, pool)?, "incomplete volume rename");
+    }
+    zfs(
+        &["set", "infrastructure:state=reconstructing", parent],
+        Stdio::null(),
+    )?;
+    Ok(())
+}
+
 fn attach(role: &str, pool: &str) -> Result<()> {
     let volume = format!("demo-{role}");
     incus(&[
@@ -166,33 +258,54 @@ pub fn rebuild(
     let point = m["recovery_point"].as_str().ok_or("missing point")?;
     let empty: Vec<Value> = decode(&incus(&["list", "local:", "--format=json"])?)?;
     check!(empty.is_empty(), "test project must be empty");
-    if mode != Mode::Populate {
-        zfs(
-            &["set", "infrastructure:state=populating", &parent],
+    let copies: [CopyIdentity; 2] = if mode == Mode::Publish {
+        let record = zfs(
+            &[
+                "get",
+                "-Hp",
+                "-s",
+                "local",
+                "-o",
+                "value",
+                "infrastructure:publication",
+                &parent,
+            ],
             Stdio::null(),
         )?;
-    }
-    let persist = prepare_volume(&parent, "persist", "fast", Some(point))?;
-    let data = prepare_volume(&parent, "data", "bulk", (!empty_data).then_some(point))?;
-    // Beyond this point a crash can leave a published name or a guest.
-    // Further attempts must fail closed, even if the instance is absent.
-    zfs(
-        &["set", "infrastructure:state=reconstructing", &parent],
-        Stdio::null(),
-    )?;
-    for (pool, temporary, name) in [
-        ("fast", persist, "demo-persist"),
-        ("bulk", data, "demo-data"),
-    ] {
-        incus(&[
-            "storage",
-            "volume",
-            "rename",
-            &format!("local:{pool}"),
-            &temporary,
-            name,
-        ])?;
-    }
+        decode(record.as_bytes())?
+    } else {
+        if mode != Mode::Populate {
+            zfs(
+                &["set", "infrastructure:state=populating", &parent],
+                Stdio::null(),
+            )?;
+        }
+        let copies = [
+            CopyIdentity::new(
+                "fast",
+                prepare_volume(&parent, "persist", "fast", Some(point))?,
+            )?,
+            CopyIdentity::new(
+                "bulk",
+                prepare_volume(&parent, "data", "bulk", (!empty_data).then_some(point))?,
+            )?,
+        ];
+        let record = serde_json::to_string(&copies)?;
+        zfs(
+            &[
+                "set",
+                &format!("infrastructure:publication={record}"),
+                &parent,
+            ],
+            Stdio::null(),
+        )?;
+        zfs(
+            &["set", "infrastructure:state=publishing", &parent],
+            Stdio::null(),
+        )?;
+        copies
+    };
+    publish(&parent, &copies)?;
     incus(&[
         "image",
         "import",

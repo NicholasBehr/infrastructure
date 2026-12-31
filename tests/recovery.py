@@ -119,6 +119,7 @@ def exercise_recovery(run, record):
         assert rejected.returncode and error in rejected.stderr
         for action in (["resume-receive","recovered","vm"],
                        ["reconstruct-verified-reference","recovered","vm",plan["release"]["image"]],
+                       ["resume-publication","recovered","vm",plan["release"]["image"]],
                        ["resume-reference","recovered","vm",plan["release"]["image"]]):
             rejected = subprocess.run([*proof,*action],input=secret,text=True,capture_output=True)
             assert rejected.returncode and error in rejected.stderr

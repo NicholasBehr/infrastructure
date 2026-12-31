@@ -426,9 +426,32 @@ Cleanup removed the two disposable VMs, their disks, ISO and test provider.
 
 This injected a copy error with normal unmount handling. It did not
 simulate sudden power loss, a surviving child process or failure between
-final volume renames. The retry costs another pair of volumes. A failure
-once final names may have been published still requires inspection and a
-fresh target.
+final volume renames. The retry costs another pair of volumes.
+
+## Power loss between volume renames
+
+All four hosted checks passed at `cf78f3d`. The subsequent
+[publication drill](tests/native-publication.py) used two successive
+single-disk test installations. After source deletion and witnessed
+recovery, the fixture stopped its own administrator while the first
+Incus rename completed. It checked the persisted GUIDs against the final
+persist name and temporary data name. The controller checked the test
+VM, disk and marker, forcibly powered off the VM and verified a different
+boot ID on restart.
+
+After restoring the volatile test inputs, changing the recorded data
+GUID blocked publication. Both filesystems remained under their prior
+names. Restoring the original record allowed the client to finish the
+data rename. Both original filesystem GUIDs survived. A repeated resume
+failed. The reconstructed guest was stopped, disk-only and excluded
+from autostart. Its original token and both file hashes passed after
+offline startup. The later marker was absent.
+
+The replacement writer produced a fresh witnessed point. Replaying the
+source yielded identical streams for both roles. Both VMs, disks, ISO
+and synthetic provider were removed. This exercised a VM power cut
+between completed operations. It did not interrupt Incus inside its
+rename transaction or during image import, instance creation or attachment.
 
 ## Limits and remaining gates
 

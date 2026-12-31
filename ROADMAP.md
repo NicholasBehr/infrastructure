@@ -108,6 +108,8 @@ not block other deployments. Confirm retention by restoring an older retained pa
 - [x] Recover from failure during the second Incus volume copy. Preserve the
   detached first attempt and retry from verified snapshots before publishing
   final volume names.
+- [x] Resume between final volume renames after a forced VM power cut.
+  Reject a conflicting record and verify both filesystem GUIDs after reboot.
 - [ ] Stop and resume at every durable boundary. Test corrupted input, missing
   images, partial receive, lost host journals, stale grants, an unreachable prior
   owner and duplicate guest identity. Uncertain ownership blocks network release.

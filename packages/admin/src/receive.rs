@@ -39,6 +39,7 @@ pub enum Mode {
     Resume,
     Verified,
     Populate,
+    Publish,
 }
 
 fn members(parent: &str) -> Result<std::collections::BTreeSet<String>> {
@@ -122,6 +123,7 @@ pub fn quarantine(
         Mode::Fresh | Mode::Resume => "receiving",
         Mode::Verified => "verified",
         Mode::Populate => "populating",
+        Mode::Publish => "publishing",
     };
     let receiving = matches!(mode, Mode::Fresh | Mode::Resume);
     check!(

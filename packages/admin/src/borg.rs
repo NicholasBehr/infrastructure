@@ -344,9 +344,14 @@ pub fn witnessed(r: &Recovery, key: &str, record: &str, action: &[&str]) -> Resu
         ["stage", repo, dest] => stage(r, Path::new(repo), point, &expected, Path::new(dest))?,
         ["verify", dest]
         | ["receive" | "resume-receive", dest, _]
-        | ["reconstruct-reference" | "reconstruct-verified-reference" | "resume-reference", dest, _, _]
-        | ["reconstruct-reference" | "reconstruct-verified-reference" | "resume-reference", dest, _, _, "--empty-data"] =>
-        {
+        | ["reconstruct-reference"
+        | "reconstruct-verified-reference"
+        | "resume-reference"
+        | "resume-publication", dest, _, _]
+        | ["reconstruct-reference"
+        | "reconstruct-verified-reference"
+        | "resume-reference"
+        | "resume-publication", dest, _, _, "--empty-data"] => {
             let dir = Path::new(dest);
             check_files(dir, r, &m)?;
             check!(
@@ -364,7 +369,8 @@ pub fn witnessed(r: &Recovery, key: &str, record: &str, action: &[&str]) -> Resu
             }
             if let [op @ ("reconstruct-reference"
             | "reconstruct-verified-reference"
-            | "resume-reference"), _, target, pin, options @ ..] = action
+            | "resume-reference"
+            | "resume-publication"), _, target, pin, options @ ..] = action
             {
                 quarantine = Some(receive::reference::rebuild(
                     dir,
@@ -376,6 +382,7 @@ pub fn witnessed(r: &Recovery, key: &str, record: &str, action: &[&str]) -> Resu
                     match *op {
                         "reconstruct-reference" => receive::Mode::Fresh,
                         "resume-reference" => receive::Mode::Populate,
+                        "resume-publication" => receive::Mode::Publish,
                         _ => receive::Mode::Verified,
                     },
                 )?);
