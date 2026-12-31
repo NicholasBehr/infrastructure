@@ -193,6 +193,35 @@ writes and the old image, shutdown snapshots and matching offsite archives.
 Snapshot retirement and manual incident resolution still require operator
 procedures. Monitor free space before further rotations.
 
+### Cancel a transition before fencing
+
+When a release is withdrawn, superseded or abandoned in PreBackup, use
+`lifecycle status DEPLOYMENT` and inspect the guest, backup journal and
+staging area. Keep the original transition document and signatures.
+Resolve any independent backup incident through the backup runner after
+inspection. Confirm the original root is online and the guest has never
+entered fencing for this operation. Then use the exact `binding` from the
+inspected journal.
+
+```sh
+lifecycle cancel-prebackup DEPLOYMENT BINDING
+```
+
+This administrator action takes the deployment and instance locks without
+waiting. It checks both signatures on the original plan, its generation
+and binding, the signed backup inventory, current root, UUID and volumes.
+An expired plan can identify the abandoned operation. It cannot authorize
+execution. A missing or changed plan, pending backup incident, wrong root,
+recorded lifecycle recovery point, shutdown snapshot or later phase blocks
+cancellation. No guest, archive, staging file or backup incident is modified.
+
+The journal moves to `Cancelled` and retains the generation and binding.
+Selection and scheduled backups can proceed subject to their usual checks.
+Any existing hold remains. A subsequent transition requires a strictly
+higher generation and valid authorization. Preserve the release checkpoint.
+Older binaries cannot read the new journal phase. Upgrade the executor and
+backup runner together before using this command.
+
 ## Verification boundary
 
 The lifecycle flake check builds both binaries. Only the fixture build accepts

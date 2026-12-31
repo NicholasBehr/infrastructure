@@ -197,6 +197,9 @@ bundle cannot re-enable a moved guest. Exercise synthetic storage first.
 - [x] Require a current signed release stream alongside dual-signed
   transitions. Recheck selection before fencing and reject withdrawn
   images before rebuild and network release in the simulated executor.
+- [x] Cancel a pre-fencing transition under both locks after operator
+  inspection. Preserve the generation floor and resume scheduled backups
+  with the original guest online.
 - [ ] Verify protected CI provenance for the selected artifact. Require
   explicit migration approval for major and cross-repository transitions.
   Preserve holds across replacement and roll back to a selected recovery

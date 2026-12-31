@@ -84,6 +84,12 @@ enum Phase {
     Releasing,
     Released,
     Committed,
+    Cancelled,
+}
+impl Phase {
+    fn resolved(self) -> bool {
+        matches!(self, Self::Committed | Self::Cancelled)
+    }
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -173,6 +179,29 @@ impl Run {
         );
         Ok(j)
     }
+    fn cancel_prebackup(&self, expected: &str) -> Result<()> {
+        require!(expected == self.binding, "wrong operation binding");
+        let deployment = File::open(&self.dir)?;
+        deployment.try_lock()?;
+        let instance = backup::instance_lock(&self.plan.instance)?;
+        instance.try_lock()?;
+        let mut j = self.current()?;
+        require!(
+            j.phase == Phase::PreBackup
+                && j.pre.is_none()
+                && j.post.is_none()
+                && j.snapshots.is_empty(),
+            "not an untouched pre-backup transition"
+        );
+        let (scope, installed) = backup::installed(&self.plan.deployment)?;
+        require!(
+            serde_json::to_value(&scope)? == serde_json::to_value(&self.plan.scope)?
+                && installed == self.plan.before,
+            "original deployment changed"
+        );
+        self.persist(&mut j, Phase::Cancelled)
+    }
+
     fn apply(&self) -> Result<()> {
         let lock = File::open(&self.dir)?;
         lock.try_lock()?;
@@ -185,6 +214,7 @@ impl Run {
                         println!("already committed");
                         return Ok(());
                     }
+                    Phase::Cancelled => return Err("cancelled generation".into()),
                     Phase::PreBackup => {
                         require!(!held(&self.dir)?, "deployment on hold");
                         selection::verify(&self.dir, p, Gate::BeforeFence)?;
@@ -201,7 +231,7 @@ impl Run {
             }
             old => {
                 require!(
-                    old.is_none_or(|j| j.generation < p.generation && j.phase == Phase::Committed),
+                    old.is_none_or(|j| j.generation < p.generation && j.phase.resolved()),
                     "rollback or unresolved operation"
                 );
                 require!(!held(&self.dir)?, "deployment on hold");
@@ -393,8 +423,8 @@ fn main() -> Result<()> {
     }
     let (action, id) = match words.as_slice() {
         ["select" | "apply" | "status" | "hold" | "unhold" | "held", id]
-        | ["_rotate" | "_release", id, _] => (words[0], *id),
-        _ => return Err("usage: lifecycle select|apply|status|hold|unhold|held DEPLOYMENT".into()),
+        | ["_rotate" | "_release" | "cancel-prebackup", id, _] => (words[0], *id),
+        _ => return Err("usage: lifecycle select|apply|status|hold|unhold|held DEPLOYMENT | cancel-prebackup DEPLOYMENT BINDING".into()),
     };
     require!(name(id), "invalid deployment name");
     let dir = root().join("var/lib/infrastructure-lifecycle").join(id);
@@ -408,6 +438,11 @@ fn main() -> Result<()> {
     }
     if action == "select" {
         return selection::run(&dir, id);
+    }
+    if action == "cancel-prebackup" {
+        let (plan, binding) = signed_plan(id)?;
+        prepare_directory(&dir)?;
+        return Run { plan, binding, dir }.cancel_prebackup(words[2]);
     }
     let (plan, binding) = authorize(id)?;
     prepare_directory(&dir)?;

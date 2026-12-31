@@ -105,7 +105,6 @@ impl Plan {
         Ok(())
     }
     fn validate(&self, id: &str, identity: &str) -> Result<()> {
-        self.valid_time()?;
         self.scope.validate(id, identity)?;
         require!(self.generation > 0, "invalid generation");
         require!(
@@ -182,6 +181,14 @@ pub(super) fn pin(path: &Path) -> Result<String> {
     Ok(format!("ssh-ed25519 {public}"))
 }
 pub fn authorize(id: &str) -> Result<(Plan, String)> {
+    let signed = signed_plan(id)?;
+    signed.0.valid_time()?;
+    Ok(signed)
+}
+
+// Cancellation authenticates an existing journal even after its lease ends.
+// Only authorize() supplies a plan for execution.
+pub(super) fn signed_plan(id: &str) -> Result<(Plan, String)> {
     let etc = root().join("etc/infrastructure");
     let dir = etc.join("lifecycle");
     let body = read(&dir.join(format!("{id}.json")))?;

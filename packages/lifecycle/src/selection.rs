@@ -79,7 +79,7 @@ pub(super) fn run(dir: &Path, id: &str) -> Result<()> {
     let journal = dir.join("current.json");
     if journal.try_exists()? {
         let last: Journal = serde_json::from_slice(&read(&journal)?)?;
-        require!(last.phase == Phase::Committed, "unresolved transition");
+        require!(last.phase.resolved(), "unresolved transition");
     }
     let (scope, installed) = backup::installed(id)?;
     let (index, candidate) = review(dir, &scope, &installed, false)?;

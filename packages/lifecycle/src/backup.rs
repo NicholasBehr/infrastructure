@@ -222,7 +222,7 @@ impl Scope {
             );
         } else if lifecycle.try_exists()? {
             let j: Journal = serde_json::from_slice(&read(&lifecycle)?)?;
-            require!(j.phase == Phase::Committed, "lifecycle unresolved");
+            require!(j.phase.resolved(), "lifecycle unresolved");
         }
         let stage = spool(&self.instance)?;
         let expected: u64 = self
@@ -447,6 +447,15 @@ fn capture_all(action: &str) -> Result<()> {
     require!(!failed.into_inner(), "one or more captures failed");
     Ok(())
 }
+pub(super) fn instance_lock(id: &str) -> Result<File> {
+    private(&journals())?;
+    Ok(File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock_path(id))?)
+}
+
 pub fn run(args: &[&str]) -> Result<()> {
     if args == ["capture-all"] {
         return capture_all("capture");
@@ -467,12 +476,7 @@ pub fn run(args: &[&str]) -> Result<()> {
             ),
         };
     require!(name(id), "invalid instance");
-    private(&journals())?;
-    let lock = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(lock_path(id))?;
+    let lock = instance_lock(id)?;
     if matches!(args[0], "capture" | "scheduled") {
         lock.try_lock()?;
     } else {

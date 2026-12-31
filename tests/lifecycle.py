@@ -339,6 +339,70 @@ def selection(base, request):
     assert "incus stop" not in (base/"calls").read_text()
     print("signed release selection, hold, replay and withdrawal passed",flush=True)
 
+def cancel(base, binding, success):
+    result=subprocess.run([binary,"cancel-prebackup","demo",binding],
+                          env=dict(os.environ,FIXTURE_ROOT=str(base)),capture_output=True,text=True,timeout=15)
+    assert (result.returncode==0)==success,result.stderr
+
+def sign_transition(pins, request):
+    body=json.dumps(request).encode()
+    (pins/"demo.json").write_bytes(body)
+    for role in ("admin","publisher"):
+        proof=subprocess.check_output(["ssh-keygen","-Y","sign","-q","-f",pins/role,
+            "-n",f"infrastructure-prod-{role}-upgrade-v1","-"],input=body)
+        (pins/f"demo.{role}.sig").write_bytes(proof)
+
+def interrupted_prebackup(base, request, credential, apply, capture):
+    pins=base/"etc/infrastructure/lifecycle"
+    state_dir=base/"var/lib/infrastructure-lifecycle/demo"
+    journals=base/"var/lib/incus-backup/journals"
+    current=state_dir/"current.json"
+    earlier=dict(request,generation=request["generation"]-1)
+    sign_transition(pins,earlier)
+    saved=credential.read_bytes()
+    credential.unlink()
+    apply(False)
+    credential.write_bytes(saved)
+    credential.chmod(0o600)
+    original=current.read_bytes()
+    binding=json.loads(original)["binding"]
+    assert json.loads(original)["phase"]=="PreBackup"
+    capture(False,"capture-due")
+    cancel(base,"0"*64,False)
+    with (journals/"demo.lock").open("a+") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        cancel(base,binding,False)
+    pending=journals/"demo.pending"
+    with pending.open("x") as marker:
+        marker.write('{"operation":"unresolved"}')
+    cancel(base,binding,False)
+    pending.unlink()
+    state=base/"state"
+    saved=state.read_bytes()
+    row=json.loads(saved)
+    for field in ("config","expanded_config"):
+        row[field]["volatile.base_image"]="9"*64
+    state.write_text(json.dumps(row))
+    cancel(base,binding,False)
+    state.write_bytes(saved)
+    sign_transition(pins,request)
+    cancel(base,binding,False)
+    assert current.read_bytes()==original
+    sign_transition(pins,dict(earlier,issued=now-600,expires=now-100))
+    apply(False)
+    control(base,"hold",True)
+    cancel(base,binding,True)
+    assert json.loads(current.read_bytes())==dict(json.loads(original),phase="Cancelled")
+    assert state.read_bytes()==saved and "incus stop" not in (base/"calls").read_text()
+    control(base,"held",True)
+    control(base,"unhold",False)
+    sign_transition(pins,earlier)
+    apply(False)
+    assert json.loads(current.read_bytes())["phase"]=="Cancelled"
+    sign_transition(pins,request)
+    control(base,"hold",True)
+    print("pre-backup cancellation and generation replay checks passed",flush=True)
+
 def verify_backup(base,commands,request,borg,apply):
     runner=commands/"backup-guests"
     def capture(ok,*args):
@@ -426,6 +490,8 @@ def verify_backup(base,commands,request,borg,apply):
     previous=(base/"calls").read_bytes()
     apply(False)
     assert not (state_dir/"current.json").exists() and (base/"calls").read_bytes()==previous
+    control(base,"unhold",False)
+    interrupted_prebackup(base,request,credential,apply,capture)
     capture(True,"capture-due")
     capture(True,"capture-due")
     control(base,"held",True)
@@ -435,7 +501,7 @@ def verify_backup(base,commands,request,borg,apply):
     control(base,"held",None)
     control(base,"unhold",None)
     apply(False)
-    assert not (state_dir/"current.json").exists()
+    assert json.loads((state_dir/"current.json").read_bytes())["phase"]=="Cancelled"
     (state_dir/"hold").unlink()
     apply(True)
     j=json.loads((base/"var/lib/infrastructure-lifecycle/demo/current.json").read_text())
@@ -552,14 +618,9 @@ def trial(fault):
             request["project"]="test"
         if fault=="real-borg":
             borg=repository(base,request,commands)
-        body=json.dumps(request).encode()
-        (pins/"demo.json").write_bytes(body)
         for role in ("admin","publisher"):
-            key=str(pins/role)
-            subprocess.run(["ssh-keygen","-qt","ed25519","-N","","-f",key],check=True)
-            proof=subprocess.check_output(["ssh-keygen","-Y","sign","-q","-f",key,
-                "-n",f"infrastructure-prod-{role}-upgrade-v1","-"],input=body)
-            (pins/f"demo.{role}.sig").write_bytes(proof)
+            subprocess.run(["ssh-keygen","-qt","ed25519","-N","","-f",pins/role],check=True)
+        sign_transition(pins,request)
         (pins.parent/"backup-admin.pub").write_bytes((pins/"admin.pub").read_bytes())
         def publish(path, record):
             data=json.dumps(record).encode()
@@ -579,7 +640,7 @@ def trial(fault):
         if fault=="newer-fenced":
             publish(base/"next",dict(index,generation=2,releases=index["releases"]+[newer]))
         if fault=="tamper":
-            (pins/"demo.json").write_bytes(body+b" ")
+            (pins/"demo.json").write_bytes(json.dumps(request).encode()+b" ")
         cfg={"volatile.uuid":plan["uuid"],"volatile.base_image":request["before"]["image"],
              "user.service.revision":plan["before"]["revision"],"user.infrastructure.version":"1.0.0",
              "user.infrastructure.host":"metal","user.infrastructure.deployment":"demo",
@@ -613,6 +674,7 @@ def trial(fault):
             assert status()==row
         elif fault in ("withdraw-fenced","withdraw-release"):
             assert status()["status"]=="Stopped" and "eth0" not in status()["devices"]
+            cancel(base,journal()["binding"],False)
             assert journal()["phase"]==("Capturing" if fault=="withdraw-fenced" else "Releasing")
             assert ("incus rebuild" in (base/"calls").read_text())==(fault=="withdraw-release")
         elif fault in ("tamper","expired","test-scope","downgrade","legacy","manual","major","minor-denied"):
@@ -629,12 +691,7 @@ def trial(fault):
             assert journal()["phase"]=="PostBackup" and "eth0" not in status()["devices"]
             (base/"fault").write_text("ok")
             request["expires"]+=100
-            renewed=json.dumps(request).encode()
-            (pins/"demo.json").write_bytes(renewed)
-            for role in ("admin","publisher"):
-                proof=subprocess.check_output(["ssh-keygen","-Y","sign","-q","-f",str(pins/role),
-                    "-n",f"infrastructure-prod-{role}-upgrade-v1","-"],input=renewed)
-                (pins/f"demo.{role}.sig").write_bytes(proof)
+            sign_transition(pins,request)
             apply(True)
             assert journal()["phase"]=="Committed"
             assert (base/"calls").read_text().count("incus rebuild")==1

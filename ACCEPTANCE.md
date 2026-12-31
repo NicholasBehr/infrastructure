@@ -817,3 +817,20 @@ stop left the new root stopped and fenced in Releasing. A newer patch
 published after fencing without withdrawing the selected image allowed
 the original transition to commit. These checks use local signed files.
 They do not measure remote distribution latency or prove CI provenance.
+
+## Pre-fencing cancellation
+
+All four hosted checks passed on `5eb019e`. In the subsequent lifecycle
+fixture, removing the synthetic writer interrupted generation 4 during
+PreBackup. Restoring the writer alone left scheduled capture blocked.
+Cancellation failed with a wrong binding, a busy instance lock, a pending
+backup incident, changed live fingerprint and a different signed plan.
+The journal remained byte-identical after these failures.
+
+The matching expired dual-signed plan could identify the operation for
+cancellation while execution remained blocked. Only the journal phase
+changed. The guest stayed online and an existing hold remained set.
+Renewing the cancelled generation failed. Scheduled capture succeeded
+against local encrypted Borg and generation 5 completed rotation and
+escrow recovery. Separate withdrawal cases refused cancellation after
+fencing and during release. These tests simulated Incus and ZFS.
