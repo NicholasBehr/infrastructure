@@ -1,6 +1,8 @@
 """Real SSH sessions over pipes, with a synthetic uid mapping and no listener."""
 from concurrent.futures import ThreadPoolExecutor
+import fcntl
 import json
+import time
 import os
 from pathlib import Path
 import shlex
@@ -97,7 +99,7 @@ UsePAM no
     remote("events", "archive", "list", error="not allowed")
     before = policy.read_bytes()
     assert before.count(b'restrict,command="') == 2
-    assert before.count(b" serve --append-only --restrict-to-repository ") == 2
+    assert before.count(b" serve-writer ") == 2
     # Unknown lines and missing keys must never be silently rewritten.
     for damaged in (before + b"# unexpected entry\n", before.splitlines(keepends=True)[0]):
         policy.write_bytes(damaged)
@@ -120,3 +122,45 @@ UsePAM no
     run("admin", "provision", root, "plans", "signer", "archive", fail=True)
     assert "revoked" in run("admin", "list", root, "plans")
     assert_revoked("archive")
+
+    run("age-keygen", "-o", "drain-target")
+    to = run("age-keygen", "-y", "drain-target")
+    replace = ["admin", "replace-host", root, "plans", "vm", to, "signer", "archive", "events"]
+    run(*replace, fail=True)  # events still active
+    # Hold a real Borg command open on an authenticated multiplexed SSH
+    # connection. Observing the inherited flock avoids a startup sleep.
+    directory = root / "deployments/events"
+    fd = os.open(directory, os.O_RDONLY)
+    control = [*ssh("events"), "-S", "writer.sock"]
+    with subprocess.Popen([*control, "-M", "-T", "fixture.invalid", "borg", "serve"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE) as active:
+        try:
+            deadline = time.monotonic() + 15
+            while True:
+                assert active.poll() is None, active.stderr.read()[:500]
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    break
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                assert time.monotonic() < deadline, "Borg never acquired its writer lock"
+                time.sleep(0.05)
+            result = subprocess.run(["admin", "revoke-writer", root, "signer", "events"],
+                                    capture_output=True, timeout=15)
+            assert result.returncode and b"sessions not drained" in result.stderr, result.stderr
+            assert_revoked("events")
+            # This channel skips SSH authentication but must recheck policy.
+            denied = subprocess.run([*control, "-T", "fixture.invalid", "borg", "serve"],
+                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+            assert denied.returncode and b"writer revoked" in denied.stderr, denied.stderr[:500]
+            result = subprocess.run(replace, capture_output=True, timeout=30)
+            assert result.returncode and b"sessions not drained" in result.stderr, result.stderr
+            assert not (root/"replacement").exists() and active.poll() is None
+        finally:
+            os.close(fd)
+            active.communicate(timeout=15)
+    run("admin", "revoke-writer", root, "signer", "events")
+    # Simulate a delayed forced command from the old connection after rotation.
+    return [line.split('"')[1].split() for line in before.decode().splitlines()
+            if line.startswith('restrict,command=')]

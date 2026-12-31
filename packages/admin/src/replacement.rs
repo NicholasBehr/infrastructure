@@ -69,6 +69,7 @@ pub fn run_host(
                 selected.contains(id.as_str()) && inv.policy.revoked(id),
                 "explicitly revoke and select every provisioned writer"
             );
+            storage::drained(root, id)?;
             let receipt: Receipt = decode(&read(dir.join("receipt"))?)?;
             let escrow: Recovery =
                 decode(decrypt(&cfg.identity, &dir.join("recovery.age"))?.as_bytes())?;
@@ -146,6 +147,9 @@ pub fn run_host(
                 && digest(&read(dir.join("recovery.age"))?) == next.escrow,
             "replacement receipt drift"
         );
+        if policy.revoked(id) {
+            storage::drained(root, id)?;
+        }
         policy.replace(id, &change.prior.writer, &change.public)?;
         updates.push((dir, encode(&next)?));
     }

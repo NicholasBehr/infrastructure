@@ -78,7 +78,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert approval()["records"]["archive"] == previous
     assert approval()["revision"] == 3
     run("provision", "renew", host, "signer.pub", "1", "publisher")
-    exercise(root, {"archive": g, "events": grant("events", "vm")}, run)
+    retired_commands = exercise(root, {"archive": g, "events": grant("events", "vm")}, run)
     # Host reinstallation must replace both writer keys, never silently
     # grant the withdrawn deployment or revive a previously retired recipient.
     run("age-keygen", "-o", "replacement")
@@ -86,7 +86,6 @@ with tempfile.TemporaryDirectory() as tmp:
     old = run("age-keygen", "-y", "vm")
     args = ["admin", "replace-host", root, "plans", "vm", to, "signer"]
     ids = ["archive", "events"]
-    run(*args, *ids, fail=True)  # events still active
     run("admin", "revoke-writer", root, "signer", "events")
     run(*args, "archive", fail=True)
     run(*args, *ids, "extra", fail=True)
@@ -110,6 +109,10 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not (root/"replacement").exists()
     assert host.read_text()==json.loads(json.loads(job)["body"])["next"]
     assert approval()["revision"] == 4 and approval()["records"]["extra"] is None
+    assert len(retired_commands) == 2
+    for command in retired_commands:
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+        assert result.returncode and b"writer key changed" in result.stderr, result.stderr
     assert escrow.read_bytes()==escrow_before
     for deployment in ids:
         run("age", "-d", "-i", "vm", data=approval()["records"][deployment], fail=True)

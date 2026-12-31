@@ -135,7 +135,9 @@ recovery time. This is the first end-to-end milestone.
 - [x] Provision unique restricted test writers after escrow and disaster probe
   verification. Replace a test installation under its original logical host ID
   with a new recipient and fresh SSH writers. Verify historical recovery.
-- [ ] Qualify withdrawal, revocation of active sessions, host moves and recovery
+- [x] Reject new commands on an authenticated SSH connection and block
+  replacement while an old Borg command holds the local deployment lock.
+- [ ] Qualify withdrawal, hosted session revocation, host moves and recovery
   after loss of the administrative client. Separate distribution readers, Borg
   writers and maintenance credentials.
 - [ ] Publish approved ciphertext, runtime inventory and signed indexes atomically

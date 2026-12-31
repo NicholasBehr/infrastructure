@@ -485,6 +485,7 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     let (root, plans) = match words.as_slice() {
+        ["serve-writer", root, id, key] => return storage::serve(Path::new(root), id, key),
         ["recovery", key, record, action @ ..] => {
             let r: Recovery = decode(&bytes(std::io::stdin())?)?;
             return borg::witnessed(&r, key, record, action);

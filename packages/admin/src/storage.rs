@@ -3,7 +3,7 @@
 use super::*;
 
 const FILE: &str = "authorized_keys";
-const HEADER: &str = "# infrastructure test writers v1\n";
+const HEADER: &str = "# infrastructure test writers v2\n";
 
 struct Writer {
     public: String,
@@ -34,19 +34,23 @@ impl Policy {
                 name(id) && keys.insert(&w.public) && public(&w.public)? == w.public,
                 "invalid or reused writer"
             );
-            let repo = root.join("deployments").join(id).join("repository");
-            let path = repo.to_str().ok_or("non-UTF8 repository path")?;
-            check!(
-                path.bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"/._-+".contains(&c)),
-                "unsafe forced-command path"
-            );
+            let exe = env::current_exe()?;
+            let command = exe.to_str().ok_or("non-UTF8 admin path")?;
+            let path = root.to_str().ok_or("non-UTF8 provider path")?;
+            for value in [command, path] {
+                check!(
+                    value
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"/._-+".contains(&c)),
+                    "unsafe forced-command path"
+                );
+            }
             if w.revoked {
                 out.push_str("# revoked ");
             } else {
                 out.push_str(&format!(
-                    "restrict,command=\"{} serve --append-only --restrict-to-repository {path}\" ",
-                    env!("BORG")
+                    "restrict,command=\"{command} serve-writer {path} {id} {}\" ",
+                    digest(w.public.as_bytes())
                 ));
             }
             out.push_str(&format!("{} {id}\n", w.public));
@@ -149,7 +153,52 @@ impl Policy {
         let w = self.0.get_mut(id).ok_or("unknown writer")?;
         w.revoked = true;
         self.save(root)?;
+        // Deny new sessions first, even when an existing writer is busy.
+        drained(root, id)?;
         println!("revoked writer for {id}");
         Ok(())
     }
+}
+
+// Lock the stable deployment directory, never the replaceable policy inode.
+// A shared holder must reread policy *after* acquiring its lock. Once the
+// disabled policy is durable, one exclusive acquisition proves all commands
+// admitted under the old key have exited.
+fn deployment(root: &Path, id: &str) -> Result<File> {
+    check!(name(id), "invalid deployment");
+    let dir = root.join("deployments").join(id);
+    check!(
+        dir.canonicalize()? == dir && dir.is_dir(),
+        "invalid deployment directory"
+    );
+    Ok(File::open(dir)?)
+}
+
+pub fn drained(root: &Path, id: &str) -> Result<()> {
+    deployment(root, id)?
+        .try_lock()
+        .map_err(|_| "writer disabled but sessions not drained")?;
+    Ok(())
+}
+
+pub fn serve(root: &Path, id: &str, fingerprint: &str) -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    let guard = deployment(root, id)?;
+    guard.lock_shared()?;
+    let policy = Policy::load(root)?;
+    policy.verify(id, fingerprint)?;
+    check!(!policy.revoked(id), "writer revoked");
+    let repo = root.join("deployments").join(id).join("repository");
+    check!(
+        repo.canonicalize()? == repo && repo.is_dir(),
+        "invalid repository"
+    );
+    // Pass the lock into Borg itself so killing a supervising process cannot
+    // leave an untracked server. Never execute the client's command string.
+    rustix::io::fcntl_setfd(&guard, rustix::io::FdFlags::empty())?;
+    Err(Command::new(env!("BORG"))
+        .args(["serve", "--append-only", "--restrict-to-repository"])
+        .arg(repo)
+        .exec()
+        .into())
 }

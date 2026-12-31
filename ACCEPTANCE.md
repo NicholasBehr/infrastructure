@@ -97,6 +97,19 @@ writer fail before shutdown. The other host completes another capture.
 The disaster credential recovers both original points after revocation.
 Incus and ZFS are simulated in this check.
 
+## Active writer revocation
+
+All four hosted checks passed at `86ed08e`. The subsequent local
+[writer check](tests/writers.py) held a real Borg command open through
+OpenSSH over pipes. It observed the shared directory lock, revoked the
+writer and verified that a fresh login failed. A new channel through the
+already authenticated control socket failed the command's policy check.
+Replacement failed before journal creation while the original command was
+still running. After the client closed that command, a repeated revocation
+succeeded. Replaying each original forced command after replacement failed
+the key fingerprint check. This verifies cooperative draining on the local
+provider. It does not test forced termination or a hosted storage account.
+
 ## Replacement installation grants
 
 The admin check replaces two writers on one logical host while leaving a

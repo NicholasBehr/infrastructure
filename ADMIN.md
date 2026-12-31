@@ -90,9 +90,18 @@ key with a staged approval. Resume the same deployment or revoke the writer.
 The deployment receipt pins the public key digest. Missing authorizations,
 duplicate keys and unexpected policy syntax block normal provisioning.
 
-Every active entry uses OpenSSH `restrict` and forces the pinned Borg
-executable to run `serve --append-only --restrict-to-repository` with one
-absolute repository path. The host grant carries a relative locator beneath
+Every active entry uses OpenSSH `restrict` and forces the local Rust
+`serve-writer` command with the deployment ID and writer fingerprint.
+Each command takes a shared lock on the deployment directory, checks the
+current policy and key again and passes the lock into the pinned Borg
+executable running `serve --append-only --restrict-to-repository` with
+one absolute repository path. The provider needs the same pinned admin
+build for the life of the rehearsal. The v2 test policy rejects v1 files
+and changed executable paths. Start with a fresh disposable fixture.
+Keep deployment directories stable and on a local filesystem with working
+advisory locks. Do not rename or recreate them while serving writers.
+
+The host grant carries a relative locator beneath
 the provider root. Each deployment has a different repository, even when
 two hosts run the same service. Uploads to different repositories can run
 concurrently. Borg's own repository lock still applies within one repository.
@@ -115,10 +124,18 @@ mounted repository. It atomically replaces the entry with a disabled comment
 and preserves sibling access. Repeating the command is safe. Provisioning a
 revoked ID stops. A replacement installation requires a separate approval.
 
-This operation denies new SSH sessions. It does not terminate existing
-connections, recall the passphrase or withdraw a previously published grant.
-Fence the old host and withdraw its grant separately. The test ledger and
-policy share a trust boundary. Restoring an old policy can restore access.
+The disabled policy blocks new logins and new commands on existing
+multiplexed connections. Borg commands already admitted may finish.
+If the exclusive lock check fails, the command exits unsuccessfully with
+`writer disabled but sessions not drained`. Leave the key disabled, fence
+the former owner, end or wait for its active commands and repeat revocation.
+Replacement checks for outstanding commands before preparing grants and
+again when resuming a pending replacement. It never kills a transfer.
+A stuck command can block replacement indefinitely.
+
+Revoke grants separately. The old host may still know the passphrase.
+The local lock does not cover direct repository access or hosted providers.
+The test ledger and policy share a trust boundary. Restoring an old policy can restore access.
 
 ### Replace a lost test installation
 
