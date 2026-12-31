@@ -43,18 +43,76 @@ fn archive_project() -> &'static str {
         PROJECT
     }
 }
+fn file_writer(dir: &Path, s: &Scope) -> Result<Writer> {
+    let file = dir.join(format!("{}.json", s.deployment));
+    let meta = file.symlink_metadata()?;
+    require!(
+        meta.is_file()
+            && meta.uid() == fs::metadata("/proc/self")?.uid()
+            && meta.mode() & 0o077 == 0,
+        "unsafe writer credential"
+    );
+    Ok(serde_json::from_slice(&read(&file)?)?)
+}
+
+#[cfg(any(feature = "native-test", feature = "fixture"))]
+fn paired_writer(s: &Scope, host: &Endpoint) -> Result<Writer> {
+    use std::os::{fd::OwnedFd, unix::net::UnixStream};
+    // Require the host's /run tmpfs, without a persistent overmount
+    // at the credential directory. The fixture supplies a synthetic table.
+    let table = fs::read_to_string(root().join("proc/self/mountinfo"))?;
+    let mut mounts = table.lines().filter(|line| {
+        matches!(
+            line.split_whitespace().nth(4),
+            Some("/run" | "/run/infrastructure-backup")
+        )
+    });
+    let entry = mounts.next().ok_or("missing volatile writer mount")?;
+    require!(
+        mounts.next().is_none()
+            && entry.split_whitespace().nth(4) == Some("/run")
+            && entry
+                .split_once(" - ")
+                .is_some_and(|(_, fs)| fs.starts_with("tmpfs ")),
+        "unsafe writer mount"
+    );
+    let state = root().join("var/lib/host-provision");
+    #[cfg(feature = "fixture")]
+    let identity = state.join("identity");
+    #[cfg(feature = "native-test")]
+    let identity = root().join("etc/infrastructure/identity");
+    let (local, remote) = UnixStream::pair()?;
+    let mut child = tool("provision")
+        .arg("backup-writer")
+        .arg(state)
+        .arg(identity)
+        .args([&s.deployment, &host.runtime_digest])
+        .stdin(Stdio::from(OwnedFd::from(remote)))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut raw = Vec::new();
+    let received = local.take(4097).read_to_end(&mut raw);
+    let status = child.wait()?;
+    require!(
+        status.success() && received? <= 4096,
+        "paired writer unavailable"
+    );
+    serde_json::from_slice(&raw).map_err(|_| "invalid paired writer".into())
+}
+
 impl Repository {
     pub fn open(s: &Scope, host: &Endpoint) -> Result<Self> {
         let dir = root().join("run/infrastructure-backup");
-        let file = dir.join(format!("{}.json", s.deployment));
-        let meta = file.symlink_metadata()?;
-        require!(
-            meta.is_file()
-                && meta.uid() == fs::metadata("/proc/self")?.uid()
-                && meta.mode() & 0o077 == 0,
-            "unsafe writer credential"
-        );
-        let writer: Writer = serde_json::from_slice(&read(&file)?)?;
+        #[cfg(any(feature = "native-test", feature = "fixture"))]
+        let writer = if host.paired {
+            private(&dir)?;
+            paired_writer(s, host)?
+        } else {
+            file_writer(&dir, s)?
+        };
+        #[cfg(not(any(feature = "native-test", feature = "fixture")))]
+        let writer = file_writer(&dir, s)?;
         require!(
             writer.locator == format!("deployments/{}/repository", s.deployment)
                 && hex(&writer.passphrase, 64)

@@ -115,6 +115,39 @@ exec {env} LD_PRELOAD={wrapper} NSS_WRAPPER_PASSWD={base}/passwd NSS_WRAPPER_GRO
                                      devices=disks,expanded_devices=disks))
             (root/"fault").write_text("fleet")
 
+        # West has a real encrypted installation checkpoint and no writer file.
+        west_root = base/"host-west"
+        west_etc = west_root/"etc/infrastructure"
+        state_dir = west_root/"var/lib/host-provision"
+        state_dir.mkdir(mode=0o700)
+        (state_dir/"keys").mkdir(mode=0o700)
+        shutil.copyfile(base/"west", state_dir/"keys/age")
+        (state_dir/"identity").write_text("test west incus west -")
+        (west_root/"run/current-system/sw/bin/provision").symlink_to(shutil.which("provision"))
+        mounts = west_root/"proc/self/mountinfo"
+        mounted = mounts.read_text() + "11 1 0:11 / /run rw - tmpfs tmpfs rw\n"
+        mounts.write_text(mounted)
+        volatile = west_root/"run/infrastructure-backup"
+        (volatile/"home.json").unlink()
+        volatile.rmdir()
+        runtime = load(west_etc/"runtime.json")
+        plans["west"]["runtime"] = dict(runtime,project="test")
+        write(base/"plans",plans)
+        call("admin","update-runtime",storage,"plans","west","2","signer")
+        approval = storage/"hosts/west.json"
+        cp = dict(admin=(base/"signer.pub").read_text(), publisher=(base/"witness.pub").read_text(),
+                  bundle=json.loads(call("provision","renew",approval,"signer.pub","1","witness")))
+        write(state_dir/"checkpoint",cp)
+        runtime_digest = hashlib.sha256(json.dumps(plans["west"]["runtime"],sort_keys=True,
+                                                   separators=(",",":")).encode()).hexdigest()
+        direct = subprocess.run(["provision","backup-writer",state_dir,state_dir/"identity",
+                                 "home",runtime_digest], input=b"", capture_output=True, timeout=15)
+        assert direct.returncode and not direct.stdout
+        binding = load(west_etc/"backups.json")
+        binding["endpoint"]["paired"] = True
+        write(west_etc/"backups.json",binding)
+        approve_inventory(base, west_etc)
+
         assert credentials["east"]["repository_id"] != credentials["west"]["repository_id"]
 
         def capture(host, success, action="capture-all", error="Borg info failed"):
@@ -123,6 +156,8 @@ exec {env} LD_PRELOAD={wrapper} NSS_WRAPPER_PASSWD={base}/passwd NSS_WRAPPER_GRO
             previous = calls.read_text() if calls.exists() else ""
             result = subprocess.run([runner, action], env=dict(os.environ, FIXTURE_ROOT=str(root)),
                                     timeout=120, capture_output=True, text=True)
+            for value in (credentials[host]["passphrase"], "BEGIN OPENSSH PRIVATE KEY"):
+                assert value not in result.stdout and value not in result.stderr
             assert (result.returncode == 0)==success, (host,result.stderr[:300])
             if not success:
                 assert error in result.stderr, result.stderr[:300]
@@ -149,6 +184,8 @@ exec {env} LD_PRELOAD={wrapper} NSS_WRAPPER_PASSWD={base}/passwd NSS_WRAPPER_GRO
                 signature = call("ssh-keygen","-Y","sign","-n","infrastructure-test-recovery-v1",
                                  "-f","witness",data=raw)
                 write(base/f"{name}.proof",dict(body=raw.decode(),signature=signature.decode()))
+            # Simulate loss of all volatile writer state across a restart.
+            volatile.rmdir()
             # Give the wrong writer the correct repository ID and passphrase.
             key = base/"host-east/run/infrastructure-backup/office.json"
             write(key, dict(credentials["east"],private_key=credentials["west"]["private_key"]))
@@ -159,6 +196,40 @@ exec {env} LD_PRELOAD={wrapper} NSS_WRAPPER_PASSWD={base}/passwd NSS_WRAPPER_GRO
             sibling = pool.submit(capture,"west",True)
             denied.result()
             assert sibling.result()[0] != original["west"][0]
+
+        assert not list(volatile.iterdir())
+        # Even a perfectly valid loose writer must never bypass a paired policy.
+        write(volatile/"home.json", credentials["west"])
+        (volatile/"home.json").chmod(0o600)
+        mounts.write_text(mounted.replace("tmpfs tmpfs", "zfs system/host"))
+        capture("west",False,error="unsafe writer mount")
+        mounts.write_text(mounted)
+        refusal = "paired writer unavailable"
+        expired = copy.deepcopy(cp)
+        index = expired["bundle"]["index"]
+        body = json.loads(index["body"])
+        body.update(issued=int(time.time())-120,expires=int(time.time())-60)
+        index["body"] = json.dumps(body)
+        index["signature"] = call("ssh-keygen","-Y","sign","-n","infrastructure-test-index-v1",
+                                  "-f","witness","-",data=index["body"].encode()).decode()
+        write(state_dir/"checkpoint",expired)
+        capture("west",False,error=refusal)
+        write(state_dir/"checkpoint",cp)
+        write(west_etc/"runtime.json",dict(runtime,backupConnections=2))
+        approve_inventory(base,west_etc)
+        capture("west",False,error=refusal)
+        write(west_etc/"runtime.json",runtime)
+        approve_inventory(base,west_etc)
+        write(state_dir/"checkpoint",{})
+        capture("west",False,error=refusal)
+        write(base/"west-plan",plans["west"])
+        to = call("age-keygen","-y","west").decode().strip()
+        (base/"withdrawn").write_bytes(call("provision","approve","west-plan",to,"4","signer",approval,
+                                           data=b'{"home":null}'))
+        cp["bundle"] = json.loads(call("provision","renew","withdrawn","signer.pub","2","witness"))
+        write(state_dir/"checkpoint",cp)
+        capture("west",False,error=refusal)
+        print("paired backup, volatile restart, drift and withdrawal passed",flush=True)
 
         call("age-keygen","-o","replacement")
         recipient = call("age-keygen","-y","replacement").decode().strip()

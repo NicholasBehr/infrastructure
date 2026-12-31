@@ -157,8 +157,10 @@ recovery time. This is the first end-to-end milestone.
   reject replay, handle clock skew, and define outage behavior. A stale lease
   blocks new changes. Preserve running guests. Define a bounded policy for
   continuing existing backups through a publisher outage.
-- [ ] Materialize verified credentials only in private volatile storage and
-  reconcile them on reboot. Ensure no secrets enter Nix outputs, logs or reports.
+- [x] Request a writer at capture time from a signed test checkpoint and
+  repeat a real Borg backup after simulated loss of volatile credentials.
+- [ ] Reboot a paired test VM and repeat capture with a current lease. Verify
+  credential cleanup after process interruption and inspect logs and outputs.
 
 **Exit gate** — With the administrative machine offline beyond the old approval
 lifetime, two enrolled test hosts renew independently. An unauthorized publisher

@@ -196,6 +196,24 @@ file. The SFTP rehearsal transported a signed runtime with a withdrawal.
 The workflow runs this check with disposable credentials. It has no
 persistent publisher state, deployment secrets or hosted delivery access.
 
+## Paired backup credentials
+
+All four hosted jobs passed on `d8a8de8`. The subsequent
+[fleet test](tests/fleet.py) enrolled one simulated host with a signed
+runtime and an encrypted writer record. Its peer retained the file interface.
+The paired runner requested one credential over a private socket and backed
+up through restricted SSH to real Borg. Removing the empty volatile directory
+between captures forced the second invocation to recreate it. The second
+backup succeeded while the other host's retired key failed.
+
+The test supplied a valid loose writer file and separately exercised a
+changed runtime, corrupted checkpoint, expired lease, persistent mount and
+signed withdrawal. Each blocked
+capture before the guest stop. The test uses simulated Incus, mount tables
+and ZFS. It constructs the checkpoint from a signed bundle in the fixture.
+A real reboot, cleanup after abrupt process death and production delivery
+remain open. See [paired test writers](BACKUPS.md#paired-test-writers).
+
 ## Replacement installation grants
 
 The admin check replaces two writers on one logical host while leaving a

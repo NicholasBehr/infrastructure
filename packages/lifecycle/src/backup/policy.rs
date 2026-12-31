@@ -66,6 +66,19 @@ impl Runtime {
         let runtime: Self = serde_json::from_slice(&inventory)?;
         let mut enrollment: Enrollment = serde_json::from_slice(&bindings)?;
         enrollment.endpoint.known_hosts = known;
+        #[cfg(any(feature = "native-test", feature = "fixture"))]
+        if enrollment.endpoint.paired {
+            let value: Value = serde_json::from_slice(&inventory)?;
+            // The simulated runner exercises prod inventory against test-only grants.
+            #[cfg(feature = "fixture")]
+            let value = {
+                let mut test = value;
+                test["project"] = json!("test");
+                test
+            };
+            enrollment.endpoint.runtime_digest =
+                format!("{:x}", Sha256::digest(serde_json::to_vec(&value)?));
+        }
         let identity = fs::read_to_string(etc.join("identity"))?;
         let fields: Vec<_> = identity.split_whitespace().collect();
         require!(

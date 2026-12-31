@@ -50,10 +50,11 @@ set of files. It cannot establish the newest generation, revoke an earlier
 approval with identical live identities, or authorize network release.
 The writer grant remains independently restricted by the repository.
 
-The receiver must materialize the corresponding writer JSON as
+The native test and fleet runners support [paired writer access](#paired-test-writers).
+The legacy file interface expects the writer JSON in
 `/run/infrastructure-backup/DEPLOYMENT.json` on private volatile storage,
-owned by root with mode 0600. The fields match the administrative client payload
-inside the encrypted grant.
+owned by root with mode 0600. Both interfaces use the same fields from the
+administrative client's encrypted grant.
 
 | Field | Binding |
 | --- | --- |
@@ -79,6 +80,38 @@ key to append-only Borg access to its one repository. A client cannot establish
 server enforcement by inspecting a repository ID. Keep recovery and compaction
 credentials off hosts. Enforce a single active owner per repository when moving
 a deployment. Local locks do not coordinate different hosts.
+
+## Paired test writers
+
+On a disposable Incus test host, install a signed provisioning bundle
+with runtime inventory and an actual encrypted test writer grant.
+Set `endpoint.paired` to `true` in the test backup enrollment before
+signing the registry. The installed `provision` binary and the native
+runner must both support this mode. The production build rejects this
+test-only field. Existing unpaired fixtures still use the file interface.
+
+When opening a repository, the runner requests the deployment's writer
+over an anonymous Unix socket. The receiver holds a shared checkpoint lock
+while rechecking the administrator and publisher signatures, current lease,
+installation, grant bindings and signed runtime. The runtime JSON must
+match the separately approved backup inventory after normalization. A
+missing, expired, corrupt, mismatched or withdrawn grant blocks this capture
+before shutdown, even if an old file is present. A new pull can refresh the
+lease. No disconnected grace period is enabled.
+
+Only the selected writer crosses the socket. The runner checks it against
+the registered repository, deployment and protected roles. It creates a
+private temporary SSH directory under `/run/infrastructure-backup` on
+tmpfs. A normal return removes the key and pinned server file. An abrupt
+process death may leave temporary files until reboot. The next invocation
+does not reuse them. Reboot requires the persistent installation keys and
+an unexpired checkpoint or a successful pull. No decrypted writer JSON
+needs to be restored.
+
+The lease controls admission to a new backup. Once admitted, a capture
+can finish after expiry or withdrawal. Revoke provider access and drain
+active commands separately when changing owners. The local backup registry
+remains a separate approval. Provisioning does not activate a backup timer.
 
 ## Capture
 

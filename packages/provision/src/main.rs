@@ -407,6 +407,15 @@ fn initialize(dir: &Path) -> Result<()> {
     Ok(())
 }
 fn verified(dir: &Path, identity: &str, cp: &Checkpoint) -> Result<(Approval, Index)> {
+    verify_grants(dir, identity, cp, None).map(|(a, index, _)| (a, index))
+}
+fn verify_grants(
+    dir: &Path,
+    identity: &str,
+    cp: &Checkpoint,
+    requested: Option<&str>,
+) -> Result<(Approval, Index, Option<Grant>)> {
+    let mut selected = None;
     let (a, index) = checked(&cp.bundle, &cp.admin, &cp.publisher, now()?)?;
     let p = &a.plan;
     let scope = identity.split_whitespace().collect::<Vec<_>>();
@@ -436,19 +445,68 @@ fn verified(dir: &Path, identity: &str, cp: &Checkpoint) -> Result<(Approval, In
             );
             data.grant.validate()?;
             for (kind, value) in [
-                ("repository", data.grant.repository),
-                ("writer", data.grant.writer),
-                ("escrow", data.grant.escrow),
+                ("repository", &data.grant.repository),
+                ("writer", &data.grant.writer),
+                ("escrow", &data.grant.escrow),
             ] {
                 check!(
-                    bindings.insert((kind, value)),
+                    bindings.insert((kind, digest(value.as_bytes()))),
                     "shared deployment credentials"
                 );
+            }
+            if requested == Some(id.as_str()) {
+                selected = Some(data.grant);
             }
         }
     }
     check!(now()? < index.expires, "expired during verification");
-    Ok((a, index))
+    Ok((a, index, selected))
+}
+
+// Return one synthetic credential over the caller's anonymous socket only.
+// Never send plaintext to a terminal, redirected output or the service journal.
+fn backup_writer(dir: &Path, identity: &str, id: &str, runtime: &str) -> Result<()> {
+    use std::os::{
+        fd::AsFd,
+        unix::{fs::PermissionsExt, net::UnixStream},
+    };
+    let mut channel = UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned()?);
+    check!(
+        channel.peer_addr()?.is_unnamed() && channel.local_addr()?.is_unnamed(),
+        "private socket required"
+    );
+    check!(
+        dir.symlink_metadata()?.is_dir() && dir.metadata()?.permissions().mode() & 0o077 == 0,
+        "private receiver required"
+    );
+    let lock = File::open(dir)?;
+    lock.try_lock_shared()?;
+    let cp: Checkpoint = decode(&read(dir.join("checkpoint"))?)?;
+    let (a, index, grant) = verify_grants(dir, identity, &cp, Some(id))?;
+    check!(
+        a.plan.system == "incus"
+            && digest(&encode(
+                a.runtime.as_ref().ok_or("signed runtime required")?
+            )?) == runtime,
+        "wrong backup runtime"
+    );
+    let grant = grant.ok_or("writer withdrawn")?;
+    let raw = grant
+        .writer
+        .strip_prefix("test-")
+        .ok_or("expected test writer")?;
+    let writer: serde_json::Value = decode(raw.as_bytes())?;
+    check!(
+        writer["project"] == "test"
+            && writer["host"] == a.plan.id
+            && writer["deployment"] == id
+            && writer["assignment"] == serde_json::to_value(&a.plan.guests[id])?
+            && writer["repository_id"].as_str() == grant.repository.strip_prefix("test-")
+            && now()? < index.expires,
+        "writer binding mismatch"
+    );
+    channel.write_all(raw.as_bytes())?;
+    Ok(())
 }
 fn consume(dir: &Path, identity: &str, cp: &Checkpoint) -> Result<()> {
     let (a, index) = verified(dir, identity, cp)?;
@@ -550,6 +608,14 @@ fn main() -> Result<()> {
                 }
                 Ok(())
             };
+        }
+        ["backup-writer", state, identity, id, runtime] => {
+            return backup_writer(
+                Path::new(state),
+                &fs::read_to_string(identity)?,
+                id,
+                runtime,
+            )
         }
         ["deliver", state, host, config] => {
             let config = Path::new(config);

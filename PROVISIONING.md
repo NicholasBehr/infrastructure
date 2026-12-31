@@ -211,8 +211,10 @@ approval. They reject a later approval that drops an existing runtime.
 The receiver commits both in one checkpoint. The read-only controller
 uses that signed inventory even if a different runtime file exists locally.
 The opt-in lab executor also checks that its explicit runtime input matches
-the signed JSON value before acting. The standalone backup runner still
-has its own signed registry and local runtime input.
+the signed JSON value before acting. The [paired test backup runner](BACKUPS.md#paired-test-writers)
+also requires its own signed registry and a matching local runtime input.
+It requests a verified writer at repository open, including on the first
+capture after reboot.
 
 To change allocations with the same assignment, see
 [administrative runtime review](ADMIN.md#review-runtime-changes). After

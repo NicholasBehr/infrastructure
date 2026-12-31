@@ -1,4 +1,8 @@
-{ pkgs, admin }:
+{
+  pkgs,
+  admin,
+  provision,
+}:
 let
   fixture = pkgs.callPackage ../packages/lifecycle/package.nix { fixture = true; };
   script = pkgs.writeScript "fleet-driver.py" (
@@ -9,6 +13,7 @@ pkgs.runCommand "fleet-contract"
   {
     nativeBuildInputs = [
       admin
+      provision
       pkgs.age
       pkgs.openssh
       pkgs.borgbackup

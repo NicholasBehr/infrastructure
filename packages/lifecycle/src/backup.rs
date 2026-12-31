@@ -16,6 +16,12 @@ struct Endpoint {
     host: String,
     user: String,
     port: u16,
+    #[cfg(any(feature = "native-test", feature = "fixture"))]
+    #[serde(default)]
+    paired: bool,
+    #[cfg(any(feature = "native-test", feature = "fixture"))]
+    #[serde(skip)]
+    runtime_digest: String,
     #[serde(skip)]
     known_hosts: Vec<u8>,
 }
