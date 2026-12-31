@@ -24,7 +24,7 @@ pub fn version(s: &str) -> Result<[u64; 3]> {
     require!(parts.next().is_none(), "invalid version");
     Ok(numbers)
 }
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(Serialize, Deserialize, PartialEq, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Release {
     pub image: String,

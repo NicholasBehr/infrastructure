@@ -800,3 +800,20 @@ transition journal and issued no guest stop.
 The test used real SSH signatures with simulated Incus and ZFS state.
 The local publisher input is independent of CI inspection receipts.
 No release signing infrastructure or autonomous execution was enabled.
+
+## Release reauthorization during upgrade
+
+All four hosted checks passed on `f4c761a`. The subsequent lifecycle
+fixture exercised the transition gate with disposable SSH signatures and
+simulated Incus, ZFS and backup timing. Missing release history and an
+already superseded plan failed before a transition journal was created.
+A signed withdrawal during capture or under the backup lock kept the
+original guest online without a stop. Removing the checkpoint during
+capture blocked progress and retry.
+
+A withdrawal during shutdown snapshots left the guest stopped and fenced
+in Capturing without rebuilding. A withdrawal during the final isolated
+stop left the new root stopped and fenced in Releasing. A newer patch
+published after fencing without withdrawing the selected image allowed
+the original transition to commit. These checks use local signed files.
+They do not measure remote distribution latency or prove CI provenance.

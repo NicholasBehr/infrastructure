@@ -25,6 +25,7 @@ mod incus;
 mod selection;
 use authority::*;
 use incus::*;
+use selection::Gate;
 
 // Project selection is compiled in. Never accept it from an operator flag.
 #[cfg(all(feature = "native-test", feature = "fixture"))]
@@ -186,6 +187,7 @@ impl Run {
                     }
                     Phase::PreBackup => {
                         require!(!held(&self.dir)?, "deployment on hold");
+                        selection::verify(&self.dir, p, Gate::BeforeFence)?;
                         j.phase
                     }
                     // A hold must not strand a guest already isolated for verification.
@@ -203,6 +205,7 @@ impl Run {
                     "rollback or unresolved operation"
                 );
                 require!(!held(&self.dir)?, "deployment on hold");
+                selection::verify(&self.dir, p, Gate::Admission)?;
                 p.check(&p.before, State::Online)?;
                 let mut j = Journal {
                     generation: p.generation,
@@ -253,7 +256,15 @@ impl Run {
             require!(backup?.success(), "backup failed");
             Ok(())
         })?;
-        p.valid_time()?;
+        selection::verify(
+            &self.dir,
+            p,
+            if post {
+                Gate::Isolated
+            } else {
+                Gate::BeforeFence
+            },
+        )?;
         let mut cmd = tool("backup-guests");
         cmd.args([
             "with-lock",
@@ -301,7 +312,7 @@ impl Run {
             p.stop()?;
             p.check(&p.after, State::Fenced)?;
             p.validate_set(&j.snapshots)?;
-            p.valid_time()?;
+            selection::verify(&self.dir, p, Gate::Isolated)?;
             // Persist the irreversible boundary before any NIC can reappear.
             self.persist(&mut j, Phase::Released)?;
             p.release()?;
@@ -311,6 +322,7 @@ impl Run {
         require!(j.phase == Phase::PreBackup, "wrong upgrade phase");
         p.check(&p.before, State::Online)?;
         require!(!held(&self.dir)?, "deployment on hold");
+        selection::verify(&self.dir, p, Gate::BeforeFence)?;
         j.pre = Some(point);
         self.persist(&mut j, Phase::Fencing)?;
         p.fence()?;
@@ -323,7 +335,7 @@ impl Run {
         }
         p.validate_set(&j.snapshots)?;
         p.check(&p.before, State::Fenced)?;
-        p.valid_time()?;
+        selection::verify(&self.dir, p, Gate::Isolated)?;
         self.persist(&mut j, Phase::Rebuilding)?;
         p.rebuild()?;
         p.check(&p.after, State::Fenced)?;

@@ -1,4 +1,4 @@
-// Advisory only. Never create an upgrade plan or change guest state here.
+// Selection constrains an independently authorized plan. It never grants execution.
 use super::*;
 
 #[derive(Serialize, Deserialize, PartialEq)]
@@ -82,6 +82,50 @@ pub(super) fn run(dir: &Path, id: &str) -> Result<()> {
         require!(last.phase == Phase::Committed, "unresolved transition");
     }
     let (scope, installed) = backup::installed(id)?;
+    let (index, candidate) = review(dir, &scope, &installed, false)?;
+    let paused = held(dir)?;
+    let selected = candidate.filter(|_| !paused);
+    println!(
+        "{}",
+        serde_json::json!({"deployment":id,"service":scope.service,
+        "generation":index.generation,"installed":installed,"policy":scope.upgrade,
+        "held":paused,"selected":selected})
+    );
+    Ok(())
+}
+
+pub(super) enum Gate {
+    Admission,
+    BeforeFence,
+    Isolated,
+}
+
+// The parent owns the deployment lock across capture and the locked worker.
+// Require the prior checkpoint once the operation has entered its journal.
+pub(super) fn verify(dir: &Path, plan: &Plan, gate: Gate) -> Result<()> {
+    let (index, candidate) = review(
+        dir,
+        &plan.scope,
+        &plan.before,
+        !matches!(gate, Gate::Admission),
+    )?;
+    require!(
+        index.releases.contains(&plan.after) && !index.withdrawn.contains(&plan.after.image),
+        "release absent or withdrawn"
+    );
+    require!(
+        matches!(gate, Gate::Isolated) || candidate.as_ref() == Some(&plan.after),
+        "plan is not the current selection"
+    );
+    plan.valid_time()
+}
+
+fn review(
+    dir: &Path,
+    scope: &Scope,
+    installed: &Release,
+    started: bool,
+) -> Result<(Index, Option<Release>)> {
     let etc = root().join("etc/infrastructure");
     let keys = etc.join("lifecycle");
     let publisher = pin(&keys.join("publisher.pub"))?;
@@ -116,20 +160,13 @@ pub(super) fn run(dir: &Path, id: &str) -> Result<()> {
         index.advance(&old)?;
         index != old
     } else {
+        require!(!started, "missing release checkpoint");
         true
     };
-    let candidate = index.select(&installed, &scope.upgrade)?;
-    let paused = held(dir)?;
-    let selected = candidate.filter(|_| !paused);
+    let candidate = index.select(installed, &scope.upgrade)?.cloned();
     index.current()?;
     if changed {
         backup::save(&checkpoint, &serde_json::to_value(&index)?)?;
     }
-    println!(
-        "{}",
-        serde_json::json!({"deployment":id,"service":scope.service,
-        "generation":index.generation,"installed":installed,"policy":scope.upgrade,
-        "held":paused,"selected":selected})
-    );
-    Ok(())
+    Ok((index, candidate))
 }

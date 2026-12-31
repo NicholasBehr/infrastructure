@@ -194,8 +194,11 @@ bundle cannot re-enable a moved guest. Exercise synthetic storage first.
 - [x] Select the highest eligible version from a signed local service
   history. Track withdrawals and reject replay per deployment. Exercise
   the advisory command with simulated live state and disposable keys.
-- [ ] Bind selection to verified artifact provenance and reauthorize before
-  execution. Require explicit migration approval for major and cross-repository transitions.
+- [x] Require a current signed release stream alongside dual-signed
+  transitions. Recheck selection before fencing and reject withdrawn
+  images before rebuild and network release in the simulated executor.
+- [ ] Verify protected CI provenance for the selected artifact. Require
+  explicit migration approval for major and cross-repository transitions.
   Preserve holds across replacement and roll back to a selected recovery
   pair without an automatic re-upgrade.
 

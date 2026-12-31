@@ -23,6 +23,9 @@ def simulate():
     deployment = plan["deployment"]
     fault = Path("fault").read_text()
     journal = Path("var/lib/infrastructure-lifecycle/demo/current.json")
+    def replace_stream():
+        for suffix in ("", ".sig"):
+            Path("next"+suffix).replace("etc/infrastructure/lifecycle/reference.releases"+suffix)
     logs = Path("calls")
     with logs.open("a") as f:
         print(tool, *args, file=f)
@@ -34,6 +37,10 @@ def simulate():
             assert args[1:] == ["demo"]
             if post:
                 assert "eth0" not in devices and row["status"] == "Running"
+            if not post and fault=="withdraw-capture":
+                replace_stream()
+            if not post and fault=="lost-checkpoint":
+                journal.with_name("releases.json").unlink()
             if fault == ("post-failure" if post else "backup-failure"):
                 sys.exit(1)
             return
@@ -59,6 +66,8 @@ def simulate():
         with (backup / "demo.lock").open("a+") as lock:
             if fault != "no-lock":
                 fcntl.flock(lock, fcntl.LOCK_EX)
+            if not post and fault=="withdraw-locked":
+                replace_stream()
             child = subprocess.run(args[6:], pass_fds=(lock.fileno(),),
                                    env=dict(os.environ, INCUS_BACKUP_RECOVERY_POINT=point))
             if post and fault=="runner-finalize" and child.returncode==0:
@@ -133,6 +142,8 @@ def simulate():
         elif args[3]=="create":
             assert row["status"]=="Stopped" and "eth0" not in devices
             Path(args[5]+".snapshot").touch(exist_ok=False)
+            if fault in ("withdraw-fenced","newer-fenced") and Path("next").exists():
+                replace_stream()
         else:
             assert Path(args[5]+".snapshot").exists()
             print(json.dumps([dict(name=args[5]+"/shutdown-5",expires_at=None)]))
@@ -166,6 +177,8 @@ def simulate():
         if fault=="unhealthy" and args[-1].endswith("guest-offline-check"):
             sys.exit(1)
     elif args[0]=="stop":
+        if fault=="withdraw-release" and json.loads(journal.read_text())["phase"]=="Releasing":
+            replace_stream()
         row["status"]="Stopped"
     elif args[0]=="start":
         if fault=="after-release" and "eth0" in devices:
@@ -320,6 +333,8 @@ def selection(base, request):
     select(dict(index,generation=4))
     select(dict(withdrawn,generation=4,releases=index["releases"][:-1]))
     select(dict(withdrawn,generation=4,releases=index["releases"][:-1]+[dict(backport,revision="9"*40)]))
+    # The signed transition requests 1.0.1. Withdraw the remaining higher patch.
+    select(dict(withdrawn,generation=4,withdrawn=[latest["image"],backport["image"]]),patch)
     assert not checkpoint.with_name("current.json").exists()
     assert "incus stop" not in (base/"calls").read_text()
     print("signed release selection, hold, replay and withdrawal passed",flush=True)
@@ -545,6 +560,24 @@ def trial(fault):
             proof=subprocess.check_output(["ssh-keygen","-Y","sign","-q","-f",key,
                 "-n",f"infrastructure-prod-{role}-upgrade-v1","-"],input=body)
             (pins/f"demo.{role}.sig").write_bytes(proof)
+        (pins.parent/"backup-admin.pub").write_bytes((pins/"admin.pub").read_bytes())
+        def publish(path, record):
+            data=json.dumps(record).encode()
+            path.write_bytes(data)
+            Path(str(path)+".sig").write_bytes(subprocess.check_output([
+                "ssh-keygen","-Y","sign","-q","-f",pins/"publisher",
+                "-n","infrastructure-test-releases-v1","-"],input=data))
+        index=dict(schema=1,service="reference",repository=request["repository"],generation=1,
+                   issued=now-1,expires=now+600,releases=[request["before"],request["after"]],withdrawn=[])
+        newer=dict(version="1.0.2",revision="8"*40,image="9"*64)
+        if fault=="superseded":
+            index["releases"].append(newer)
+        if fault!="unsigned-stream":
+            publish(pins/"reference.releases", index)
+        if fault.startswith("withdraw-"):
+            publish(base/"next",dict(index,generation=2,withdrawn=[request["after"]["image"]]))
+        if fault=="newer-fenced":
+            publish(base/"next",dict(index,generation=2,releases=index["releases"]+[newer]))
         if fault=="tamper":
             (pins/"demo.json").write_bytes(body+b" ")
         cfg={"volatile.uuid":plan["uuid"],"volatile.base_image":request["before"]["image"],
@@ -566,10 +599,23 @@ def trial(fault):
                 raise AssertionError((fault,out.stdout,out.stderr))
         if fault=="real-borg":
             return verify_backup(base,commands,request,borg,apply)
-        apply(fault in ("ok","minor-allowed"))
+        apply(fault in ("ok","minor-allowed","newer-fenced"))
         status=lambda:json.loads((base/"state").read_text())
         journal=lambda:json.loads((base/"var/lib/infrastructure-lifecycle/demo/current.json").read_text())
-        if fault in ("tamper","expired","test-scope","downgrade","legacy","manual","major","minor-denied"):
+        if fault in ("unsigned-stream","superseded"):
+            assert not (base/"calls").exists()
+            assert not (base/"var/lib/infrastructure-lifecycle/demo/current.json").exists()
+        elif fault in ("withdraw-capture","withdraw-locked","lost-checkpoint"):
+            assert status()==row and journal()["phase"]=="PreBackup"
+            assert "incus stop" not in (base/"calls").read_text()
+            assert ("with-lock" in (base/"calls").read_text())==(fault=="withdraw-locked")
+            apply(False)
+            assert status()==row
+        elif fault in ("withdraw-fenced","withdraw-release"):
+            assert status()["status"]=="Stopped" and "eth0" not in status()["devices"]
+            assert journal()["phase"]==("Capturing" if fault=="withdraw-fenced" else "Releasing")
+            assert ("incus rebuild" in (base/"calls").read_text())==(fault=="withdraw-release")
+        elif fault in ("tamper","expired","test-scope","downgrade","legacy","manual","major","minor-denied"):
             assert not (base/"calls").exists()
         elif fault in ("root-snapshot","backup-failure","shared","incomplete","ephemeral","no-receipt","no-lock"):
             assert status()==row
@@ -593,7 +639,7 @@ def trial(fault):
             assert journal()["phase"]=="Committed"
             assert (base/"calls").read_text().count("incus rebuild")==1
             control(base,"held",True)
-        elif fault in ("ok","minor-allowed"):
+        elif fault in ("ok","minor-allowed","newer-fenced"):
             assert status()["status"]=="Running" and "eth0" in status()["devices"]
             assert journal()["phase"]=="Committed" and journal()["snapshots"]=={"persist":11,"data":12}
             calls=(base/"calls").read_text()
@@ -618,7 +664,8 @@ if len(sys.argv)>2:
     runpy.run_path(sys.argv[2])["exercise"](Path(binary).with_name("backup-guests"),script,plan,approve_inventory)
     sys.exit(0)
 
-for case in ("real-borg","ok","manual","legacy","major","minor-denied","minor-allowed","root-snapshot","tamper","expired","test-scope","downgrade","ephemeral","shared","backup-failure",
+for case in ("unsigned-stream","superseded","withdraw-capture","withdraw-locked","lost-checkpoint",
+             "withdraw-fenced","withdraw-release","newer-fenced","real-borg","ok","manual","legacy","major","minor-denied","minor-allowed","root-snapshot","tamper","expired","test-scope","downgrade","ephemeral","shared","backup-failure",
              "no-lock","no-receipt","incomplete","crash","unhealthy","newer-snapshot","replaced",
              "wrong-image","post-failure","after-release","runner-finalize"):
     trial(case)

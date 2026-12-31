@@ -55,7 +55,7 @@ of offsite capture. The executor validates the actual guest, labels, disks,
 mounts, exclusive use, dataset GUIDs and root snapshot inventory. It rejects
 unexpected devices. It does not import images or change resource allocations.
 
-## Advisory release selection
+## Release selection and execution
 
 `lifecycle select DEPLOYMENT` reports the installed release and the highest
 eligible candidate from one service history. It reads the signed backup
@@ -89,10 +89,36 @@ Keep `releases.json` beside the deployment journal. It is the local replay
 boundary. The first observation trusts a currently valid signed index.
 Loss or rollback of this file requires independent verification of current
 history before further use. Checkpoints are local to each deployment.
-The selector does not download images or authorize execution. The separate
-`apply` command still requires a dual-signed plan and does not consume the
-selection checkpoint. Before connecting them, verify the candidate's
-artifact provenance and recheck withdrawal and lease status under lock.
+
+### Mandatory release checks
+
+`apply` now requires the signed release stream in addition to the
+dual-signed plan. Installations with only a transition plan cannot start
+a new upgrade. The selector does not download images or grant execution
+authority. Both images must still be pinned in Incus. The stream binds
+version, revision and fingerprint. Independent proof that protected CI
+built and tested those bytes remains a separate rollout gate.
+
+| Boundary | Required release evidence |
+| --- | --- |
+| Admission | The exact planned target is the highest eligible selection. |
+| PreBackup retry, completion of pre-backup and locked worker before fencing | The checkpoint still exists and the target is still the highest eligible selection. |
+| Before rebuild, after post-backup and before network release | The checkpoint still exists and the pinned target remains in history without withdrawal. |
+
+Each check reads and verifies the local signed stream again, enforces
+its lease and monotonic history, and checks the plan deadline. A newer
+eligible version after fencing cannot redirect the operation or strand
+the guest by itself. Withdrawal is effective when observed locally.
+Distribution delay and changes after the final check are outside this
+guarantee.
+
+If selection changes during pre-backup the old guest stays online. A
+PreBackup journal can remain unresolved and block scheduled backups.
+Inspect it and any runner incident before proceeding. Do not clear the
+checkpoint or replay a superseded approval. After fencing, a failed check
+keeps the network disconnected. Inspect the journal phase, installed root,
+volume snapshots and offsite points before recovery. No automatic downgrade
+or journal reset is provided.
 
 ## Local upgrade hold
 
@@ -158,7 +184,7 @@ including both recovery IDs when available. The journal lives at
 the backup runner's marker. Resolve any backup incident through the runner
 after inspecting the actual guest and storage.
 
-Only PreBackup and PostBackup allow an automatic retry. Both signatures may
+Only PreBackup and PostBackup allow an automatic retry under current release authorization. Both signatures may
 be renewed with new timestamps for the identical operation. A committed
 generation is idempotent. All other interrupted phases require operator
 inspection. Treat Released as potentially serving real traffic even if the
