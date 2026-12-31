@@ -134,7 +134,9 @@ recovery time. This is the first end-to-end milestone.
 - [ ] Bind release policy to revocable installation and deployment grants.
   Replace per-upgrade dual signatures for routine eligible releases.
   Keep short-lived independently signed indexes with monotonic generations
-  and a bootstrap trust pin. Qualify missed withdrawal and checkpoint loss.
+  and a bootstrap trust pin.
+- [x] Test a missed withdrawal across lease expiry and renewal. Refuse
+  initial bundle replay after receiver checkpoint loss with retained keys.
 - [x] Provision unique restricted test writers after escrow and disaster probe
   verification. Replace a test installation under its original logical host ID
   with a new recipient and fresh SSH writers. Verify historical recovery.

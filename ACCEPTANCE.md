@@ -131,6 +131,21 @@ local files. It does not exercise SFTP, a hosted publisher, elapsed wall
 time or a malicious publisher withholding a withdrawal. The 30-day window
 is opt-in for synthetic installations. Upgrade approval is unchanged.
 
+## Receiver checkpoint loss and missed withdrawal
+
+All four hosted checks passed at `857b27f`. The subsequent Rust receiver
+test skipped the generation 3 withdrawal. Its generation 2 lease passed
+one second before expiry and failed at expiry on a simulated clock.
+Generation 4 carried the withdrawal forward. Reconciliation held an
+absent guest and flagged a running guest for review.
+
+The test also removed the checkpoint, retained the installation keys,
+ran initialization again and presented the original bundle with its
+correct digest and pins while valid. Both pairing and receipt failed.
+The checkpoint remained absent. This exercises local files and synthetic
+keys. It does not cover restoring an entire stale disk or a publisher
+that continues renewing an old administrator approval.
+
 ## Local publication and withdrawal
 
 All four hosted checks passed at `3e29ddd`. The subsequent

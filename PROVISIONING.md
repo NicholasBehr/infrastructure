@@ -60,8 +60,18 @@ provision status
 ```
 
 Pairing is one-time. Status checks signatures, expiry, installation scope
-and ciphertext again. With a lost checkpoint, recover independently and
-re-pair. Never reset it to accept an older snapshot.
+and ciphertext again. Only first initialization creates `keys/unpaired`.
+An invalid bundle leaves it intact. After verification the receiver removes
+the marker and syncs the keys directory before committing the checkpoint.
+Rebooting never recreates the marker for existing keys.
+
+If the checkpoint is lost, or the first commit fails after consuming the
+marker, fence the old installation, revoke its reader and writers, then
+use the replacement installation procedure with new keys. Never recreate
+the marker manually. Existing paired installations can continue renewing.
+Older unpaired test installations without the marker need fresh keys too.
+This protects against checkpoint deletion. A full filesystem rollback,
+including the keys directory, requires independent provider fencing.
 
 ## Change one deployment
 
@@ -89,7 +99,7 @@ observed a withdrawal it rejects older approvals even with a higher
 publisher generation. A host that missed the withdrawal still trusts the
 previous approval until its deadline if the publisher continues renewing
 it. Revoking provider access and fencing the previous owner remain separate
-steps. Losing the checkpoint requires fresh, independent pairing.
+steps. Checkpoint loss requires a replacement installation.
 
 ## Local publisher
 

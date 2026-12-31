@@ -399,6 +399,9 @@ fn initialize(dir: &Path) -> Result<()> {
                 .arg(t.path().join("reader")),
             b"",
         )?;
+        // Only fresh installation keys authorize a first pairing. Never
+        // recreate this marker on reboot or after checkpoint loss.
+        atomic(t.path(), "unpaired", b"")?;
         fs::rename(t.path(), &keys)?;
         File::open(dir)?.sync_all()?;
     }
@@ -517,8 +520,16 @@ fn consume(dir: &Path, identity: &str, cp: &Checkpoint) -> Result<()> {
         .map(|(id, g)| (id, if g.is_some() { "granted" } else { "withdrawn" }))
         .collect();
     let data = encode(cp)?;
-    if !dir.join("checkpoint").try_exists()? || read(dir.join("checkpoint"))? != data {
+    let checkpoint = dir.join("checkpoint");
+    let initial = !checkpoint.try_exists()?;
+    if initial || read(&checkpoint)? != data {
         reconcile::invalidate(dir)?;
+        if initial {
+            // Fail closed even if the first checkpoint write is interrupted.
+            let keys = dir.join("keys");
+            fs::remove_file(keys.join("unpaired"))?;
+            File::open(keys)?.sync_all()?;
+        }
         atomic(dir, "checkpoint", &data)?;
     }
     println!(
@@ -547,7 +558,10 @@ fn receiver(dir: &Path, identity: &str, args: &[String]) -> Result<()> {
     match words.as_slice() {
         ["init"] => initialize(dir),
         ["pair", admin, publisher, sha, file] => {
-            check!(!path.try_exists()?, "already paired");
+            check!(
+                !path.try_exists()? && dir.join("keys/unpaired").try_exists()?,
+                "pairing requires fresh installation keys"
+            );
             let raw = read(file)?;
             check!(digest(&raw) == *sha, "initial digest mismatch");
             consume(
@@ -825,15 +839,25 @@ mod tests {
         approval.revision = 2;
         approval.records.insert("first".into(), None);
         assert!(receive(&issue(&approval, 2)?).is_err());
-        let removal = issue(&approval, 3)?;
+        // The host misses the first withdrawal. Its cached lease remains
+        // valid until expiry, then the next renewal can skip generation 3.
+        let missed = issue(&approval, 3)?;
+        let lease: Index = decode(renewal.index.body.as_bytes())?;
+        TEST_TIME.set(Some(lease.expires - 1));
+        receiver(dir, identity, &["status".into()])?;
+        TEST_TIME.set(Some(lease.expires));
+        assert!(receiver(dir, identity, &["status".into()]).is_err());
+        let removal = issue(&approval, 4)?;
         receive(&removal)?;
         reconcile::test_cycle(dir, identity, false)?;
         assert!(receive(&renewal).is_err());
-        let mut bad = issue(&approval, 4)?;
+        assert!(receive(&missed).is_err());
+        let mut bad = issue(&approval, 5)?;
         bad.approval.signature.push_str("tamper");
         assert!(receive(&bad).is_err());
         let cp: Checkpoint = decode(&read(key("checkpoint"))?)?;
         assert!(cp.bundle == removal);
+        TEST_TIME.set(None);
         // Gateways use the same lease and approval checks without any Incus dependency.
         let gateway = tempfile::tempdir()?;
         let gw = gateway.path();
@@ -861,6 +885,17 @@ mod tests {
         fs::write(key("checkpoint"), b"broken")?;
         assert!(receiver(dir, identity, &["reconcile".into()]).is_err());
         assert!(!dir.join("reconciliation.json").exists());
+
+        // Restore the original valid inputs, but lose only the checkpoint.
+        // Neither reboot nor replaying the original pairing may reset trust.
+        fs::remove_file(key("checkpoint"))?;
+        initialize(dir)?;
+        fs::write(key("file"), &data)?;
+        pair[3] = digest(&data);
+        checked(&first, &admin, &publisher, now()?)?;
+        assert!(receiver(dir, identity, &pair).is_err());
+        assert!(receive(&first).is_err());
+        assert!(!dir.join("checkpoint").exists());
         Ok(())
     }
 }
