@@ -27,17 +27,18 @@ def run(*args, **kw):
               or args[:4]==("incus","storage","volume","list")
               or (args[:2]==("incus","exec") and "--" in args
                   and args[args.index("--")+1]=="/run/current-system/sw/bin/cat"))
-    # A failed initial API discovery GET precedes submission of the exec
-    # request. Require its exact diagnostic and no command output.
+    # Each command below submits one operation. A failed initial discovery
+    # GET precedes submission. Never replay a failure at an operation URL.
     discovery=f'Error: Get "{ENDPOINT}/1.0": Unable to connect to: '.encode()
-    initial_exec=args[:2]==("incus","exec") and "stdin" not in kw
-    if not (repeatable or initial_exec) or "stderr" in kw:
+    initial_request=(args[:2] in (("incus","exec"), ("incus","stop"), ("incus","start"), ("incus","delete"))
+                     and "stdin" not in kw)
+    if not (repeatable or initial_request) or "stderr" in kw:
         return subprocess.check_output(args,timeout=timeout,**kw)
     for attempt in range(3):
         try:
             return subprocess.check_output(args,timeout=timeout,stderr=subprocess.PIPE,**kw)
         except subprocess.CalledProcessError as error:
-            preflight_failed=(initial_exec and not error.output and
+            preflight_failed=(initial_request and not error.output and
                               error.stderr.startswith(discovery) and len(error.stderr.splitlines())==1)
             if attempt==2 or not (preflight_failed or (repeatable and b"Unable to connect to:" in error.stderr)):
                 sys.stderr.buffer.write(error.stderr)
