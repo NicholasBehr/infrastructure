@@ -1,5 +1,6 @@
 """Disposable native Borg drill. Run from a new private directory outside the checkout."""
 import argparse
+import configparser
 import hashlib
 import json
 import os
@@ -29,14 +30,18 @@ def push(src, dst):
 def setup():
     for key in ("signer", "server", "witness"):
         call("ssh-keygen", "-qt", "ed25519", "-N", "", "-f", key)
-    for key in ("source", "target", "disaster"):
+    for key in (("disaster",) if args.paired else ("source", "target", "disaster")):
         call("age-keygen", "-o", key, stderr=subprocess.DEVNULL)
     assignment = dict(service="reference", protected=roles)
     plan = dict(schema=1, project="test", id="vm", system="incus",
                 hostname="lab-virtual", guests=dict(demo=assignment))
     write("plans", dict(vm=dict(provisioning=plan)))
     call("admin", "init", root, "disaster", "signer")
-    recipient = call("age-keygen", "-y", "source").decode().strip()
+    if args.paired:
+        recipient = guest("/run/current-system/sw/bin/provision", "init").splitlines()[0]
+        call("ssh-keygen", "-qt", "ed25519", "-N", "", "-f", "publisher")
+    else:
+        recipient = call("age-keygen", "-y", "source").decode().strip()
     call("admin", "pair", root, "plans", "vm", recipient, "signer")
     call("admin", "provision", root, "plans", "signer", "demo")
     uid, gid = os.getuid(), os.getgid()
@@ -63,13 +68,20 @@ def bind():
         to = call("age-keygen", "-y", "target").decode().strip()
         call("admin", "replace-host", root, "plans", "vm", to, "signer", "demo")
         Path("rotated").touch()
-    signed = json.loads((root/"hosts/vm.json").read_text())
-    cipher = json.loads(signed["body"])["records"]["demo"]
-    grant = json.loads(call("age", "-d", "-i", stage, data=cipher.encode()))["grant"]
-    writer = json.loads(grant["writer"].removeprefix("test-"))
-    if writer["assignment"] != dict(service="reference", protected=roles):
-        raise ValueError("wrong test assignment")
-    write(stage+".writer", writer)
+    if args.paired:
+        config = configparser.ConfigParser(interpolation=None)
+        config.read(root/"deployments/demo/repository/config")
+        repository_id = config["repository"]["id"]
+        assert re.fullmatch("[0-9a-f]{64}", repository_id)
+    else:
+        signed = json.loads((root/"hosts/vm.json").read_text())
+        cipher = json.loads(signed["body"])["records"]["demo"]
+        grant = json.loads(call("age", "-d", "-i", stage, data=cipher.encode()))["grant"]
+        writer = json.loads(grant["writer"].removeprefix("test-"))
+        if writer["assignment"] != dict(service="reference", protected=roles):
+            raise ValueError("wrong test assignment")
+        write(stage+".writer", writer)
+        repository_id = writer["repository_id"]
     incus = "/run/current-system/sw/bin/incus"
     settings = ["user.service.revision="+args.revision, "user.infrastructure.version=1.0.0",
                 "user.infrastructure.service=reference", "user.infrastructure.host=vm",
@@ -82,8 +94,10 @@ def bind():
                          "guid", f"system/incus/{p}/custom/test_demo-{r}"))
              for r,p in (("persist","fast"), ("data","bulk"))}
     scope = dict(deployment="demo", uuid=uuid, network="br0" if args.release_drill else "none", service_id="a"*32,
-                 repository_id=writer["repository_id"], guids=guids)
+                 repository_id=repository_id, guids=guids)
     endpoint = dict(user="fixture", host="localhost", port=2222)
+    if args.paired:
+        endpoint["paired"] = True
     write(stage+".bindings", dict(endpoint=endpoint, deployments=[scope]))
     volumes = dict(persist=dict(pool="fast", sizeMiB=128),
                    data=dict(pool="bulk", sizeMiB=128, backup=not args.excluded_data))
@@ -101,7 +115,22 @@ def bind():
     push("runtime", "/etc/infrastructure/runtime.json")
     push(stage+".bindings", "/etc/infrastructure/backups.json")
     push("known", "/etc/infrastructure/backup_known_hosts")
-    push(stage+".writer", "/run/infrastructure-backup/demo.json")
+    if args.paired:
+        plans = json.loads(Path("plans").read_bytes())
+        plans["vm"]["runtime"] = json.loads(Path("runtime").read_bytes())
+        write("plans", plans)
+        call("admin", "update-runtime", root, "plans", "vm", "2", "signer")
+        Path("publication/reader").mkdir(parents=True)
+        call("provision", "publish", "publication", "vm", root/"hosts/vm.json",
+             "publisher", "signer.pub", "publisher.pub")
+        bundle = Path("publication/reader/bundle.json")
+        push(bundle, "/run/bundle.json")
+        push("publisher.pub", "/run/publisher.pub")
+        guest("/run/current-system/sw/bin/provision", "pair",
+              "/etc/infrastructure/backup-admin.pub", "/run/publisher.pub",
+              hashlib.sha256(bundle.read_bytes()).hexdigest(), "/run/bundle.json")
+    else:
+        push(stage+".writer", "/run/infrastructure-backup/demo.json")
     push("credential", "/run/native-probe")
     print(stage, uuid, guids)
 
@@ -140,6 +169,32 @@ def witness():
     assert (out/"good/data.zfs").exists() is not args.excluded_data
     print(point, receipt["manifest_sha256"], manifest["snapshots"])
     print("verified", [(p.name,p.stat().st_size) for p in (out/"good").glob("*.zfs")])
+
+
+def withdraw():
+    assert Path("source-stage/good/VERIFIED").is_file()
+    assert json.loads(Path("source-stage/machine").read_bytes()) == identity
+    assert not Path("source.writer").exists()
+    provision = "/run/current-system/sw/bin/provision"
+    recipient = guest(provision, "init").splitlines()[0]
+    bundle = Path("publication/reader/bundle.json")
+    push(bundle, "/run/previous.json")
+    write("plan", json.loads(Path("plans").read_bytes())["vm"])
+    Path("withdrawn").write_bytes(call("provision", "approve", "plan", recipient, "4",
+                                       "signer", root/"hosts/vm.json", data=b'{"demo":null}'))
+    call("provision", "publish", "publication", "vm", "withdrawn", "publisher")
+    push(bundle, "/run/withdrawal.json")
+    guest(provision, "receive", "/run/withdrawal.json")
+    for replay in (False, True):
+        if replay:
+            result = subprocess.run(["incus", "exec", vm, "--project", "test", "--",
+                                     provision, "receive", "/run/previous.json"],
+                                    capture_output=True, timeout=60)
+            assert result.returncode and b"rollback or conflicting generation" in result.stderr
+        report = json.loads(guest(provision, "reconcile"))
+        assert (report["generation"], report["revision"]) == (2, 4)
+        assert report["guests"]["demo"] == dict(decision="review", granted=False, observed="running")
+    print("withdrawal and replay rejection verified with demo running")
 
 
 def approve_release():
@@ -202,14 +257,19 @@ def approve_release():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["bind", "witness", "approve-release"])
+    parser.add_argument("action", choices=["bind", "witness", "withdraw", "approve-release"])
     parser.add_argument("stage", choices=["source", "target"])
     parser.add_argument("vm")
     parser.add_argument("revision")
     parser.add_argument("image")
     parser.add_argument("--excluded-data", action="store_true")
     parser.add_argument("--release-drill", action="store_true")
+    parser.add_argument("--paired", action="store_true")
     args = parser.parse_args()
+    if args.paired and (args.stage != "source" or args.release_drill or args.action == "approve-release"):
+        parser.error("paired reboot rehearsal requires an independent source VM")
+    if args.action == "withdraw" and not args.paired:
+        parser.error("withdraw requires --paired")
     stage, vm = args.stage, args.vm
     root = Path("provider").absolute()
     if os.getuid() == 0 or Path.cwd().stat().st_mode & 0o077 or not __debug__:
@@ -236,6 +296,8 @@ if __name__ == "__main__":
     roles = ["persist"] if args.excluded_data else ["persist", "data"]
     if args.action == "bind":
         bind()
+    elif args.action == "withdraw":
+        withdraw()
     elif args.action == "approve-release":
         approve_release()
     else:

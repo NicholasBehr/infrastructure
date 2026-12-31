@@ -301,6 +301,33 @@ peaks can fall between samples. For host loss, record the last source check
 and the first successful replacement check on the same controller clock.
 Write a distinct marker after capture to verify the recovery boundary.
 
+### Rehearse paired capture after reboot
+
+Use a separate fresh source installation and scratch directory. Include
+`provision` on PATH. Pass `--paired` to both source commands above. The
+fixture uses the installed host's public recipient and pairs the initial
+bundle with a digest supplied by the test controller. This tests receipt
+and persistence with synthetic trust pins. It leaves the host identity
+on the VM and creates no loose writer file.
+
+After binding, record the boot ID, checkpoint digest, guest UUID and
+payload hashes. Reboot before capture. Require a different boot ID,
+unchanged checkpoint and UUID, a current grant and an empty or absent
+volatile writer directory. Start the isolated guest, compare both payloads,
+prepare fresh encrypted staging and restore the probe and transport helper
+under `/run`. Run the transport and witness steps above within the lease.
+Check that the writer directory is empty and repeat in the same window
+to check deduplication. Then run once from the same private directory
+
+```sh
+python3 "$fixture" withdraw source "lab-test:$prefix-source" "$revision" "$image" --paired
+```
+
+This publishes a signed withdrawal and checks that replay fails while
+the guest stays running. It exercises local grant removal only. Provider
+key revocation is a separate operation. Destroy the disposable VM and
+private scratch directory after inspection.
+
 ### Rehearse release after recovery
 
 Production builds exclude `release-recovery`. The [fleet test](tests/fleet.py)

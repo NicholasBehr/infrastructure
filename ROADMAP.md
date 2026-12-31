@@ -159,8 +159,10 @@ recovery time. This is the first end-to-end milestone.
   continuing existing backups through a publisher outage.
 - [x] Request a writer at capture time from a signed test checkpoint and
   repeat a real Borg backup after simulated loss of volatile credentials.
-- [ ] Reboot a paired test VM and repeat capture with a current lease. Verify
-  credential cleanup after process interruption and inspect logs and outputs.
+- [x] Reboot a paired test VM, capture with a current lease, inspect logs,
+  verify the archived pair and reject replay after grant withdrawal.
+- [ ] Interrupt the writer process and verify credential cleanup and safe
+  retry after abrupt termination.
 
 **Exit gate** — With the administrative machine offline beyond the old approval
 lifetime, two enrolled test hosts renew independently. An unauthorized publisher

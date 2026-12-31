@@ -211,8 +211,28 @@ changed runtime, corrupted checkpoint, expired lease, persistent mount and
 signed withdrawal. Each blocked
 capture before the guest stop. The test uses simulated Incus, mount tables
 and ZFS. It constructs the checkpoint from a signed bundle in the fixture.
-A real reboot, cleanup after abrupt process death and production delivery
-remain open. See [paired test writers](BACKUPS.md#paired-test-writers).
+All four hosted jobs passed on `938098c`. A separate
+[native rehearsal](BACKUPS.md#rehearse-paired-capture-after-reboot) booted
+a single-disk Incus installation without a NIC. It paired generation 1
+with the installed recipient. After reboot the boot ID changed, the
+checkpoint digest and container UUID matched, and the volatile writer
+directory was absent. The explicitly started reference container passed
+offline checks with unchanged 2 MiB and 8 MiB payloads.
+
+With no writer file supplied, capture through restricted SSH to local
+Borg produced manifest
+`cc575f641c377342db41ff3691c7235bbf9afdd0a328c9bd0d74d9c897ddd98f`.
+Independent staging with synthetic escrow verified the pinned image and
+both ZFS streams. The sampled readiness gap was 2.05 seconds. A repeat
+in the same window transferred zero SSH bytes. The writer directory was
+empty. A scan of the current boot journal, checkpoint, reconciliation
+report, backup receipt and controller capture logs found no test passphrase,
+probe token or OpenSSH or age private key markers.
+
+Generation 2 withdrew the grant at revision 4. Reconciliation reported
+`review` with the guest running before and after rejecting generation 1.
+The controller supplied the initial trust pins. Provider revocation,
+abrupt process death and production delivery were outside this drill.
 
 ## Replacement installation grants
 
