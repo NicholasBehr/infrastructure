@@ -19,7 +19,21 @@ TEST = ["--project", "test"]
 
 
 def run(*args, **kw):
-    return subprocess.check_output(args, timeout=kw.pop("timeout", 240), **kw)
+    timeout=kw.pop("timeout",240)
+    readonly=(args[:2] in (("incus","list"),("incus","project"),("incus","remote"))
+              or args[:4]==("incus","storage","volume","list")
+              or (args[:2]==("incus","exec") and "--" in args
+                  and args[args.index("--")+1]=="/run/current-system/sw/bin/cat"))
+    if not readonly or "stderr" in kw:
+        return subprocess.check_output(args,timeout=timeout,**kw)
+    for attempt in range(3):
+        try:
+            return subprocess.check_output(args,timeout=timeout,stderr=subprocess.PIPE,**kw)
+        except subprocess.CalledProcessError as error:
+            if attempt==2 or b"Unable to connect to:" not in error.stderr:
+                sys.stderr.buffer.write(error.stderr)
+                raise
+            time.sleep(1+attempt)
 
 
 def preflight():
@@ -166,7 +180,7 @@ INSIDE = "incus exec local:demo --project test -T -- /run/current-system/sw/bin/
 HASH = INSIDE+"sha256sum /persist/kept /data/kept"
 
 
-def signed_fleet(vm, inventory, host, admin, runner, receipt, candidate, git):
+def signed_fleet(vm, inventory, host, admin, runner, receipt, candidate, git, rotation=False):
     # Independent pins and a Git mirror. No signer enters the isolated machine.
     installation = hashlib.sha256(vm.guest("cat /var/lib/host-provision/keys/reader.pub")).hexdigest()
     repository = json.loads(Path("source.bindings").read_bytes())["deployments"][0]["repository_id"]
@@ -196,6 +210,9 @@ def signed_fleet(vm, inventory, host, admin, runner, receipt, candidate, git):
             plan = deliver()
             assert plan["action"] == "upgrade" and plan["selected"]["image"] == json.loads(
                 Path(candidate).read_bytes())["incusFingerprint"], plan
+            if rotation:
+                vm.guest("mv /run/mirror-1/remote /run/fleet-checkpoint/remote")
+                return
             doc["catalog"]["reference"]["withdrawn"]=[plan["selected"]["image"]]
             assert deliver()["action"] == "current"
             doc["enrollments"]["demo"]=enroll("demo","2",writer_id="0"*64)
@@ -208,7 +225,7 @@ def signed_fleet(vm, inventory, host, admin, runner, receipt, candidate, git):
             os.chdir(here)
 
 
-def qualify(vm, plan, inventory, host, admin, provision, runner, receipt, wrapper, candidate=None):
+def qualify(vm, plan, inventory, host, admin, provision, runner, receipt, wrapper, candidate=None, rotation=False):
     os.environ["PATH"] = f"{admin}/bin:{provision}/bin:"+os.environ["PATH"]
     image = json.loads(Path(receipt).read_bytes())
     vm.tools(runner)
@@ -229,7 +246,13 @@ def qualify(vm, plan, inventory, host, admin, provision, runner, receipt, wrappe
     vm.outer("restart", vm.vm, "--timeout", "120")
     vm.wait("systemctl is-active provision-identity && systemctl is-active host-bootstrap")
     assert boot != vm.guest("cat /proc/sys/kernel/random/boot_id") and before == vm.guest(check)
-    vm.guest("test ! -e /run/infrastructure-backup/demo.json; incus start local:demo --project test")
+    try:
+        vm.guest("test ! -e /run/infrastructure-backup/demo.json; incus start local:demo --project test")
+    except subprocess.CalledProcessError:
+        # The outer agent can lose the final response after a successful start.
+        # Inspect the original VM and the exact postcondition without retrying the mutation.
+        assert vm.inspect()=="Running" and vm.guest(check)==before
+        vm.guest('test ! -e /run/infrastructure-backup/demo.json; test "$(incus list local: demo --project test -c s --format csv)" = RUNNING')
     vm.wait(INSIDE+"systemctl is-active reference.service")
     vm.guest(INSIDE+"reference-check verify data", input=Path("credential").read_bytes())
     assert vm.guest(HASH) == hashes
@@ -253,8 +276,33 @@ def qualify(vm, plan, inventory, host, admin, provision, runner, receipt, wrappe
                  'incus config set local:demo boot.autostart=true --project test; incus start local:demo --project test')
         vm.wait(INSIDE+"systemctl is-active reference.service")
         contract("select", "--runner", runner+"/bin/lifecycle", "--check", candidate,
-                 "--candidate-revision", git("HEAD"), "--tree", git("HEAD^{tree}"))
-        signed_fleet(vm, inventory, host, admin, runner, receipt, candidate, git)
+                 "--candidate-revision", git("HEAD"), "--tree", git("HEAD^{tree}"), *(["--rotation"] if rotation else []))
+        signed_fleet(vm, inventory, host, admin, runner, receipt, candidate, git, rotation)
+        if rotation:
+            assert vm.inspect()=="Running"
+            capture[-2]=runner+"/bin/infra-host"
+            try:
+                subprocess.run(capture, check=True, timeout=480)
+            except subprocess.CalledProcessError:
+                print(vm.guest("incus storage volume snapshot list local:fast demo-persist --project test --format json"),flush=True)
+                print(vm.guest("incus list local: demo --project test -c ns --format csv"),flush=True)
+                raise
+            state=json.loads(vm.guest("cat /var/lib/infrastructure-lifecycle/demo/current.json"))
+            assert state["phase"]=="Committed" and state["pre"]!=state["post"]
+            assert state["plan"]["fleet_generation"]==1 and set(state["snapshots"])=={"data","persist"}
+            assert state["plan"]["after"]["image"]==json.loads(Path(candidate).read_bytes())["incusFingerprint"]
+            for field in ("pre","post"):
+                point=state[field]
+                assert point.startswith("backup-guests-") and point.replace("-","").isalnum()
+                record=json.loads(vm.guest(f"cat /var/lib/incus-backup/journals/test-demo-{point}/state.json"))
+                assert record["phase"]=="cleaned" and record["transition"]==state["binding"]
+            vm.wait(INSIDE+"systemctl is-active reference.service")
+            assert vm.guest(INSIDE+"cat /etc/reference-generation")==b"candidate"
+            assert vm.guest(INSIDE+"cat /persist/reference-token")==Path("credential").read_bytes()
+            assert vm.guest(HASH)==hashes
+            assert b"received from VM 0 0 " in run(*capture)
+            print("verified signed rotation, pre/post backups, persistent data and no-op retry",flush=True)
+            return
     contract("withdraw")
     if candidate:
         denied = subprocess.run(["incus", "exec", vm.vm, *TEST, "--", runner+"/bin/lifecycle",
@@ -276,4 +324,4 @@ if __name__ == "__main__":
         os.chdir(scratch)
         vm.install(plan["install"])
         if scenario != "install":
-            qualify(vm, plan, inventory, host, *tools)
+            qualify(vm, plan, inventory, host, *tools, rotation=scenario=="rotation")

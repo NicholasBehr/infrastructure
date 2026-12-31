@@ -33,6 +33,7 @@ use std::{
     path::PathBuf,
 };
 mod borg;
+mod direct;
 mod receive;
 mod replacement;
 mod storage;
@@ -359,7 +360,7 @@ fn provision(root: &Path, cfg: &Config, inventory: &Inventory, key: &str, id: &s
     if !dir.try_exists()? {
         let tmp = tempfile::tempdir_in(root)?;
         atomic(tmp.path(), "base", digest(&base).as_bytes())?;
-        borg::create(tmp.path(), host, id, assignment, cfg)?;
+        borg::create(tmp.path(), host, id, assignment, cfg, None)?;
         fs::rename(tmp.path(), &dir)?;
         File::open(parent)?.sync_all()?;
     }
@@ -443,6 +444,10 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     let (root, plans) = match words.as_slice() {
+        ["direct-init", dir, host, id, admin] => {
+            return direct::init(Path::new(dir), host, id, admin)
+        }
+        ["direct-accept", dir] => return direct::accept(Path::new(dir)),
         ["serve-writer", root, id, key] => return storage::serve(Path::new(root), id, key),
         ["recovery", key, record, action @ ..] => {
             let r: Recovery = decode(&bytes(std::io::stdin())?)?;
@@ -485,6 +490,9 @@ fn main() -> Result<()> {
     lock.try_lock()?;
     let cfg: Config = decode(&read(root.join("config"))?)?;
     check!(cfg.schema == 1, "unsupported config");
+    if let ["direct", _, _, key, host, id, dir, pin] = words.as_slice() {
+        return direct::send(&root, &cfg, plans, key, host, id, Path::new(dir), pin);
+    }
     if let ["revoke-writer", _, key, id] = words.as_slice() {
         check!(signer(key)? == cfg.signer, "untrusted signer");
         return Policy::load(&root)?.revoke(&root, id);

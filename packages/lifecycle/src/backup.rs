@@ -3,7 +3,7 @@ use super::*;
 use serde_json::{json, Value};
 mod policy;
 #[cfg(any(feature = "fixture", feature = "native-test"))]
-mod recovery_release;
+pub(super) mod recovery_release;
 mod repository;
 mod retention;
 use policy::Runtime;
@@ -228,7 +228,11 @@ impl Scope {
         let (release, state) = self.live()?;
         require!(
             if cfg!(feature = "native-test") {
-                !rotation && state == State::Isolated
+                if rotation {
+                    state != State::StoppedOnline
+                } else {
+                    state == State::Isolated
+                }
             } else if rotation {
                 state != State::StoppedOnline
             } else {

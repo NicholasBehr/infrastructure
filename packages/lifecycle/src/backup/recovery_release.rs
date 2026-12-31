@@ -162,7 +162,7 @@ pub(super) fn run(scope: &Scope, pending: &Path) -> Result<()> {
 }
 
 #[cfg(feature = "native-test")]
-fn isolated_bridge() -> Result<()> {
+pub(crate) fn isolated_bridge() -> Result<()> {
     let networks = list(&[
         "network",
         "list",
@@ -197,7 +197,7 @@ fn isolated_bridge() -> Result<()> {
 }
 
 #[cfg(feature = "native-test")]
-fn health() -> Result<()> {
+pub(crate) fn health() -> Result<()> {
     let token = Path::new("/run/native-probe");
     let meta = token.symlink_metadata()?;
     require!(

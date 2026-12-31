@@ -12,6 +12,9 @@ import time
 
 
 def call(*args, data=None, **kwargs):
+    if args[0]=="incus" and args[1] in ("list","exec"):
+        from native import run
+        return run(*args,input=data,timeout=180,**kwargs)
     return subprocess.check_output(args, input=data, timeout=180, **kwargs)
 
 
@@ -250,6 +253,23 @@ def select_release():
     expected = dict(deployment="demo", service="reference", generation=1, installed=before,
                     policy="patch", held=False, selected=after)
     assert select() == expected and select() == expected
+    if args.rotation:
+        # A separate grant must agree with the fleet publication and backup scope.
+        binding=json.loads(Path("source.bindings").read_bytes())["deployments"][0]
+        runtime=inventory["runtime"]
+        g=runtime["guests"]["demo"]
+        volumes={role:dict(pool=spec["pool"],size_mib=spec["sizeMiB"],
+                           guid=binding["guids"][role],backup=spec.get("backup",True))
+                 for role,spec in g["volumes"].items()}
+        scope=dict(schema=1,project="test",repository=repo,host="vm",instance=g["name"],
+                   service=g["service"],upgrade=g["upgrade"],cpu=g["cpu"],memory_mib=g["memoryMiB"],
+                   root_mib=g["rootMiB"],volumes=volumes,**{k:v for k,v in binding.items() if k!="guids"})
+        publish("demo.grant",dict(scope=scope,revision=1,issued=now-1,expires=now+1200,enabled=True),
+                "admin","infrastructure-test-deployment-v1")
+        for file in ("metadata.tar.xz","rootfs.tar.xz"):
+            push(artifact/file,"/run/"+file)
+        guest(sw+"incus","image","import","/run/metadata.tar.xz","/run/rootfs.tar.xz","local:","--project","test")
+        return
     publish(stream, dict(index, generation=2, withdrawn=[after["image"]]),
             "publisher", "infrastructure-test-releases-v1")
     assert select() == dict(expected, generation=2, selected=None)
@@ -357,6 +377,7 @@ if __name__ == "__main__":
     parser.add_argument("--selection-drill", action="store_true")
     parser.add_argument("--paired", action="store_true")
     parser.add_argument("--inventory", type=Path)
+    parser.add_argument("--rotation",action="store_true")
     parser.add_argument("--runner")
     parser.add_argument("--check")
     parser.add_argument("--tree")

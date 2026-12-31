@@ -459,12 +459,13 @@ a root. Check both live payloads again before removing the test VM.
 ## Repeatable native harness
 
 Run one scenario from the root of a trusted infrastructure checkout.
-The longer scenarios include the earlier gates.
+Selection and rotation share the installation and backup gates.
 
 ```sh
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native install
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native backup
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native selection
+nix run --max-jobs 1 --cores 1 path:.#infra-test -- native rotation
 ```
 
 The Rust driver realizes one target at a time. The disposable fixture checks
@@ -473,7 +474,10 @@ boots the inspected ISO and installs the Git-declared test plan. Backup
 adds a reference deployment, pairing, reboot, encrypted staging, restricted
 Borg capture, witness, deduplication and lock contention. Selection adds
 the isolated bridge, candidate inspection, signature rejection, selection
-and withdrawal. The adjacent Git IDs label the two synthetic releases.
+and withdrawal. Rotation keeps the candidate eligible, imports the
+inspected image, supplies the independent deployment grant and invokes
+the signed fleet reconciliation path. It checks two recovery points,
+both data hashes and a repeat reconciliation. The adjacent Git IDs label the two synthetic releases.
 They do not establish production provenance. Each run checks the VM and
 attached disks again before deletion. Cleanup refuses unexpected devices
 or ownership. If interrupted, inspect the printed resource names before

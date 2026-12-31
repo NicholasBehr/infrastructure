@@ -79,7 +79,7 @@ fn native(scenario: &str) -> Result<()> {
             cmd.arg(build(package)?);
         }
         cmd.arg(check("artifact-reference")?).arg(env!("NSS"));
-        if scenario == "selection" {
+        if matches!(scenario, "selection" | "rotation") {
             cmd.arg(build("lab-candidate-check")?);
         }
     }
@@ -105,7 +105,11 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        ["native", scenario @ ("install" | "backup" | "selection")] => native(scenario),
-        _ => Err("usage: infra-test local [CHECK ...] | native install|backup|selection".into()),
+        ["native", scenario @ ("install" | "backup" | "selection" | "rotation")] => {
+            native(scenario)
+        }
+        _ => Err(
+            "usage: infra-test local [CHECK ...] | native install|backup|selection|rotation".into(),
+        ),
     }
 }

@@ -425,6 +425,12 @@ impl Plan {
         }
         self.check(&self.after, State::Isolated)?;
         self.valid_time()?;
+        #[cfg(feature = "native-test")]
+        {
+            backup::recovery_release::isolated_bridge()?;
+            backup::recovery_release::health()?;
+        }
+        #[cfg(not(feature = "native-test"))]
         incus(&[
             "exec",
             &self.target(),

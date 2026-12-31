@@ -20,10 +20,10 @@ def write(path, obj):
     Path(path).write_text(json.dumps(obj))
 
 
-def setup(admin, inventory, host, base, candidate, revision, next_revision, repo, writer, installation="a"*64):
+def setup(admin, inventory, host, base, candidate, revision, next_revision, repo, writer, installation="a"*64, owner="vm"):
     for key in ("admin", "publisher", "other"):
         call("ssh-keygen", "-qt", "ed25519", "-N", "", "-f", key)
-    call("git", "init", "--bare", "--object-format=sha256", "--initial-branch=main", "remote")
+    call("git", "init", "--bare", "--object-format="+("sha256" if len(revision)==64 else "sha1"), "--initial-branch=main", "remote")
     Path("remote/infrastructure-test-remote").touch()
     def git(*args, **kw):
         return call("git", "--git-dir=remote", *args, **kw)
@@ -31,15 +31,15 @@ def setup(admin, inventory, host, base, candidate, revision, next_revision, repo
     tip = git("-c", "user.name=test", "-c", "user.email=test@example.org",
               "commit-tree", tree, "-m", "test")
     git("update-ref", "refs/heads/main", tip)
-    runtime = json.loads(Path(inventory).read_bytes())["vm"]["runtime"]
+    runtime = json.loads(Path(inventory).read_bytes())[owner]["runtime"]
     write("runtime", runtime)
     def enroll(subject, gen="1", state="active", signer="admin", writer_id=writer):
-        extra = [] if subject == "vm" else [repo, writer_id]
+        extra = [] if subject == owner else [repo, writer_id]
         return json.loads(call(admin, "fleet", "enroll", "runtime", subject,
                                installation, gen, state, signer, *extra))
     def release(path, version, rev):
         return dict(version=version, revision=rev, build=json.loads(Path(path).read_bytes()))
-    contents = dict(hosts=dict(vm=runtime), enrollments={i:enroll(i) for i in ["demo","vm"]},
+    contents = dict(hosts={owner:runtime}, enrollments={i:enroll(i) for i in ["demo",owner]},
                     catalog=dict(incus=dict(releases=[release(host,"1.0.0",revision)],withdrawn=[]),
                                  reference=dict(releases=[release(base,"1.0.0",revision),
                                      release(candidate,"1.0.1",next_revision)],withdrawn=[])))

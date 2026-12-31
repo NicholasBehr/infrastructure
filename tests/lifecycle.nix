@@ -22,6 +22,7 @@ pkgs.runCommand "lifecycle-contract"
     };
     nativeBuildInputs = [
       admin
+      pkgs.gitMinimal
       pkgs.age
       pkgs.openssh
       pkgs.borgbackup
@@ -32,6 +33,6 @@ pkgs.runCommand "lifecycle-contract"
     test -x ${native}/bin/backup-guests
     if ${native}/bin/backup-guests capture-all 2>rejection; then exit 1; fi
     grep -Eq "host administrator required|native test runner requires" rejection
-    ${script} ${fixture}/bin/lifecycle
+    PUBLICATION_TEST=${./publication.py} ${script} ${fixture}/bin/lifecycle
     touch "$out"
   ''

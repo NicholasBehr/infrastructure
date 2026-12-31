@@ -142,6 +142,8 @@ pub(super) fn admit(dir: &Path, grant: Grant, prior: Option<&Journal>) -> Result
         generation,
         grant_revision: grant.revision,
         catalog_generation: index.generation,
+        #[cfg(any(feature = "fixture", feature = "native-test"))]
+        fleet_generation: None,
     };
     plan.validate(
         &plan.deployment,
@@ -159,6 +161,13 @@ pub(super) enum Gate {
 // The transaction holds the deployment lock across capture and mutation.
 // Require the prior checkpoint once the operation has entered its journal.
 pub(super) fn verify(dir: &Path, plan: &Plan, gate: Gate) -> Result<()> {
+    #[cfg(any(feature = "fixture", feature = "native-test"))]
+    if let Some(generation) = plan.fleet_generation {
+        require!(
+            fleet::authorize(plan)? == generation,
+            "fleet changed during transition"
+        );
+    }
     let (index, candidate) = review(dir, &plan.scope, &plan.before, true)?;
     require!(
         index.generation >= plan.catalog_generation

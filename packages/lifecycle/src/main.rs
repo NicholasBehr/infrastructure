@@ -262,6 +262,8 @@ impl Run {
             selection::verify(&self.dir, p, Gate::Isolated)?;
             // Persist the irreversible boundary before any NIC can reappear.
             self.persist(&mut j, Phase::Released)?;
+            #[cfg(feature = "native-test")]
+            backup::recovery_release::isolated_bridge()?;
             p.release()?;
             p.check(&p.after, State::Online)?;
             return Ok(());
@@ -307,6 +309,7 @@ fn main() -> Result<()> {
         (words == ["capture-due"]
             || words == ["release-recovery", "demo"]
             || words == ["select", "demo"]
+            || words == ["reconcile", "demo"]
             || matches!(words.as_slice(), ["fleet", ..])
             || matches!(words.as_slice(), ["verify-capture", "demo", _, _]))
             && fs::read_to_string("/etc/infrastructure/identity")?
@@ -333,6 +336,8 @@ fn main() -> Result<()> {
         return backup::run(&words);
     }
     let (action, id) = match words.as_slice() {
+        #[cfg(any(feature = "fixture",feature="native-test"))]
+        ["reconcile", id] => ("apply", *id),
         ["select" | "apply" | "status" | "hold" | "unhold" | "held", id]
         | ["cancel-prebackup", id, _] => (words[0], *id),
         _ => return Err("usage: lifecycle select|apply|status|hold|unhold|held DEPLOYMENT | cancel-prebackup DEPLOYMENT BINDING".into()),
@@ -359,6 +364,13 @@ fn main() -> Result<()> {
     } else {
         None
     };
+    #[cfg(any(feature = "fixture", feature = "native-test"))]
+    let automatic = words[0] == "reconcile";
+    #[cfg(any(feature = "fixture", feature = "native-test"))]
+    require!(
+        automatic || !root().join("fleet").try_exists()? || action == "cancel-prebackup",
+        "fleet reconciliation required"
+    );
     let grant = grant(id)?;
     if let Some(j) = prior.as_mut().filter(|j| !j.phase.resolved()) {
         let plan = j
@@ -381,6 +393,11 @@ fn main() -> Result<()> {
         if action == "cancel-prebackup" {
             return run.cancel_prebackup(words[2]);
         }
+        #[cfg(any(feature = "fixture", feature = "native-test"))]
+        require!(
+            automatic == run.plan.fleet_generation.is_some(),
+            "reconciliation mode changed"
+        );
         grant.current()?;
         match j.phase {
             Phase::PreBackup => {
@@ -400,6 +417,16 @@ fn main() -> Result<()> {
     let Some(plan) = selection::admit(&dir, grant, prior.as_ref())? else {
         println!("already current");
         return Ok(());
+    };
+    #[cfg(any(feature = "fixture", feature = "native-test"))]
+    let plan = if automatic {
+        let generation = fleet::authorize(&plan)?;
+        Plan {
+            fleet_generation: Some(generation),
+            ..plan
+        }
+    } else {
+        plan
     };
     let binding = plan.binding()?;
     let mut j = Journal {

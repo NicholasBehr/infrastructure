@@ -37,6 +37,9 @@ pub struct Plan {
     pub scope: Scope,
     pub grant_revision: u64,
     pub catalog_generation: u64,
+    #[cfg(any(feature = "fixture", feature = "native-test"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet_generation: Option<u64>,
     pub generation: u64,
     pub before: Release,
     pub after: Release,

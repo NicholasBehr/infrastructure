@@ -59,12 +59,19 @@ def bridge(reader, writer, sock):
     return sent, received
 
 
-def observe(token, ready, done):
+def observe(token, ready, done, rotation):
     """Bound the observed readiness gap, including the probe execution time."""
     cmd = ["/run/current-system/sw/bin/incus", "exec", "local:demo", "--project", "test",
            "-T", "--", "/run/current-system/sw/bin/reference-check", "verify", "data"]
+    if rotation:
+        # The offline probe deliberately rejects any NIC. Measure availability
+        # on the isolated test bridge separately from offline migration checks.
+        cmd[-3:] = ["/run/current-system/sw/bin/bash", "-lc",
+                    "test -e /sys/class/net/eth0 && systemctl is-active --quiet reference.service "
+                    "&& test \"$(cat)\" = \"$(cat /persist/reference-token)\" && test -f /data/reference-ready && echo reference-ready"]
     samples = []
     peak = 0
+    start_done = None
     spool = Path("/var/lib/incus-backup/staging/demo")
     deadline = time.monotonic() + 600
     while time.monotonic() < deadline:
@@ -79,7 +86,9 @@ def observe(token, ready, done):
             peak = max(peak, sum(p.stat().st_size for p in spool.rglob("*") if p.is_file()))
         except FileNotFoundError:
             pass  # The runner removed staging during the sample.
-        if done.is_set() and ok:
+        if done.is_set() and start_done is None:
+            start_done=time.monotonic()
+        if start_done is not None and (ok or time.monotonic()-start_done>20):
             break
         time.sleep(0.10)
     if not samples[-1][2] or not done.is_set():
@@ -105,7 +114,7 @@ def guest(runner):
         raise ValueError("expected private synthetic credential")
     ready, done = threading.Event(), threading.Event()
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        monitor = pool.submit(observe, token, ready, done)
+        monitor = pool.submit(observe, token, ready, done, Path(runner).name=="infra-host")
         try:
             if not ready.wait(16):
                 monitor.result()
@@ -122,7 +131,8 @@ def run_capture(runner):
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind(("127.0.0.1", 2222))
         listener.listen(1)
-        with subprocess.Popen([runner, "capture-due"], stdin=subprocess.DEVNULL,
+        action = ["reconcile","demo"] if Path(runner).name=="infra-host" else ["capture-due"]
+        with subprocess.Popen([runner, *action], stdin=subprocess.DEVNULL,
                               stdout=sys.stderr) as child:
             while child.poll() is None:
                 if not select.select([listener], [], [], 0.2)[0]:

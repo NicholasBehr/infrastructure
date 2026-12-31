@@ -227,6 +227,38 @@ else:
     Path("duplicate").unlink()
     provision("events")
     assert approval()["revision"] == 3
+    # A separate provider and private host. Only the host generates the writer.
+    Path("vault.json").unlink()
+    Path("ack").unlink()
+    Path("direct-host").mkdir(mode=0o700)
+    pin=run("admin","direct-init","direct-host","vm","archive","signer.pub")
+    assert pin==run("admin","direct-init","direct-host","vm","archive","signer.pub")
+    run("admin","init","direct-provider","recovery","signer","--test-vault","v"*26)
+    args=["admin","direct","direct-provider","plans","signer","vm","archive","direct-host"]
+    policy=Path("direct-provider/authorized_keys")
+    original=policy.read_bytes()
+    peer=Path("direct-host/archive")
+    provider=Path("direct-provider/deployments/archive")
+    run(*args,"0"*64,fail=True)
+    assert not provider.exists()
+    run(*args,pin,fail=True)
+    assert Path("vault.json").exists() and not (peer/"binding").exists()
+    Path("bad").touch()
+    run(*args,pin,fail=True)
+    assert policy.read_bytes()==original and not (peer/"binding").exists()
+    Path("bad").unlink()
+    receipt=run(*args,pin)
+    assert receipt==run(*args,pin)
+    assert not (provider/"writer.age").exists() and policy.read_bytes()!=original
+    binding=json.loads((peer/"binding").read_bytes())
+    record=json.loads(json.loads(Path("vault.json").read_bytes())["fields"][0]["value"])
+    assert record["repository"]==binding["repository"]==json.loads(receipt)["repository"]
+    assert record["passphrase"]==binding["passphrase"] and record["passphrase"] not in receipt
+    assert "PRIVATE KEY" not in json.dumps(record)
+    run("admin","recover-json",provider/"repository",data=json.dumps(record))
+    run("admin","revoke-writer","direct-provider","signer","archive")
+    run(*args,pin,fail=True)
+    print("direct delivery, escrow recovery, acknowledgement retry and revocation passed")
     plans["vm"]["provisioning"]["project"] = "prod"
     Path("plans").write_text(json.dumps(plans))
     run("admin", "list", root, "plans", fail=True)

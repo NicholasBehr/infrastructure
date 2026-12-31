@@ -49,11 +49,12 @@ for an exceptional rollback. Withdrawal does not automatically rewind data.
 | --- | --- | --- |
 | Closures, ISOs and images | Nix outputs, inspection receipts, isolated signed cache exercise | Protected cache writes, authenticated substitution and retention |
 | Non-secret inventory and release history | Git, compiled views and local signed fixtures | Protected publication of the selected Git revision |
-| Encrypted grants and lease | Local publisher and restricted synthetic SFTP | Dedicated distribution credentials and atomic hosted readback |
+| Encrypted grants and lease | Local publisher and restricted synthetic SFTP | Retire this path after direct provisioning qualifies |
 | Guest recovery points | Independent append-only SSH Borg repositories and verified image/data pairs | Provider limits, recovery access, retention and compaction |
 | Disaster material | Independent age escrow and simulated vault readback | Authorized test vault and custody qualification |
 
-GitHub Actions currently validates with read-only permissions. It cannot
+GitHub Actions uses read-only repository permissions for validation and
+[isolated test publication](FLEET.md#github-test-publication). It cannot
 publish a trusted release. The paired test receiver understands synthetic
 credentials only. The standalone upgrade permit is exercised with disposable
 signers. Delivering it with the paired grant, supplying production keys and

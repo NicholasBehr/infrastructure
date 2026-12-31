@@ -41,11 +41,18 @@ pub fn create(
     deployment: &str,
     assignment: &Assignment,
     cfg: &Config,
+    host_writer: Option<&str>,
 ) -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let home = tmp.path();
-    let (writer_public, private) = writer_key(deployment)?;
-    encrypt(dir, "writer.age", &cfg.recipient, private.as_bytes())?;
+    let writer_public = match host_writer {
+        Some(key) => public(key)?,
+        None => {
+            let (writer_public, private) = writer_key(deployment)?;
+            encrypt(dir, "writer.age", &cfg.recipient, private.as_bytes())?;
+            writer_public
+        }
+    };
     let passphrase = random()?;
     let repo = dir.join("repository");
     let target = repo.to_str().ok_or("bad repository path")?;

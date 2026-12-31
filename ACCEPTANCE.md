@@ -5,6 +5,39 @@ machine tests below used the restricted Incus test project, isolated machines
 and synthetic data. Only the explicitly authorized Storage Box exercise used
 hosted backup storage. No production secrets were used.
 
+## Signed rotation and direct provisioning
+
+On 2026-12-31 the restricted native rotation scenario installed a fresh
+networkless Incus VM and ran the test reference container on an isolated
+bridge. The host admitted the signed patch at fleet generation 1, verified
+a fresh pre-upgrade Borg capture, fenced the container, snapshotted both
+ZFS volumes and rebuilt its root. The offline reference probe passed.
+An independent post-upgrade capture completed before release. The journal
+reached Committed with distinct recovery points bound to the same plan.
+Both data hashes and the guest credential matched. A second reconcile
+reported already current and transferred zero Borg bytes. The fixture
+verified removal of the VM and ISO.
+
+The scheduled capture showed a 2.07 second readiness gap. The 44.14 second
+rotation had a 39.10 second interval from the last successful probe before
+the first failure to the first success after the last failure. That span
+can include intervening successes. It is a single lab observation.
+The simulator separately rejected a revoked deployment at admission,
+after capture and immediately before network release. The final case
+left the guest stopped without a NIC.
+
+The direct provider test used a local subprocess pipe, a synthetic op CLI
+and real encrypted Borg. It verified lost-create recovery, refusal of
+incorrect vault readback, repeat delivery, recovery from the vault record
+and writer revocation. The receiver generated its own private key. The
+rotation used the existing paired writer. Direct transport and rotation
+remain separate acceptance gates.
+
+The operator authorized the branch-restricted fleet-test environment.
+Local publication and verification exercised the workflow driver with
+Nix inspection receipts and rejected a corrupted Git bundle. Hosted
+publication and cross-runner verification require a successful Actions run.
+
 ## Signed fleet rehearsal
 
 On 2026-12-31 the local publication check raced two administrative

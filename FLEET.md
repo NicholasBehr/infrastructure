@@ -14,11 +14,12 @@ From a trusted checkout on x86_64 Linux run
 ```sh
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- local publication
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native selection
+nix run --max-jobs 1 --cores 1 path:.#infra-test -- native rotation
 ```
 
-Only the second command requires the restricted Incus test enrollment.
+Both native commands require the restricted Incus test enrollment.
 The first uses disposable Ed25519 signers and artificial inspection data.
-The second uses the same fixture builder with inspected ISO and container
+The native scenarios use the same fixture builder with inspected ISO and container
 outputs. Its Git revisions are test labels. Neither establishes production
 provenance.
 
@@ -86,8 +87,68 @@ and encryption mode. Withdrawing a candidate removes it from selection.
 A guest already running a withdrawn image requires review. Revoking a
 deployment blocks selection and leaves the instance and data intact.
 
-The resulting plan is advisory. The existing executor
-cannot consume it as a mutation permit.
+## Reconciliation and execution
+
+The printed plan remains advisory. The fixture and native test binaries
+accept `infra-host reconcile demo`. The operation runs synchronously once.
+Under the deployment lock it recomputes the choice from a verified Git
+checkpoint, compares both complete releases, policy, assigned storage,
+writer and resources with the independently approved transaction, then
+binds the accepted fleet generation into its journal and backup receipts.
+An unresolved operation cannot switch admission modes on retry. The
+transaction checks the publication again after capture, before fencing,
+before rebuilding and before network release. A changed generation stops
+the operation even for unrelated changes. Inspect the journal before
+recovery. No timer or production command is enabled.
+
+The native runner accepts only the test VM and its reference deployment.
+It requires the existing signed grant, build receipt, release index and
+paired backup scope as independent checks. Its Git mirror is local to the
+VM and cannot prove provider freshness. An isolated bridge and the
+reference application's private data probe guard network release.
+
+## Direct delivery rehearsal
+
+The optional administrative client has a separate local test transport.
+Use a fresh provider initialized with `--test-vault` and a private host
+directory. The test harness supplies a simulated op executable. Do not
+point the rehearsal at a real vault or use a production identity.
+
+1. `infra direct-init DIR HOST ID ADMIN.pub` creates a per-deployment key
+   in the receiving directory and prints a digest of the public pairing.
+   Pin this value through the trusted test harness.
+2. `infra direct ROOT PLANS KEY HOST ID DIR PIN` initializes local Borg
+   with the public writer, escrows the recovery record and verifies the
+   exported key against a copy of the repository. An ambiguous vault
+   response can be retried against the same provider. A missing or changed
+   item blocks delivery.
+3. A private subprocess pipe carries the signed credential to the receiver.
+   It verifies the administrator, persists one immutable binding and signs
+   the receipt using its own writer. Only then can the provider enable
+   that public key. A revoked key stays revoked.
+
+The key remains on the receiving side. The simulator shares a filesystem
+and OS principal across both roles. This models a private channel without
+proving remote isolation. The provider still holds an encrypted recovery
+copy and operation markers. The native backup runner still uses the older
+paired credential while the direct transport is being qualified.
+
+## GitHub test publication
+
+The branch-restricted `fleet-test` environment runs the isolated workflow
+on selected pushes to `decentralized-backups`. The job validates the
+publication contract and inspects the Incus ISO and reference image.
+It uses fresh disposable signers and synthetic enrollments. The tag
+targets a synthetic merge. Its release records carry the checked-out
+GitHub commit. A three-day Actions artifact contains the Git bundle
+only. A separate runner obtains the public pins, tag ID and bundle digest
+from job outputs, verifies the bundle with the Rust reader and compares
+the inventory and release revisions to its checkout.
+
+Trust here is scoped to one Actions run. Both disposable signers originate
+in the same job. No cross-run continuity, GitHub artifact attestation,
+protected main publication, release cache upload or host-facing tag is
+implied. Keep repository write permissions disabled for this workflow.
 
 ## Cutover gates
 

@@ -63,6 +63,7 @@
           printf "synthetic cache probe v1\n" > "$out"
         '';
         infra-test = pkgs.callPackage ./packages/infra-test/package.nix { };
+        lab-planner = pkgs.callPackage ./packages/lifecycle/package.nix { fixture = true; };
         lab-backup = pkgs.callPackage ./packages/lifecycle/package.nix { nativeTest = true; };
         lab-executor = labExecutor;
         lab-inspection = lifecycleCheck.inspection;

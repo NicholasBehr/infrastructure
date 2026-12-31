@@ -35,6 +35,8 @@ def simulate():
         post = cfg["volatile.base_image"] == plan["after"]["image"]
         if post:
             assert "eth0" not in devices and row["status"] == "Running"
+        if not post and fault=="fleet-capture":
+            Path("fleet/later").replace("fleet/remote/refs/tags/state/00000000000000000002")
         if not post and fault=="withdraw-capture" and Path("next").exists():
             replace_stream()
         if not post and fault=="lost-grant":
@@ -191,6 +193,8 @@ def simulate():
         if fault=="unhealthy" and args[-1].endswith("guest-offline-check"):
             sys.exit(1)
     elif args[0]=="stop":
+        if fault=="fleet-release" and json.loads(journal.read_text())["phase"]=="Releasing":
+            Path("fleet/later").replace("fleet/remote/refs/tags/state/00000000000000000002")
         if fault=="withdraw-release" and json.loads(journal.read_text())["phase"]=="Releasing":
             replace_stream()
         row["status"]="Stopped"
@@ -670,6 +674,45 @@ def verify_backup(base,commands,request,borg,apply):
         assert outcome.returncode and not (dest/"wrong").exists()
     print("real Borg backup, rotation, escrow recovery and incident blocking passed",flush=True)
 
+def paired_fleet(base, request, fault):
+    import runpy
+    setup=runpy.run_path(os.environ["PUBLICATION_TEST"])["setup"]
+    here=Path.cwd()
+    dest=base/"fleet"
+    dest.mkdir()
+    os.chdir(dest)
+    try:
+        guest=dict(name="demo",host="metal",service="reference",upgrade="patch",cpu=1,memoryMiB=512,rootMiB=4096,
+                   backup=dict(windows=["night"],retention=dict(last=2)),
+                   volumes=dict(persist=dict(pool="fast",sizeMiB=128),data=dict(pool="bulk",sizeMiB=256,backup=False)))
+        runtime=dict(schema=1,project="test",id="metal",system="incus",hostname="host",upgrade="manual",
+                     backupConnections=1,guests=dict(demo=guest),budget=dict(cpu=2,memoryMiB=2048,diskMiB=dict(fast=4352,bulk=256)))
+        Path("inventory").write_text(json.dumps(dict(metal=dict(runtime=runtime))))
+        for file, target, digit in [("iso","incus","3"),("base","reference","1"),("candidate","reference","2")]:
+            path="/nix/store/"+digit*32+"-test"
+            build=dict(schema=1,target=target,system="x86_64-linux",closure=path,artifact=path)
+            if file=="iso":
+                build.update(kind="host",isoSha256=digit*64)
+            else:
+                build.update(kind="container",metadataSha256=digit*64,rootfsSha256=digit*64,incusFingerprint=digit*64)
+            Path(file).write_text(json.dumps(build))
+        git,doc,enroll,publish=setup("infra","inventory","iso","base","candidate","a"*40,"b"*40,"f"*64,"7"*64,owner="metal")
+        first=publish().decode().split()
+        Path("demo.writer").write_text("7"*64)
+        Path("rows").write_text("[]")
+        subprocess.run([binary,"fleet","rows","remote",".","metal","a"*64,"admin.pub","publisher.pub",*first],
+                       env=dict(os.environ,FIXTURE_ROOT=str(base)),check=True,stdout=subprocess.DEVNULL)
+        if fault!="fleet-ok":
+            doc["enrollments"]["demo"]=enroll("demo","2","revoked")
+            publish()
+            if fault!="fleet-denied":
+                Path("remote/refs/tags/state/00000000000000000002").rename("later")
+        for key in ("admin","publisher","other"):
+            Path(key).unlink()
+    finally:
+        os.chdir(here)
+
+
 def trial(fault, inspection=None):
     with tempfile.TemporaryDirectory() as tmp:
         base=Path(tmp)
@@ -741,8 +784,11 @@ def trial(fault, inspection=None):
                  status="Running",snapshots=None,config=cfg,expanded_config=cfg,devices=disks,expanded_devices=disks)
         (base/"state").write_text(json.dumps(row))
         (base/"fault").write_text(fault)
+        automatic=fault.startswith("fleet-")
+        if automatic:
+            paired_fleet(base,request,fault)
         def apply(success):
-            out=subprocess.run([binary,"apply","demo"],env=dict(os.environ,FIXTURE_ROOT=tmp),capture_output=True,text=True)
+            out=subprocess.run([binary,"reconcile" if automatic else "apply","demo"],env=dict(os.environ,FIXTURE_ROOT=tmp),capture_output=True,text=True)
             if (out.returncode==0)!=success:
                 raise AssertionError((fault,out.stdout,out.stderr))
         if fault=="revoked-grant":
@@ -759,10 +805,17 @@ def trial(fault, inspection=None):
             # A host has no signing keys. Exercise the entire operation without them.
             for key in ("admin","publisher","builder"):
                 (pins/key).unlink()
-        apply(fault in ("ok","minor-allowed","newer-fenced"))
+        apply(fault in ("ok","minor-allowed","newer-fenced","fleet-ok"))
         status=lambda:json.loads((base/"state").read_text())
         journal=lambda:json.loads((base/"var/lib/infrastructure-lifecycle/demo/current.json").read_text())
-        if fault.startswith("build-") or fault in ("unsigned-stream","superseded"):
+        if fault=="fleet-denied":
+            assert status()==row and not (base/"var/lib/infrastructure-lifecycle/demo/current.json").exists()
+        elif fault=="fleet-capture":
+            assert status()==row and journal()["phase"]=="PreBackup"
+            assert "incus stop" not in (base/"calls").read_text()
+        elif fault=="fleet-release":
+            assert status()["status"]=="Stopped" and "eth0" not in status()["devices"] and journal()["phase"]=="Releasing"
+        elif fault.startswith("build-") or fault in ("unsigned-stream","superseded"):
             assert "incus stop" not in ((base/"calls").read_text() if (base/"calls").exists() else "")
             assert not (base/"var/lib/infrastructure-lifecycle/demo/current.json").exists()
         elif fault in ("withdraw-capture","withdraw-locked","lost-checkpoint","lost-grant","empty-receipt","multiple-receipts"):
@@ -794,7 +847,7 @@ def trial(fault, inspection=None):
             assert journal()["phase"]=="Committed"
             assert (base/"calls").read_text().count("incus rebuild")==1
             control(base,"held",True)
-        elif fault in ("ok","minor-allowed","newer-fenced"):
+        elif fault in ("ok","minor-allowed","newer-fenced","fleet-ok"):
             assert status()["status"]=="Running" and "eth0" in status()["devices"]
             assert journal()["phase"]=="Committed" and journal()["snapshots"]=={"persist":11,"data":12}
             calls=(base/"calls").read_text()
@@ -845,7 +898,7 @@ if len(sys.argv)>2:
     runpy.run_path(sys.argv[2])["exercise"](Path(binary).with_name("backup-guests"),script,plan,approve_inventory)
     sys.exit(0)
 
-for case in ("empty-receipt","multiple-receipts","build-missing","build-publisher","build-overlap","build-foreign","build-revision",
+for case in ("fleet-ok","fleet-denied","fleet-capture","fleet-release","empty-receipt","multiple-receipts","build-missing","build-publisher","build-overlap","build-foreign","build-revision",
              "build-version","build-image","build-path","build-tamper","lost-proof","unsigned-stream","superseded","withdraw-capture","withdraw-locked","lost-checkpoint","lost-grant",
              "withdraw-fenced","withdraw-release","newer-fenced","real-borg","ok","manual","legacy","major","minor-denied","minor-allowed","root-snapshot","tamper","expired","test-scope","downgrade","ephemeral","shared","backup-failure",
              "revoked-grant","wrong-binding","changed-receipt","stale","no-receipt","incomplete","crash","unhealthy","newer-snapshot","replaced",

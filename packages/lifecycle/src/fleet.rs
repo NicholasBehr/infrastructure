@@ -1,4 +1,4 @@
-// This is an advisory planner. It cannot construct a mutation permit.
+// Restricted to synthetic fixtures and the networkless test installation.
 use super::*;
 use provision::fleet::VerifiedHost;
 use serde_json::{json, Value};
@@ -57,29 +57,7 @@ fn decision(fleet: &VerifiedHost, id: &str, observed: &str, rows: &[Value]) -> R
         require!(c["user.test.repository"] == repository, "repository drift");
         Some(current)
     };
-    let mut matched = installed.is_none();
-    let mut choices = BTreeMap::new();
-    for (r, withdrawn) in fleet.releases(service) {
-        let release = Release {
-            version: r.version.clone(),
-            revision: r.revision.clone(),
-            image: r.build.image.clone().ok_or("image")?,
-        };
-        if installed.as_ref() == Some(&release) {
-            require!(!withdrawn, "installed release withdrawn");
-            matched = true;
-        }
-        if !withdrawn
-            && match &installed {
-                None => true,
-                Some(old) => eligible(old, &release, policy)?,
-            }
-        {
-            choices.insert(release.validated_version()?, release);
-        }
-    }
-    require!(matched, "unknown installed release");
-    let selected = choices.pop_last().map(|(_, r)| r);
+    let selected = choose(fleet, service, policy, installed.as_ref())?;
     let action = match (installed.is_some(), selected.is_some(), observed) {
         (false, true, _) => "prepare-install",
         (false, false, _) => "blocked",
@@ -123,4 +101,110 @@ pub(super) fn plan(args: &[&str]) -> Result<()> {
         json!({"generation":fleet.generation(),"host":fleet.runtime()["id"],"guests":decisions})
     );
     Ok(())
+}
+
+fn choose(
+    fleet: &VerifiedHost,
+    service: &str,
+    policy: &str,
+    installed: Option<&Release>,
+) -> Result<Option<Release>> {
+    let mut matched = installed.is_none();
+    let mut choices = BTreeMap::new();
+    for (r, withdrawn) in fleet.releases(service) {
+        let release = Release {
+            version: r.version.clone(),
+            revision: r.revision.clone(),
+            image: r.build.image.clone().ok_or("image")?,
+        };
+        if installed == Some(&release) {
+            require!(!withdrawn, "installed release withdrawn");
+            matched = true;
+        }
+        if !withdrawn
+            && match installed {
+                None => true,
+                Some(old) => eligible(old, &release, policy)?,
+            }
+        {
+            choices.insert(release.validated_version()?, release);
+        }
+    }
+    require!(matched, "unknown installed release");
+    let selected = choices.pop_last().map(|(_, r)| r);
+
+    Ok(selected)
+}
+
+// Only a verified snapshot can constrain a typed plan. Never consume planner JSON.
+pub(super) fn authorize(plan: &Plan) -> Result<u64> {
+    #[cfg(feature = "fixture")]
+    let dir = root().join("fleet");
+    #[cfg(feature = "native-test")]
+    let dir = root().join("run/fleet-checkpoint");
+    let remote = dir.join("remote");
+    let fleet = provision::fleet::pull(&[
+        remote.to_str().ok_or("remote")?,
+        dir.to_str().ok_or("checkpoint")?,
+    ])
+    .map_err(|e| e.to_string())?;
+    let (repo, writer) = fleet
+        .binding(&plan.deployment)
+        .ok_or("inactive deployment")?;
+    let runtime = fleet.runtime();
+    let g = &runtime["guests"][&plan.deployment];
+    require!(
+        runtime["id"] == plan.host
+            && g["name"] == plan.instance
+            && g["service"] == plan.service
+            && g["upgrade"] == plan.upgrade
+            && repo == plan.repository_id
+            && g["cpu"] == plan.cpu
+            && g["memoryMiB"] == plan.memory_mib
+            && g["rootMiB"] == plan.root_mib,
+        "fleet placement or writer mismatch"
+    );
+    #[cfg(feature = "fixture")]
+    require!(
+        fs::read_to_string(dir.join(format!("{}.writer", plan.deployment)))? == writer,
+        "writer mismatch"
+    );
+    #[cfg(feature = "native-test")]
+    {
+        require!(
+            plan.host == "vm"
+                && plan.instance == "demo"
+                && plan.service == "reference"
+                && plan.network == "br0"
+                && runtime["hostname"] == "lab-virtual"
+                && runtime["system"] == "incus"
+                && fleet.installation()
+                    == provision::digest(&read(Path::new(
+                        "/var/lib/host-provision/keys/reader.pub"
+                    ))?)
+                && *runtime
+                    == serde_json::from_slice::<Value>(&read(Path::new(
+                        "/etc/infrastructure/runtime.json"
+                    ))?)?,
+            "wrong lab installation"
+        );
+        backup::verify_writer(&plan.scope, writer)?;
+    }
+    let volumes = g["volumes"].as_object().ok_or("volumes")?;
+    require!(
+        volumes.len() == plan.volumes.len()
+            && plan.volumes.iter().all(|(role, v)| {
+                let spec = &g["volumes"][role];
+                spec["pool"] == v.pool
+                    && spec["sizeMiB"] == v.size_mib
+                    && spec["backup"].as_bool().unwrap_or(role == "persist") == v.backup
+            }),
+        "fleet storage mismatch"
+    );
+    require!(
+        choose(&fleet, &plan.service, &plan.upgrade, Some(&plan.before))?.as_ref()
+            == Some(&plan.after),
+        "fleet selection mismatch"
+    );
+    Ok(fleet.generation())
 }
