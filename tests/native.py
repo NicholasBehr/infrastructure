@@ -119,7 +119,7 @@ class VM:
         assert self.inspect() == "Stopped"
         self.outer("config", "device", "remove", self.vm, "cdrom")
         self.outer("start", self.vm)
-        self.wait("systemctl is-active provision-identity host-bootstrap")
+        self.wait("systemctl is-active provision-identity && systemctl is-active host-bootstrap")
         assert self.inspect() == "Running"
         assert self.guest("cat /etc/infrastructure/identity").split()[:3] == [b"test", b"vm", b"incus"]
         pools = self.guest("incus storage list local: --project test -c n --format csv")
@@ -175,13 +175,14 @@ def qualify(vm, plan, inventory, admin, provision, runner, receipt, wrapper, can
                         git("HEAD^"), image["incusFingerprint"], "--paired", "--selection-drill",
                         "--inventory", inventory, *extra], check=True, timeout=240)
     contract("bind")
+    print("paired deployment", flush=True)
     check = "sha256sum /var/lib/host-provision/checkpoint; incus config get local:demo volatile.uuid --project test"
     before = vm.guest(check)
     boot = vm.guest("cat /proc/sys/kernel/random/boot_id")
     vm.guest("incus stop local:demo --project test --timeout 90")
     assert vm.inspect() == "Running"
     vm.outer("restart", vm.vm, "--timeout", "120")
-    vm.wait("systemctl is-active provision-identity host-bootstrap")
+    vm.wait("systemctl is-active provision-identity && systemctl is-active host-bootstrap")
     assert boot != vm.guest("cat /proc/sys/kernel/random/boot_id") and before == vm.guest(check)
     vm.guest("test ! -e /run/infrastructure-backup/demo.json; incus start local:demo --project test")
     vm.wait(INSIDE+"systemctl is-active reference.service")
@@ -191,12 +192,14 @@ def qualify(vm, plan, inventory, admin, provision, runner, receipt, wrapper, can
              "zfs create -o encryption=aes-256-gcm -o keyformat=raw -o keylocation=file:///run/staging-key "
              "-o mountpoint=/var/lib/incus-backup/staging -o quota=1G system/host/staging; "
              "chmod 700 /var/lib/incus-backup/staging; mkdir -p /run/infrastructure-lifecycle/client")
+    print("verified restart and persistent data", flush=True)
     vm.push(ROOT/"tests/native-borg.py", "/run/native-borg.py")
     vm.push("credential", "/run/native-probe")
     capture = [sys.executable, ROOT/"tests/native-borg.py", vm.vm, sys.executable, runner+"/bin/backup-guests", wrapper]
     subprocess.run(capture, check=True, timeout=300)
     contract("witness")
     assert b"received from VM 0 0 " in run(*capture)
+    print("verified backup and duplicate suppression", flush=True)
     vm.guest(f"{sys.executable} - {runner}/bin/backup-guests", input=(ROOT/"tests/native-freshness.py").read_bytes())
     if candidate:
         vm.guest('systemctl stop tailscaled.service; incus stop local:demo --project test --timeout 90; '
