@@ -34,6 +34,13 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/source"
           nix build --no-update-lock-file --max-jobs 1 --cores 1 --no-link path:.#checks.x86_64-linux.publisher
+      - name: Verify isolated binary cache trust and reuse
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/source"
+          package=$(nix build --no-link --print-out-paths --no-update-lock-file --max-jobs 1 --cores 1 path:.#provision)
+          variant=$(nix eval --raw --no-update-lock-file path:.#packages.x86_64-linux.lab-executor.outPath)
+          python3 tests/cache.py "$package" "$variant"
       - id: plan
         name: Select changed artifacts and check service versions
         env:

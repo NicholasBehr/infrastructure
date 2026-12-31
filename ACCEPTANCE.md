@@ -725,3 +725,19 @@ check exercised synthetic production image changes with and without a
 bump, a test-only inspection change, missing versions, removal and
 regression. Hosted empty-matrix behavior and cold versus warm cache
 performance remain unmeasured.
+
+## Signed cache rehearsal
+
+All four hosted checks passed on `72481e3`. On the development guest a
+forced single-core rebuild of `provision` with dependencies present took
+32.781 seconds. A separate [local cache test](tests/cache.py) published
+the closure in 0.408 seconds and substituted all 27 paths into an empty
+store in 0.334 seconds. It then verified content and signatures recursively
+and compared the complete path set with the original. Verification time
+is outside the substitution measurement.
+
+Separate stores rejected the wrong public key, an unsigned root and a
+truncated archive. Requesting the lab executor variant was a cache miss.
+The rehearsal uses synthetic keys and a local file cache. It measures
+neither a fully cold dependency build nor transfer between hosted runners.
+No shared signer, external cache or release authorization was enabled.

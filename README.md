@@ -110,7 +110,21 @@ The [compiler](lib/deployment-inventory.nix) and [synthetic tests](tests/deploym
 come from [the deployment design](https://github.com/NicholasBehr/incus-lab/tree/44b4c84270e4d563fe8b19a12d5a273c6bc5bb560f3d060e99e1dad11c7ff24a).
 The tests cover inventory rejection, placement, adding a second instance,
 resizing, disk changes and separation of installation, runtime and provisioning
-data. CI has read-only repository permissions and no custom artifact cache.
+data. CI has read-only repository permissions. The [cache rehearsal](tests/cache.py)
+uses a private local file cache with a disposable signing key in validation.
+Run it from the repository root with Python 3.9+ and Nix after the checks.
+
+```sh
+package=$(nix build --no-link --print-out-paths --no-update-lock-file --max-jobs 1 --cores 1 path:.#provision)
+variant=$(nix eval --raw --no-update-lock-file path:.#packages.x86_64-linux.lab-executor.outPath)
+python3 tests/cache.py "$package" "$variant"
+```
+
+Each consumer has an empty store, a separate metadata cache, one pinned
+public key and no builders. The temporary signer has no authority outside
+the rehearsal. No PR runner can publish to a shared trusted cache. A future
+shared cache needs an independently pinned public key, a protected writer
+and a policy for rebuilding when an entry is absent or unusable.
 
 ## CI artifact selection
 

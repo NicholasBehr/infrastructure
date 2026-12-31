@@ -176,7 +176,10 @@ bundle cannot re-enable a moved guest. Exercise synthetic storage first.
 - [x] Select changed artifact checks before scheduling matrix jobs in the
   shared workflow. Require SemVer increases on changed production guest
   derivations and exercise the policy with synthetic catalog entries.
-- [ ] Reuse identical store paths through a trusted binary cache. Modified test
+- [x] Exercise signed substitution of the provisioning closure into an empty
+  store using disposable local trust. Reject an unrelated key, missing
+  signature, truncated archive and a different lab build.
+- [ ] Reuse identical store paths across runners through a trusted binary cache. Modified test
   configurations are distinct builds. Independent runners do not share a store by
   default. Measure cold and warm builds and an inventory-only change.
 - [ ] Test the exact release artifact in isolated VMs and containers. Keep
