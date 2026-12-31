@@ -63,7 +63,10 @@ rebuilds all affected targets. No production secrets enter pull request jobs.
 - [x] Bind the locked rotation worker to the exact verified capture receipt
   and current transition. Reject stale or substituted evidence using the
   real runner with synthetic Incus and ZFS state.
-- [ ] Qualify locked freshness on native storage. Retain the verified
+- [x] Verify locked freshness of a scheduled point on a native isolated
+  guest. Exercise contention and changed receipt bytes after waiting.
+- [ ] Qualify the signed online rotation and locked worker handoff on
+  native storage, including isolation and release. Retain the verified
   offsite requirement before production root replacement. Overlap independent
   checks and uploads across deployments. Measure the isolated post-upgrade
   window before considering a different release gate.

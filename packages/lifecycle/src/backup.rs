@@ -25,6 +25,14 @@ struct Endpoint {
     #[serde(skip)]
     known_hosts: Vec<u8>,
 }
+enum CaptureUse<'a> {
+    Rotation {
+        binding: &'a str,
+        required: State,
+    },
+    #[cfg(feature = "native-test")]
+    IsolatedDrill,
+}
 struct Registry {
     endpoint: Endpoint,
     deployments: Vec<Scope>,
@@ -419,6 +427,46 @@ impl Scope {
         );
         Ok(Some(point.to_owned()))
     }
+    fn fresh_capture(&self, since: u128, expected: &str, usage: CaptureUse) -> Result<String> {
+        let point: String = serde_json::from_slice(&read(
+            &journals().join(format!("{}.latest", self.instance)),
+        )?)?;
+        let (release, state) = self.live()?;
+        self.recovery(&point, &release)?;
+        let receipt = self.receipt(&point, expected)?;
+        let required = match usage {
+            CaptureUse::Rotation { binding, required } => {
+                require!(
+                    receipt["rotation"] == true && receipt["transition"] == binding,
+                    "wrong capture binding"
+                );
+                required
+            }
+            #[cfg(feature = "native-test")]
+            CaptureUse::IsolatedDrill => {
+                require!(
+                    receipt["rotation"] == false
+                        && receipt.get("transition").is_none()
+                        && receipt["scheduled_slot"].is_u64(),
+                    "expected scheduled capture"
+                );
+                State::Isolated
+            }
+        };
+        let stamp = receipt["since"]
+            .as_str()
+            .ok_or("missing capture time")?
+            .parse::<u128>()?;
+        require!(
+            stamp >= since
+                && stamp <= nanos()?
+                && receipt["release"] == json!(release)
+                && receipt["isolated"] == (required == State::Isolated)
+                && state == required,
+            "stale or mismatched recovery point"
+        );
+        Ok(point)
+    }
     fn transition(
         &self,
         lock: &File,
@@ -437,31 +485,13 @@ impl Scope {
                 && hex(binding, 64),
             "invalid lifecycle command"
         );
-        let point: String = serde_json::from_slice(&read(
-            &journals().join(format!("{}.latest", self.instance)),
-        )?)?;
-        let (release, state) = self.live()?;
-        self.recovery(&point, &release)?;
-        let receipt = self.receipt(&point, expected)?;
-        require!(receipt["transition"] == binding, "wrong capture binding");
-        let stamp = receipt["since"]
-            .as_str()
-            .ok_or("missing capture time")?
-            .parse::<u128>()?;
-        require!(
-            stamp >= since
-                && stamp <= nanos()?
-                && receipt["release"] == json!(release)
-                && receipt["rotation"] == true
-                && receipt["isolated"] == (action == "_release")
-                && state
-                    == if action == "_release" {
-                        State::Isolated
-                    } else {
-                        State::Online
-                    },
-            "stale or mismatched recovery point"
-        );
+        let required = if action == "_release" {
+            State::Isolated
+        } else {
+            State::Online
+        };
+        let point =
+            self.fresh_capture(since, expected, CaptureUse::Rotation { binding, required })?;
         save(
             pending,
             &json!({"operation":format!("lifecycle-{}",nanos()?),"point":point,"action":action,"binding":binding}),
@@ -540,6 +570,8 @@ pub fn run(args: &[&str]) -> Result<()> {
         match args {
             #[cfg(any(feature = "fixture", feature = "native-test"))]
             ["release-recovery", id] => *id,
+            #[cfg(feature = "native-test")]
+            ["verify-capture", id, _, _] => *id,
             ["resolve", id, _]
             | ["capture" | "scheduled" | "rotation-capture" | "retention-plan", id]
             | ["with-lock", "--wait", "--require-backup", id, _, _, "--", _, _, _, _] => *id,
@@ -589,6 +621,14 @@ pub fn run(args: &[&str]) -> Result<()> {
     #[cfg(any(feature = "fixture", feature = "native-test"))]
     if args[0] == "release-recovery" {
         return recovery_release::run(scope, &pending);
+    }
+    // Exercise the locked preconditions on a fenced lab container. This
+    // path cannot create an incident, invoke a worker or authorize rotation.
+    #[cfg(feature = "native-test")]
+    if let ["verify-capture", _, since, expected] = args {
+        let point = scope.fresh_capture(since.parse()?, expected, CaptureUse::IsolatedDrill)?;
+        println!("{point}");
+        return Ok(());
     }
     if args[0] == "retention-plan" {
         return retention::report(scope, runtime.policy(scope)?);

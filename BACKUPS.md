@@ -248,8 +248,9 @@ The separate Linux `lab-backup` output compiles the same runner for the
 `test` project. The project is fixed at build time. The lab executable
 requires root on an installed test Incus VM with ID `vm`. Its
 `backup-guests capture-due` command requires an isolated running container
-and restricts the writer endpoint to `fixture@localhost:2222`. Its only
-other command is the [isolated release drill](#rehearse-release-after-recovery).
+and restricts the writer endpoint to `fixture@localhost:2222`. The lab
+build also allows the [isolated release drill](#rehearse-release-after-recovery)
+and a read-only `verify-capture demo SINCE_NS SHA256` check.
 Production packaging does not select this mode.
 
 Use two successive disposable installations without NICs. On the first
@@ -344,7 +345,24 @@ volatile writer directory. Start the isolated guest, compare both payloads,
 prepare fresh encrypted staging and restore the probe and transport helper
 under `/run`. Run the transport and witness steps above within the lease.
 Check that the writer directory is empty and repeat in the same window
-to check deduplication. Then run once from the same private directory
+to check deduplication.
+
+Before withdrawal, run [the freshness test](tests/native-freshness.py)
+inside this disposable source VM. Use the absolute paths to the VM's
+test interpreter and lab executable. The test temporarily changes the
+synthetic journal while holding the instance lock and restores its bytes.
+
+```sh
+incus exec "lab-test:$prefix-source" --project test -T -- "$vm_python" - "$vm_runner/bin/backup-guests" \
+  < "$checkout/tests/native-freshness.py"
+```
+
+The verifier shares the rotation worker's checks of the latest point,
+live identity, protected volumes, release, timestamp, isolation and exact
+receipt bytes. The lab command accepts an isolated scheduled capture
+only. It cannot authorize a transition or launch a worker.
+
+Then run once from the same private directory
 
 ```sh
 python3 "$fixture" withdraw source "lab-test:$prefix-source" "$revision" "$image" --paired

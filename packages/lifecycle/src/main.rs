@@ -414,7 +414,9 @@ fn main() -> Result<()> {
     );
     #[cfg(feature = "native-test")]
     require!(
-        (words == ["capture-due"] || words == ["release-recovery", "demo"])
+        (words == ["capture-due"]
+            || words == ["release-recovery", "demo"]
+            || matches!(words.as_slice(), ["verify-capture", "demo", _, _]))
             && fs::read_to_string("/etc/infrastructure/identity")?
                 .split_whitespace()
                 .take(3)

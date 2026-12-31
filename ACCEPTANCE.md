@@ -919,3 +919,27 @@ After the fixture expanded the protected set and captured the stopped
 guest, only the earlier scheduled point entered review. Both rotation
 points and the new two-volume point remained protected. No archive was
 deleted or compacted.
+
+## Native locked freshness
+
+All four hosted checks passed on `3d5375a`. A new single-disk Incus test
+VM paired and rebooted with an isolated reference container. Its scheduled
+capture took 18.654 seconds over disposable SSH Borg. The controller sent
+289,685,920 bytes and received 289,645,316 bytes. The sampled staging peak
+was 278,597,596 bytes. Fifteen of 138 readiness probes failed within a
+2.108-second interval. Independent verification covered the image and
+both ZFS streams. The same-window repeat transferred zero SSH bytes.
+
+[The lab test](tests/native-freshness.py) accepted the exact journal
+digest and capture time, rejected a different digest and rejected a
+minimum timestamp one nanosecond later. The kernel showed the verifier
+waiting on the instance lock. The test changed one byte by appending a
+space while holding that lock. After acquiring it the verifier refused
+the changed receipt. Restoring the original bytes passed. The guest boot
+ID stayed constant and no incident or writer remained.
+
+The lab executable rejected rotation. Signed withdrawal and replay
+rejection passed with the guest running. The VM, ISO and private provider
+directory were removed. This proves the shared freshness checks on an
+isolated scheduled capture. The signed online rotation and re-executed
+worker still require a native drill.
