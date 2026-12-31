@@ -28,6 +28,7 @@ macro_rules! record {($name:ident {$($k:ident:$v:ty),* $(,)?})=>{
 #[serde(deny_unknown_fields)]
 struct $name {$($k:$v),*}
 }}
+mod publish;
 mod reconcile;
 record!(Assignment{service:String,protected:Vec<String>});
 record!(Plan{schema:u32,project:String,id:String,system:String,hostname:String,guests:BTreeMap<String,Assignment>});
@@ -275,6 +276,9 @@ fn approve(
 fn renew(path: &str, admin: &str, generation: u64, key: &str) -> Result<Bundle> {
     let approval: Signed = decode(&read(path)?)?;
     let a: Approval = verify(&approval, APPROVE, admin)?;
+    issue(approval, &a, generation, key)
+}
+fn issue(approval: Signed, a: &Approval, generation: u64, key: &str) -> Result<Bundle> {
     let issued = now()?;
     a.validate(issued)?;
     check!(generation > 0, "invalid generation");
@@ -543,6 +547,9 @@ fn main() -> Result<()> {
                 }
                 Ok(())
             };
+        }
+        ["publish", state, host, approval, key, pins @ ..] => {
+            return publish::run(Path::new(state), host, approval, key, pins);
         }
         ["renew", approval, admin, generation, key] => {
             encode(&renew(approval, &pin(admin)?, generation.parse()?, key)?)?

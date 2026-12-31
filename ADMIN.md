@@ -30,7 +30,8 @@ admin pair state plans.json vm "$(age-keygen -y vm)" signer
 admin provision state plans.json signer
 # Enter archive at the prompt. An explicit ID also works.
 admin provision state plans.json signer events
-provision renew state/hosts/vm.json signer.pub 1 publisher > bundle.json
+mkdir -m 700 vm-publication vm-publication/reader
+provision publish vm-publication vm state/hosts/vm.json publisher signer.pub publisher.pub
 ```
 
 `admin pair` records an installation recipient and signs an initial approval

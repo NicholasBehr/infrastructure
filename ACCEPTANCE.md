@@ -131,6 +131,29 @@ local files. It does not exercise SFTP, a hosted publisher, elapsed wall
 time or a malicious publisher withholding a withdrawal. The 30-day window
 is opt-in for synthetic installations. Upgrade approval is unchanged.
 
+## Local publication and withdrawal
+
+All four hosted checks passed at `3e29ddd`. The subsequent
+[local publisher test](packages/provision/src/publish.rs) paired a test
+receiver and published a withdrawal. It recreated the state after the
+private checkpoint commit but before the reader rename. Retrying restored
+the exact signed bytes without advancing generation 2. The publisher
+refused to reissue the older grant. The paired receiver independently
+rejected that grant under a fresh generation 99 signature after observing
+the withdrawal.
+
+The test rejected a second initialization, lock contention, conflicting
+approval, incorrect signing key, corrupted delivery file and backwards
+clock. It renewed after a simulated two-hour outage and refused to
+initialize over an existing reader bundle after checkpoint loss.
+A separate CLI exercise removed the administrator key, then published,
+renewed and withdrew a synthetic grant at generations 1 through 3. A stale
+approval failed and the reader file remained byte-identical.
+
+This covers one trusted local filesystem and synthetic keys. A rollback
+of all publisher state or a host missing a withdrawal still requires
+independent evidence. No hosted publisher or SFTP delivery was exercised.
+
 ## Replacement installation grants
 
 The admin check replaces two writers on one logical host while leaving a

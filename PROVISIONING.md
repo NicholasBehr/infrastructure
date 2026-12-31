@@ -24,7 +24,8 @@ or authorizes a release.
 3. Keep the offline approval signer and the index renewal signer separate.
    Use distinct disposable Ed25519 keys. These examples use local key files
    to demonstrate each role. The publisher only needs the approved ciphertext,
-   the trusted admin public key and its own signing key.
+   the trusted admin public key, its own key pair and durable private state
+   for each installation. Keep administrator and publisher keys separate.
 
 ```sh
 # From the checkout, with scratch pointing outside the repository
@@ -32,8 +33,9 @@ nix eval --json path:.#lib.testPlans.vm.provisioning >"$scratch/plan.json"
 cd "$scratch"
 provision plan plan.json
 provision approve plan.json "$recipient" 1 admin <grants.json >approval.json
-provision renew approval.json admin.pub 1 publisher >bundle.json
-shasum -a 256 bundle.json  # or sha256sum bundle.json
+mkdir -m 700 vm-publication vm-publication/reader
+provision publish vm-publication vm approval.json publisher admin.pub publisher.pub
+shasum -a 256 vm-publication/reader/bundle.json
 ```
 
 A synthetic `grants.json` for the example VM follows. Use an empty object
@@ -70,12 +72,11 @@ assignment requires a fresh record. Withdraw before removing an assignment.
 ```sh
 printf '%s' '{"archive":null}' |
   provision approve plan.json "$recipient" 2 admin approval.json >next.json
-provision renew next.json admin.pub 2 publisher >next-bundle.json
+provision publish vm-publication vm next.json publisher
 ```
 
-Upload and read back the new bundle, then atomically rename it to
-`bundle.json` in the paired reader's directory. The administrator can go
-offline. The independent publisher can renew the same approval with a higher
+Deliver only `vm-publication/reader/bundle.json` to the paired reader.
+The administrator can go offline. The independent publisher can renew the same approval with a higher
 generation until the signed approval expires. Direct approvals last 24
 hours. The [admin extension](ADMIN.md#extend-a-reviewed-installation)
 allows a reviewed installation to renew for 30 days. Each index lasts at
@@ -89,6 +90,43 @@ publisher generation. A host that missed the withdrawal still trusts the
 previous approval until its deadline if the publisher continues renewing
 it. Revoking provider access and fencing the previous owner remain separate
 steps. Losing the checkpoint requires fresh, independent pairing.
+
+## Local publisher
+
+Use one private directory per installation on a trusted local filesystem.
+Only the publisher may write there. The initial call takes both independently
+verified public pins and creates generation 1. Reuse the directory without
+the pins for subsequent calls. For example, repeat the following command
+with the current signed approval before its hourly lease expires.
+
+```sh
+provision publish vm-publication vm next.json publisher
+```
+
+The publisher locks that directory and verifies the previous signatures at
+the original issue time. This allows a fresh lease after an outage. It
+checks the proposed approval against the current clock, installation
+recipient, host identity and prior revision. A renewal of the same revision
+must carry the identical signed approval. A replacement installation needs
+a separately authenticated pairing and a new private directory.
+
+The publisher increments the generation, verifies both signatures, writes
+and reads back its private `publication` checkpoint, then atomically replaces
+and reads back `reader/bundle.json`. A failed command may have committed
+the checkpoint. Retry with the same approval and no pin arguments. If the
+reader still holds the exact predecessor, a retry can finish delivery of
+the same unexpired signed bytes. An expired lease or newer approval takes
+a new generation. Unexpected reader contents block publication.
+
+Keep the checkpoint out of reader storage. Missing state, clock rollback or
+divergent files require inspection. Recover the latest trusted checkpoint
+independently. Restoring both directories from an old snapshot can roll back
+publisher history. Never bootstrap over a lost publisher history. The
+low-level `renew` command used by protocol tests accepts arbitrary generation
+numbers and does not enforce publisher history.
+
+This rehearsal publishes to a local directory only. It does not configure
+GitHub credentials, copy runtime inventory or upload to hosted storage.
 
 ## Host distribution
 

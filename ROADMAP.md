@@ -143,6 +143,9 @@ recovery time. This is the first end-to-end milestone.
 - [ ] Qualify withdrawal, hosted session revocation, host moves and recovery
   after loss of the administrative client. Separate distribution readers, Borg
   writers and maintenance credentials.
+- [x] Publish signed test bundles locally with a private generation checkpoint
+  and atomic reader file. Exercise interrupted delivery, stale grant replay,
+  conflicting revisions, key mismatch, clock rollback and a publisher outage.
 - [ ] Publish approved ciphertext, runtime inventory and signed indexes atomically
   through a protected GitHub Actions job. Pin SFTP host keys. Verify readback,
   reject replay, handle clock skew, and define outage behavior. A stale lease
