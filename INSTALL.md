@@ -220,3 +220,36 @@ Changing the recorded dataset GUID or Tailscale node ID caused verification to
 fail. The separate DHCP test used a private veth pair and a synthetic server
 in a separate network namespace. CI checks inventory and pool response
 validation. It does not start VMs or contact a controller.
+
+### Isolated host boot trials
+
+The [host trial inventory](inventory/host-trial.nix) declares a separate,
+empty test installation for each role. Run these scenarios sequentially
+with the restricted test enrollment on a trusted checkout.
+
+```sh
+nix run --max-jobs 1 --cores 1 path:.#infra-test -- native host-gateway
+nix run --max-jobs 1 --cores 1 path:.#infra-test -- native host-incus
+```
+
+The [fixture](tests/native-host.py) imports a candidate closure into the
+test VM's Nix store and pairs a signed fleet containing both inspected
+builds. The native-only host worker accepts a patch for the paired role,
+requires an empty guest inventory and no guest operations, and checks the
+existing boot profile. It builds both boot entries with the old system
+still selected and arms the candidate once via systemd-boot.
+
+The first trial withholds the signed mirror. The candidate must reject
+promotion and reboot into the original generation. After restoring the
+mirror, the fixture explicitly retries the same transition. The host
+reboots itself and rechecks the signed selection, installation identity,
+bootstrap, swap and EFI storage before selecting the candidate as the
+persistent default. A subsequent reboot checks the selected closure and
+installation key. Inspect `journalctl -u host-trial` and the trial records
+in `/var/lib/infrastructure-lifecycle` before attempting a retry.
+
+This is a one-update VM rehearsal. It exercises a userspace health
+failure. A boot hang before systemd runs still needs an external reset.
+The previous entry remains available from the boot menu. Live guest
+drain, remote cache transport, Secure Boot and physical firmware require
+separate qualification.

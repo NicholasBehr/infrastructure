@@ -121,6 +121,11 @@ impl Plan {
 }
 impl Scope {
     pub fn dataset(&self, role: &str) -> Result<String> {
+        let (ds, observed) = self.dataset_identifier(role)?;
+        require!(observed == self.volumes[role].guid, "wrong filesystem");
+        Ok(ds)
+    }
+    pub(super) fn dataset_identifier(&self, role: &str) -> Result<(String, u64)> {
         let v = &self.volumes[role];
         let pools = list(&[
             "storage",
@@ -182,11 +187,11 @@ impl Scope {
         );
         let ds = format!("{base}/custom/{PROJECT}_{source}");
         require!(
-            guid(&ds)? == v.guid
-                && zfs(&["get", "-Hp", "-o", "value", "type", &ds])? == "filesystem",
+            zfs(&["get", "-Hp", "-o", "value", "type", &ds])? == "filesystem",
             "wrong filesystem"
         );
-        Ok(ds)
+        let observed = guid(&ds)?;
+        Ok((ds, observed))
     }
     fn nic(&self) -> Value {
         json!({"type":"nic","name":"eth0","network":self.network})

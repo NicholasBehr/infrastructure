@@ -21,12 +21,24 @@
       };
       candidateBuilds = import ./lib/builds.nix {
         inherit nixpkgs pkgs;
-        hosts = { };
+        hosts = lib.genAttrs [ "incus" "gateway" ] (name: {
+          imports = [
+            (./systems + "/${name}.nix")
+            ./systems/host-trial.nix
+          ];
+        });
         guests.reference = {
           imports = [ ./systems/reference.nix ];
           environment.etc."reference-generation".text = "candidate";
         };
       };
+      hostTrial =
+        name:
+        import ./tests/artifact.nix {
+          inherit pkgs name labExecutor;
+          contract = candidateBuilds.contracts.${name};
+          inherit (candidateBuilds) packages;
+        };
       candidate = candidateBuilds.packages.reference-image;
       labExecutor = pkgs.callPackage ./packages/provision/package.nix {
         inherit candidate;
@@ -70,6 +82,8 @@
         lab-executor = labExecutor;
         lab-inspection = lifecycleCheck.inspection;
         lab-candidate = candidate;
+        lab-incus-check = hostTrial "incus";
+        lab-gateway-check = hostTrial "gateway";
         lab-candidate-check = import ./tests/artifact.nix {
           inherit pkgs labExecutor;
           name = "reference";
@@ -78,6 +92,9 @@
         };
       };
       lib = {
+        labHostInventory = lib.genAttrs [ "incus" "gateway" ] (
+          role: self.lib.compileInventory { } (import ./inventory/host-trial.nix role)
+        );
         labInventory =
           (import ./lib/deployment-inventory.nix {
             inherit lib;

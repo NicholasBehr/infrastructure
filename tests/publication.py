@@ -39,11 +39,15 @@ def setup(admin, inventory, host, base, candidate, revision, next_revision, repo
                                installation_id, gen, state, signer, *extra))
     def release(path, version, rev):
         return dict(version=version, revision=rev, build=json.loads(Path(path).read_bytes()))
-    contents = dict(hosts={owner:runtime}, enrollments={i:enroll(i) for i in ["demo",owner]},
-                    catalog=dict(incus=dict(releases=[release(host,"1.0.0",revision)],withdrawn=[]),
-                                 reference=dict(releases=[release(base,"1.0.0",revision)],withdrawn=[])))
+    role = runtime["system"]
+    catalog = {role:dict(releases=[release(host,"1.0.0",revision)],withdrawn=[])}
+    subjects = [owner]
+    if base is not None:
+        subjects.append("demo")
+        catalog["reference"]=dict(releases=[release(base,"1.0.0",revision)],withdrawn=[])
+    contents = dict(hosts={owner:runtime}, enrollments={i:enroll(i) for i in subjects}, catalog=catalog)
     if candidate is not None:
-        contents["catalog"]["reference"]["releases"].append(release(candidate,"1.0.1",next_revision))
+        catalog["reference" if base else role]["releases"].append(release(candidate,"1.0.1",next_revision))
     merged={}
     def merge(records, reservation=None):
         changes={k:v for k,v in records.items() if merged.get(k)!=v}

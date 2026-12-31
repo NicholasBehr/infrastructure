@@ -57,12 +57,12 @@ fn check(name: &str) -> Result<String> {
     build(&format!("checks.x86_64-linux.{name}"))
 }
 fn native(scenario: &str) -> Result<()> {
-    let inventory = output(Command::new("nix").args([
-        "eval",
-        "--json",
-        "--no-update-lock-file",
-        "path:.#lib.labInventory",
-    ]))?;
+    let role = scenario.strip_prefix("host-");
+    let attr = role
+        .map(|r| format!("path:.#lib.labHostInventory.{r}"))
+        .unwrap_or_else(|| "path:.#lib.labInventory".into());
+    let inventory =
+        output(Command::new("nix").args(["eval", "--json", "--no-update-lock-file", &attr]))?;
     let plans: Value = serde_json::from_str(&inventory)?;
     if plans["vm"]["install"]["project"] != "test" || plans["vm"]["runtime"]["project"] != "test" {
         return Err("test inventory required".into());
@@ -71,14 +71,26 @@ fn native(scenario: &str) -> Result<()> {
     let plan = scratch.path().join("inventory.json");
     fs::write(&plan, inventory)?;
     let mut cmd = Command::new(env!("PYTHON"));
-    cmd.args(["-B", "tests/native.py", scenario])
-        .arg(&plan)
-        .arg(check("artifact-incus")?);
+    cmd.args([
+        "-B",
+        if role.is_some() {
+            "tests/native-host.py"
+        } else {
+            "tests/native.py"
+        },
+        scenario,
+    ])
+    .arg(&plan)
+    .arg(check(&format!("artifact-{}", role.unwrap_or("incus")))?);
     if scenario != "install" {
         for package in ["admin", "lab-backup"] {
             cmd.arg(build(package)?);
         }
-        cmd.arg(check("artifact-reference")?).arg(env!("NSS"));
+        if let Some(role) = role {
+            cmd.arg(build(&format!("lab-{role}-check"))?);
+        } else {
+            cmd.arg(check("artifact-reference")?).arg(env!("NSS"));
+        }
         if matches!(scenario, "selection" | "rotation") {
             cmd.arg(build("lab-candidate-check")?);
         }
@@ -105,11 +117,11 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        ["native", scenario @ ("install" | "backup" | "selection" | "rotation" | "recovery")] => {
+        ["native", scenario @ ("install" | "backup" | "selection" | "rotation" | "recovery" | "host-incus" | "host-gateway")] => {
             native(scenario)
         }
         _ => Err(
-            "usage: infra-test local [CHECK ...] | native install|backup|selection|rotation|recovery".into(),
+            "usage: infra-test local [CHECK ...] | native install|backup|selection|rotation|recovery|host-incus|host-gateway".into(),
         ),
     }
 }

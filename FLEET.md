@@ -101,21 +101,45 @@ Each pass reads the signed local mirror and observes Incus again even at the
 same generation. A missing mirror stops the pass. The host accepts no plan
 JSON or deployment selector. Workers share the backup runner's bounded queue
 implementation and respect the signed host connection limit. A failed guest
-does not cancel its siblings. Held and current guests stay unchanged. Missing
-guests with a candidate are deferred until initial deployment is supported.
+does not cancel its siblings. Holds pause the controller. A current guest
+takes a backup only when its policy window lacks a verified receipt.
 Review, blocked and failed outcomes make the pass fail. Only the pre-backup
 and post-backup phases can resume with a matching journal binding and fleet
 generation. Other interruptions require inspection.
 
 Before an upgrade the worker locks the deployment, checks that the observed
 root, selected release and fleet generation still match and recomputes the
-highest compatible release from
-the signed fleet. It verifies the active installation, writer fingerprint,
+highest compatible release from the signed fleet. It verifies the active installation, writer fingerprint,
 Borg repository, resource declarations, live scope and independent build
 receipt. The journal and both backup receipts bind the chosen generation.
 A changed generation or missing enrollment blocks further mutation. The host
 rechecks before fencing, rebuild and network release. No additional grant,
 release index or lease renewal is required.
+
+### Initial placement and release
+
+A missing instance alone never authorizes creation. The native test requires
+an explicit signed first-install binding for this installation, an empty
+project and no existing deployment volumes, placement claim or backup history.
+The first pass verifies the writer, imports the signed image, claims placement
+and creates an isolated root with its exclusive filesystems. Offline health
+and enrollment must pass before the host records the instance UUID, filesystem
+GUIDs and a one-use activation record. A partial placement needs inspection.
+
+The next pass verifies the record against live storage and the same fleet
+generation. It takes an isolated Borg backup, checks its receipt and health,
+stops the guest and verifies the empty test bridge. The host consumes the
+activation record before attaching the NIC. A pending incident blocks further
+mutation. Recovery uses a separate dual-signed [release permit](BACKUPS.md#rehearse-release-after-recovery).
+
+### Artifact delivery
+
+Both initial deployment and upgrade use a local, untrusted inbox under
+`/var/lib/host-provision/artifacts/<fingerprint>`. The host compares the
+builder receipt with the signed catalog and streams the two image parts
+through SHA-256 before import. It checks the combined Incus fingerprint
+again in the local image list. The test driver supplies bytes and evidence.
+The controller selects the release and performs the import.
 
 The test VM keeps its checkpoint under `/var/lib/host-provision/fleet`.
 Only the test reference deployment can be rotated. Legacy selection,

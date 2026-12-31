@@ -205,11 +205,14 @@ impl Scope {
         pending: &Path,
         rotation: bool,
         slot: Option<u64>,
+        controller: Option<u64>,
     ) -> Result<(String, String)> {
         let (release, state) = self.live()?;
         require!(
             if cfg!(feature = "native-test") {
-                if rotation {
+                if controller.is_some() {
+                    !rotation && slot.is_some() && state == State::Online
+                } else if rotation {
                     state != State::StoppedOnline
                 } else {
                     state == State::Isolated
@@ -261,7 +264,15 @@ impl Scope {
         check_space(stage.path(), expected)?;
         #[cfg(feature = "native-test")]
         if !rotation {
-            fleet::verified_scope(self)?;
+            let fleet = fleet::verified_scope(self)?;
+            if let Some(generation) = controller {
+                require!(
+                    fleet.generation() == generation
+                        && fleet::choose(&fleet, &self.service, &self.upgrade, Some(&release))?
+                            .is_none(),
+                    "backup decision changed"
+                );
+            }
         }
         let repo = Repository::open(self, endpoint)?;
         repo.image(stage.path(), &release.image)?;
@@ -524,7 +535,7 @@ pub fn run(args: &[&str]) -> Result<()> {
     }
     let id =
         match args {
-            #[cfg(any(feature = "fixture", feature = "native-test"))]
+            #[cfg(feature = "fixture")]
             ["release-recovery", id] => *id,
             #[cfg(feature = "native-test")]
             ["verify-capture", id, _, _] => *id,
@@ -572,7 +583,7 @@ pub fn run(args: &[&str]) -> Result<()> {
         .iter()
         .find(|s| s.instance == id)
         .ok_or("unregistered instance")?;
-    #[cfg(any(feature = "fixture", feature = "native-test"))]
+    #[cfg(feature = "fixture")]
     if args[0] == "release-recovery" {
         return recovery_release::run(scope, &pending);
     }
@@ -587,28 +598,105 @@ pub fn run(args: &[&str]) -> Result<()> {
     if args[0] == "retention-plan" {
         return retention::report(scope, runtime.policy(scope)?);
     }
-    {
-        let mut window = None;
-        if args[0] == "scheduled" {
-            let Some(slot) = runtime.policy(scope)?.due(now()?) else {
-                return Ok(());
-            };
-            if scope.completed_window(slot)?.is_some() {
-                return Ok(());
-            }
-            window = Some(slot);
-        }
+    capture_locked(
+        scope,
+        &registry,
+        &runtime,
+        &pending,
+        args[0] == "scheduled",
+        None,
+    )?;
+    Ok(())
+}
+
+#[cfg(feature = "native-test")]
+pub(super) fn scheduled(id: &str, generation: u64, initial: bool) -> Result<&'static str> {
+    let dir = root().join("var/lib/infrastructure-lifecycle").join(id);
+    prepare_directory(&dir)?;
+    let deployment = File::open(&dir)?;
+    deployment.try_lock()?;
+    require!(!held(&dir)?, "deployment held");
+    let (registry, runtime) = supplied()?;
+    let scope = registry
+        .deployments
+        .iter()
+        .find(|s| s.deployment == id)
+        .ok_or("deployment absent")?;
+    let lock = instance_lock(&scope.instance)?;
+    lock.try_lock()?;
+    let pending = journals().join(format!("{}.pending", scope.instance));
+    require!(!pending.try_exists()?, "unresolved incident");
+    if initial {
+        require!(placement::ready(id, generation)?, "no initial release");
+        recovery_release::isolated_bridge()?;
+        recovery_release::health()?;
+        let slot = runtime
+            .policy(scope)?
+            .due(now()?)
+            .ok_or("no backup window")?;
         let _slot = runtime.slot()?;
-        let (point, digest) = scope.capture(&registry.endpoint, &pending, false, window)?;
-        if let Some(slot) = window {
-            save(
-                &journals().join(format!("{id}.window")),
-                &json!({"scope":scope,"slot":slot,"point":point,"sha256":digest}),
-            )?;
+        let since = nanos()?;
+        let (point, digest) =
+            scope.capture(&registry.endpoint, &pending, false, Some(slot), None)?;
+        require!(
+            scope.fresh_capture(since, &digest, CaptureUse::IsolatedDrill)? == point,
+            "initial backup changed"
+        );
+        recovery_release::health()?;
+        require!(placement::ready(id, generation)?, "initial release changed");
+        let (release, state) = scope.live()?;
+        require!(state == State::Isolated, "expected isolated guest");
+        scope.stop()?;
+        scope.check(&release, State::Fenced)?;
+        recovery_release::isolated_bridge()?;
+        require!(
+            fleet::verified_scope(scope)?.generation() == generation,
+            "initial authority changed"
+        );
+        placement::consume()?;
+        scope.release()?;
+        scope.check(&release, State::Online)?;
+        save_window(scope, slot, &point, &digest)?;
+        finish(&pending)?;
+        return Ok("activated");
+    }
+    capture_locked(scope, &registry, &runtime, &pending, true, Some(generation))
+}
+
+fn capture_locked(
+    scope: &Scope,
+    registry: &Registry,
+    runtime: &Runtime,
+    pending: &Path,
+    scheduled: bool,
+    controller: Option<u64>,
+) -> Result<&'static str> {
+    let mut window = None;
+    if scheduled {
+        let Some(slot) = runtime.policy(scope)?.due(now()?) else {
+            return Ok("unchanged");
+        };
+        if scope.completed_window(slot)?.is_some() {
+            return Ok("unchanged");
         }
+        window = Some(slot);
+    }
+    let _slot = runtime.slot()?;
+    let (point, digest) = scope.capture(&registry.endpoint, pending, false, window, controller)?;
+    if let Some(slot) = window {
+        save_window(scope, slot, &point, &digest)?;
+    }
+    finish(pending)?;
+    if controller.is_none() {
         println!("{} {point}", scope.instance);
     }
-    finish(&pending)
+    Ok("backed-up")
+}
+fn save_window(scope: &Scope, slot: u64, point: &str, digest: &str) -> Result<()> {
+    save(
+        &journals().join(format!("{}.window", scope.instance)),
+        &json!({"scope":scope,"slot":slot,"point":point,"sha256":digest}),
+    )
 }
 fn finish(pending: &Path) -> Result<()> {
     fs::remove_file(pending)?;
@@ -617,7 +705,24 @@ fn finish(pending: &Path) -> Result<()> {
 }
 
 #[cfg(feature = "native-test")]
+pub(super) fn pending_placement(id: &str) -> Result<Scope> {
+    let (registry, _) = Runtime::load()?;
+    let [s] = registry.deployments.as_slice() else {
+        return Err("expected a single test placement".into());
+    };
+    require!(
+        s.deployment == id
+            && s.uuid.is_empty()
+            && s.volumes.values().all(|v| v.guid == 0)
+            && !journals().join(format!("{id}.pending")).try_exists()?
+            && !journals().join(format!("{id}.latest")).try_exists()?,
+        "already enrolled or recovery required"
+    );
+    Ok(s.clone())
+}
+
+#[cfg(feature = "native-test")]
 pub(super) fn verify_writer(scope: &Scope, expected: &str) -> Result<()> {
-    let (registry, _) = supplied()?;
+    let (registry, _) = Runtime::load()?;
     repository::Repository::verify_writer(scope, &registry.endpoint, expected)
 }

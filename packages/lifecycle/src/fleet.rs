@@ -6,6 +6,12 @@ use serde_json::{json, Value};
 #[derive(Serialize)]
 #[serde(tag = "action", rename_all = "kebab-case")]
 pub(super) enum Decision {
+    #[cfg(feature = "native-test")]
+    ReleaseRecovery {
+        origin: String,
+    },
+    #[cfg(feature = "native-test")]
+    Activate,
     Blocked,
     Held,
     Review,
@@ -74,6 +80,14 @@ fn decision(fleet: &VerifiedHost, id: &str, observed: &str, rows: &[Value]) -> R
             .find(|r| r["name"] == guest["name"])
             .ok_or("instance")?;
         let c = &row["expanded_config"];
+        #[cfg(feature = "native-test")]
+        if let Some(origin) = backup::recovery_release::planned(id, row, fleet.generation())? {
+            return Ok(Decision::ReleaseRecovery { origin });
+        }
+        #[cfg(feature = "native-test")]
+        if placement::ready(id, fleet.generation())? {
+            return Ok(Decision::Activate);
+        }
         let current = Release {
             version: c["user.infrastructure.version"]
                 .as_str()
@@ -160,7 +174,7 @@ fn report(fleet: &VerifiedHost, decisions: &BTreeMap<String, Entry>) {
     );
 }
 
-fn choose(
+pub(super) fn choose(
     fleet: &VerifiedHost,
     service: &str,
     policy: &str,
@@ -305,6 +319,9 @@ pub(super) fn admit(dir: &Path, id: &str, prior: Option<&Journal>) -> Result<Opt
         &fs::read_to_string(root().join("etc/infrastructure/identity"))?,
     )?;
     selection::verify(dir, &plan, Gate::BeforeFence)?;
+    selection::stage(&plan.service, &plan.after, &fleet)?;
+    plan.images()?;
+    plan.valid_time()?;
     Ok(Some(plan))
 }
 
@@ -316,7 +333,7 @@ fn directory() -> PathBuf {
     dir
 }
 
-fn local() -> Result<VerifiedHost> {
+pub(super) fn local() -> Result<VerifiedHost> {
     // The checkpoint writer uses a nonblocking process lock. Serialize only pulls.
     static CHECKPOINT: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = CHECKPOINT.lock().map_err(|_| "checkpoint lock poisoned")?;
@@ -328,6 +345,35 @@ fn local() -> Result<VerifiedHost> {
     ])
     .map_err(|e| e.to_string())?;
     Ok(fleet)
+}
+
+fn apply(id: &str, generation: u64, decision: &Decision) -> Result<&'static str> {
+    match decision {
+        Decision::Upgrade { .. } | Decision::Resume { .. } => {
+            super::execute("apply", id, None, Some((generation, decision)))?;
+            Ok("committed")
+        }
+        #[cfg(feature = "native-test")]
+        Decision::PrepareInstall { selected } => {
+            placement::install(id, generation, selected)?;
+            Ok("installed")
+        }
+        #[cfg(feature = "native-test")]
+        Decision::ReleaseRecovery { origin } => {
+            backup::recovery_release::reconcile(id, origin, generation)?;
+            Ok("released")
+        }
+        #[cfg(feature = "native-test")]
+        Decision::Current => backup::scheduled(id, generation, false),
+        #[cfg(feature = "native-test")]
+        Decision::Activate => backup::scheduled(id, generation, true),
+        #[cfg(feature = "fixture")]
+        Decision::PrepareInstall { .. } => Ok("deferred"),
+        #[cfg(feature = "fixture")]
+        Decision::Current => Ok("unchanged"),
+        Decision::Held => Ok("unchanged"),
+        Decision::Blocked | Decision::Review | Decision::ReviewResources => Ok("blocked"),
+    }
 }
 
 fn cycle(dry: bool) -> Result<()> {
@@ -350,20 +396,10 @@ fn cycle(dry: bool) -> Result<()> {
         entries.iter_mut(),
         usize::try_from(limit)?,
         |(id, entry)| {
-            entry.outcome = Some(match &entry.plan {
-                Decision::Upgrade { .. } | Decision::Resume { .. } => {
-                    match super::execute("apply", id, None, Some((generation, &entry.plan))) {
-                        Ok(()) => "committed",
-                        Err(e) => {
-                            eprintln!("{id}: {e}");
-                            "failed"
-                        }
-                    }
-                }
-                Decision::Current | Decision::Held => "unchanged",
-                Decision::PrepareInstall { .. } => "deferred",
-                _ => "blocked",
-            });
+            entry.outcome = Some(apply(id, generation, &entry.plan).unwrap_or_else(|error| {
+                eprintln!("{id}: {error}");
+                "failed"
+            }));
         },
     );
     report(&fleet, &entries);

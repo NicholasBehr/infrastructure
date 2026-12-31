@@ -66,8 +66,10 @@ def observe(token, ready, done, rotation):
     if rotation:
         # The offline probe deliberately rejects any NIC. Measure availability
         # on the isolated test bridge separately from offline migration checks.
+        first=Path("/var/lib/infrastructure-lifecycle/demo/placement/ready.json").is_file()
+        network="" if first else "test -e /sys/class/net/eth0 && "
         cmd[-3:] = ["/run/current-system/sw/bin/bash", "-lc",
-                    "test -e /sys/class/net/eth0 && systemctl is-active --quiet reference.service "
+                    network+"systemctl is-active --quiet reference.service "
                     "&& test \"$(cat)\" = \"$(cat /persist/reference-token)\" && test -f /data/reference-ready && echo reference-ready"]
     samples = []
     peak = 0

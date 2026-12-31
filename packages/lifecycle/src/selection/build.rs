@@ -36,14 +36,18 @@ fn store_name(path: &str) -> Option<&str> {
 }
 
 pub(crate) fn verify(scope: &Scope, release: &Release) -> Result<()> {
+    evidence(&scope.repository, &scope.service, release).map(|_| ())
+}
+
+fn evidence(repository: &str, service: &str, release: &Release) -> Result<Receipt> {
     release.validated_version()?;
     let etc = root().join("etc/infrastructure");
     let keys = etc.join("lifecycle");
     let builder = pin(&keys.join("builder.pub"))?;
     #[cfg(feature = "native-test")]
     let keys_to_check = [
-        root().join("run/admin.pub"),
-        root().join("run/publisher.pub"),
+        root().join("var/lib/host-provision/fleet/admin.pub"),
+        root().join("var/lib/host-provision/fleet/publisher.pub"),
         etc.join("backup-admin.pub"),
     ];
     #[cfg(not(feature = "native-test"))]
@@ -72,8 +76,8 @@ pub(crate) fn verify(scope: &Scope, release: &Release) -> Result<()> {
     let receipt: Receipt = serde_json::from_slice(&body)?;
     require!(
         receipt.schema == 1
-            && receipt.repository == scope.repository
-            && receipt.target == scope.service
+            && receipt.repository == repository
+            && receipt.target == service
             && receipt.kind == "container"
             && receipt.system == "x86_64-linux"
             && receipt.version == release.version
@@ -82,10 +86,97 @@ pub(crate) fn verify(scope: &Scope, release: &Release) -> Result<()> {
             && receipt.incus_fingerprint == release.image
             && hex(&receipt.metadata_sha256, 64)
             && hex(&receipt.rootfs_sha256, 64)
-            && store_name(&receipt.check) == Some(format!("check-{}", scope.service).as_str())
-            && store_name(&receipt.artifact) == Some(format!("{}-image", scope.service).as_str())
+            && store_name(&receipt.check) == Some(format!("check-{}", service).as_str())
+            && store_name(&receipt.artifact) == Some(format!("{}-image", service).as_str())
             && store_name(&receipt.closure).is_some_and(|name| name.starts_with("nixos-system-")),
         "build evidence does not match release"
     );
+    Ok(receipt)
+}
+
+// The mirror supplies untrusted bytes. Only the two signed digests and the
+// combined Incus fingerprint identify an import. Never follow a receipt path.
+#[cfg(feature = "native-test")]
+pub(crate) fn stage(
+    service: &str,
+    release: &Release,
+    fleet: &provision::fleet::VerifiedHost,
+) -> Result<()> {
+    let receipt = evidence("NicholasBehr/infrastructure", service, release)?;
+    require!(
+        fleet.releases(service).any(|(r, withdrawn)| !withdrawn
+            && r.revision == release.revision
+            && r.version == release.version
+            && r.build.image.as_ref() == Some(&release.image)
+            && r.build.closure == receipt.closure
+            && r.build.artifact == receipt.artifact
+            && r.build.metadata.as_ref() == Some(&receipt.metadata_sha256)
+            && r.build.rootfs.as_ref() == Some(&receipt.rootfs_sha256)),
+        "publication and build disagree"
+    );
+    let present = || -> Result<bool> {
+        Ok(list(&[
+            "image",
+            "list",
+            "local:",
+            "--project",
+            PROJECT,
+            "--format",
+            "json",
+        ])?
+        .iter()
+        .any(|i| {
+            i["fingerprint"] == release.image
+                && i["type"] == "container"
+                && i["auto_update"] == false
+        }))
+    };
+    if present()? {
+        return Ok(());
+    }
+    let dir = root()
+        .join("var/lib/host-provision/artifacts")
+        .join(&release.image);
+    let meta = dir.join("metadata.tar.xz");
+    let data = dir.join("rootfs.tar.xz");
+    let mut fingerprint = Sha256::new();
+    let mut buf = [0u8; 65536];
+    for (path, digest) in [
+        (&meta, receipt.metadata_sha256),
+        (&data, receipt.rootfs_sha256),
+    ] {
+        require!(
+            path.symlink_metadata()?.is_file(),
+            "expected regular artifact"
+        );
+        let mut file = File::open(path)?;
+        let mut part = Sha256::new();
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            part.update(&buf[..n]);
+            fingerprint.update(&buf[..n]);
+        }
+        require!(
+            format!("{:x}", part.finalize()) == digest,
+            "artifact digest mismatch"
+        );
+    }
+    require!(
+        format!("{:x}", fingerprint.finalize()) == release.image,
+        "artifact fingerprint mismatch"
+    );
+    incus(&[
+        "image",
+        "import",
+        meta.to_str().ok_or("metadata path")?,
+        data.to_str().ok_or("rootfs path")?,
+        "local:",
+        "--project",
+        PROJECT,
+    ])?;
+    require!(present()?, "image import not confirmed");
     Ok(())
 }

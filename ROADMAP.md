@@ -41,14 +41,25 @@ The numbered workstreams below retain the detailed evidence and open
 requirements. They can span several milestones. A passing contract suite
 does not close the corresponding provider or rollout gates.
 
-## Milestone 4 sequence
+## Milestone 4 qualification
 
-Start with one host controller for observation, decisions and execution.
-Then add first placement on an empty host, unattended upgrade from published
-artifacts, due backups, replacement-host recovery and interrupted-operation
-tests. Consolidate those cases into the native harness. Keep host self-upgrade
-and fallback as a separate disposable-host acceptance gate. A passing guest
-rotation alone cannot establish host recovery.
+The [acceptance ledger](ACCEPTANCE.md) records the test boundary and results.
+Use the [native harness](BACKUPS.md#repeatable-native-harness) for each gate.
+
+| Stage | Gate | Scenario |
+| --- | --- | --- |
+| 4.1 | One host controller, continuous observation, locks and holds | rotation |
+| 4.2 | Empty host, signed first enrollment, offline health and first backup before release | rotation |
+| 4.3 | Independently verified artifact import and signed guest upgrade | rotation |
+| 4.4 | Scheduled backup and receipt-based duplicate suppression | rotation |
+| 4.5 | Fresh host, replaced writer, witnessed restore and authorized release | recovery |
+| 4.6 | Interrupted admission, pinned resume, authority loss and rejection of damaged artifacts | rotation, recovery, selection |
+| 4.7 | Shared harness and one-shot host patch, fallback and promotion for both roles | host-gateway, host-incus |
+
+The isolated VM gate uses synthetic credentials and a local mirror. Physical
+firmware, live provider freshness, production activation, guest draining on
+occupied hosts and recovery from a pre-userspace boot hang remain rollout
+requirements. Only the test reference workload is eligible for mutation.
 
 ## Signed fleet transition
 
@@ -236,9 +247,9 @@ the release index. Restore an older image after cache eviction.
 
 ### 5. Turn reconciliation into an autonomous guest lifecycle
 
-- [ ] Connect verified desired state, runtime inventory, release selection and
-  local observation to a journaled executor. Require ownership and authorization
-  again immediately before mutation. Keep dry-run and a local pause control.
+- [x] Connect verified desired state, runtime inventory, release selection and
+  local observation to the journaled reference executor. Recheck authority
+  under lock. Exercise dry-run and a local pause control.
 - [ ] Implement initial container deployment, exclusive volumes, quotas, Tailscale
   enrollment, service secrets, offline checks, first verified backup and network
   release. Keep instance creation distinct from restore. Existing state must
@@ -263,9 +274,10 @@ Repeated reconciliation makes no changes. No duplicate identity is online.
 - [ ] Finish Secure Boot key enrollment, host Tailscale re-enrollment, network
   policies, gateway routing and Incus management boundaries. Verify physical
   device support without making machine-specific inventory a closure input.
-- [ ] Implement signed closure staging and host self-upgrades for gateway and
-  Incus. Check guest operations before reboot, retain the previous bootable
-  generation, verify health after reboot and support fallback and rescue access.
+- [x] Exercise signed closure selection, one-shot boot, health confirmation
+  and automatic userspace fallback on empty gateway and Incus VMs.
+- [ ] Qualify remote closure delivery, occupied-host draining, physical
+  firmware, early boot failure and independent rescue access.
 
 **Exit gate** — Both roles install and self-upgrade in disposable VMs. A failed
 boot returns to a known-good generation. Qualify representative physical

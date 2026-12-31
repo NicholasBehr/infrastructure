@@ -94,13 +94,21 @@ def bind():
     settings = ["user.service.revision="+args.revision, "user.infrastructure.version=1.0.0",
                 "user.infrastructure.service=reference", "user.infrastructure.host=vm",
                 "user.infrastructure.deployment=demo", "user.infrastructure.upgrade="+policy]
-    guest(incus, "config", "set", "local:demo", "--project", "test", *settings)
-    uuid = guest(incus, "config", "get", "local:demo", "volatile.uuid", "--project", "test")
-    guids = {r: int(guest("/run/current-system/sw/bin/zfs", "get", "-Hp", "-o", "value",
-                         "guid", f"system/incus/{p}/custom/test_demo-{r}"))
-             for r,p in (("persist","fast"), ("data","bulk"))}
+    if args.first_install:
+        assert stage == "source" and guest(incus, "list", "local:", "--project", "test", "-c", "n", "--format", "csv") == ""
+        uuid, guids = "", {}
+    else:
+        guest(incus, "config", "set", "local:demo", "--project", "test", *settings)
+        uuid = guest(incus, "config", "get", "local:demo", "volatile.uuid", "--project", "test")
+        guids = {r: int(guest("/run/current-system/sw/bin/zfs", "get", "-Hp", "-o", "value",
+                             "guid", f"system/incus/{p}/custom/test_demo-{r}"))
+                 for r,p in (("persist","fast"), ("data","bulk"))}
     scope = dict(deployment="demo", uuid=uuid, network="br0", service_id="a"*32,
                  repository_id=repository_id, guids=guids)
+    if args.first_install:
+        key=call("incus","exec",vm,"--project","test","-T","--","/run/current-system/sw/bin/cat",
+                 "/var/lib/host-provision/keys/reader.pub")
+        scope["first_install"]=hashlib.sha256(key).hexdigest()
     endpoint = dict(user="fixture", host="localhost", port=2222)
     write(stage+".bindings", dict(endpoint=endpoint, deployments=[scope]))
     assert inventory["runtime"]["guests"]["demo"]["upgrade"]==policy
@@ -162,34 +170,15 @@ def select_release():
     receipt = json.loads(Path(args.check).read_bytes())
     assert receipt["target"] == "reference" and receipt["kind"] == "container"
     artifact = Path(receipt["artifact"])
-    combined = hashlib.sha256()
-    for part in ("metadata", "rootfs"):
-        digest = hashlib.sha256()
-        with (artifact/(part+".tar.xz")).open("rb") as stream:
-            while chunk := stream.read(1024*1024):
-                digest.update(chunk)
-                combined.update(chunk)
-        assert digest.hexdigest() == receipt[part+"Sha256"]
-    assert combined.hexdigest() == receipt["incusFingerprint"] != args.image
-    repo = "NicholasBehr/infrastructure"
-    receipt.update(check=args.check, repository=repo, revision=args.candidate_revision,
-                   tree=args.tree, version="1.0.1")
-    key="builder"
-    call("ssh-keygen","-qt","ed25519","-N","","-f",key)
-    etc="/etc/infrastructure/lifecycle/"
-    guest("/run/current-system/sw/bin/mkdir","-p",etc)
-    push(key+".pub",etc+key+".pub")
-    build=combined.hexdigest()+".build"
-    write(build,receipt)
-    Path(build+".sig").write_bytes(call("ssh-keygen","-Y","sign","-q","-f",key,
-        "-n","infrastructure-test-build-v1","-",data=Path(build).read_bytes()))
-    push(build,etc+build)
-    push(build+".sig",etc+build+".sig")
+    assert receipt["incusFingerprint"]!=args.image
+    guest("/run/current-system/sw/bin/mkdir","-p","/etc/infrastructure/lifecycle")
+    from native import deliver_build
+    deliver_build(push,args.check,"1.0.1",args.candidate_revision,args.tree)
     if args.rotation:
+        inbox="/var/lib/host-provision/artifacts/"+receipt["incusFingerprint"]
+        guest("/run/current-system/sw/bin/mkdir","-p",inbox)
         for file in ("metadata.tar.xz","rootfs.tar.xz"):
-            push(artifact/file,"/run/"+file)
-        guest("/run/current-system/sw/bin/incus","image","import","/run/metadata.tar.xz",
-              "/run/rootfs.tar.xz","local:","--project","test")
+            push(artifact/file,inbox+"/"+file)
 
 
 def approve_release():
@@ -233,12 +222,22 @@ def approve_release():
     for side in ("source","target"):
         fingerprint=Path(side+".fingerprint").read_text()
         assert (fingerprint in keys) == (side=="target")
+    assert re.fullmatch(r"/nix/store/[a-z0-9]{32}-lifecycle-[0-9.]+/bin/lifecycle", args.runner)
+    controller=str(Path(args.runner).with_name("infra-host"))
+    # Pin the same independent witness used for the original restore before
+    # delivering the permit. A reconstructed root alone is never releasable.
+    guest("/run/current-system/sw/bin/cp","/run/witness.pub","/etc/infrastructure/fence-witness.pub")
+    denied=guest("/run/current-system/sw/bin/bash","-euc",
+                 'if "$1" reconcile; then exit 1; fi', "test", controller)
+    assert json.loads(denied)["guests"]["demo"]["plan"]["action"]=="review",denied
+    guest("/run/current-system/sw/bin/incus","exec","local:demo","--project","test","-T","--",
+          "/run/current-system/sw/bin/test","!","-e","/sys/class/net/eth0")
     issued = int(time.time())
     body = json.dumps(dict(prior_uuid=prior["scope"]["uuid"], prior_owner="destroyed",
         writer_revoked=True, prior_manifest_sha256=hashlib.sha256(original["body"].encode()).hexdigest(),
         receipt_sha256=hashlib.sha256(receipt).hexdigest(), issued=issued, expires=issued+300)).encode()
     files = {"demo.origin":original["body"].encode(), "demo.origin.sig":original["signature"].encode(),
-             "demo.release":body, "fence-witness.pub":Path("witness.pub").read_bytes()}
+             "demo.release":body}
     for role,key in (("admin","signer"),("witness","witness")):
         files[f"demo.release.{role}.sig"] = call("ssh-keygen","-Y","sign","-q","-f",key,
             "-n",f"infrastructure-test-{role}-recovery-release-v1","-",data=body)
@@ -246,6 +245,25 @@ def approve_release():
         Path(file).write_bytes(content)
         push(file,"/etc/infrastructure/"+file)
     print("verified previous VM and disk absent, writer replaced and both recovery points intact")
+    # Loss of the mirror must block even a valid dual-signed release.
+    guest("/run/current-system/sw/bin/bash","-euc", """
+        export PATH=/run/current-system/sw/bin
+        cd /var/lib/host-provision/fleet
+        mv remote /run/unavailable
+        trap 'mv /run/unavailable remote' EXIT
+        if "$1" reconcile; then exit 1; fi
+        incus exec local:demo --project test -T -- /run/current-system/sw/bin/test ! -e /sys/class/net/eth0
+    """, "test", controller)
+    def plan(*opts):
+        return json.loads(guest(controller,"reconcile",*opts))["guests"]["demo"]
+    preview=plan("--dry-run")["plan"]
+    assert preview["action"]=="release-recovery" and preview["origin"]==hashlib.sha256(original["body"].encode()).hexdigest(),preview
+    result=plan()
+    assert result["plan"]==preview and result["outcome"]=="released",result
+    assert plan("--dry-run")["plan"]["action"]=="current"
+    record=json.loads(guest("/run/current-system/sw/bin/cat",path.replace("/state.json","/release.json")))
+    assert record["phase"]=="online" and record["point"]==point
+    print("verified host-driven recovery release, missing authorization and missing mirror gates")
 
 
 if __name__ == "__main__":
@@ -257,6 +275,7 @@ if __name__ == "__main__":
     parser.add_argument("image")
     parser.add_argument("--admin",required=True)
     parser.add_argument("--release-drill", action="store_true")
+    parser.add_argument("--first-install", action="store_true")
     parser.add_argument("--inventory", type=Path)
     parser.add_argument("--rotation",action="store_true")
     parser.add_argument("--runner")

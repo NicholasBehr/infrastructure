@@ -21,8 +21,9 @@ change a specific deployment, independent of the right to publish a build.
 2. A private administrative session carries the signed Borg binding and
    passphrase after escrow verification. The deployment writer is generated
    on the receiving host. Its private key never crosses the channel.
-3. The signed backup registry binds observed Incus UUIDs, ZFS GUIDs and
-   SSH host keys. The host compares it with the active fleet, including
+3. The signed backup registry pins SSH host keys and either binds observed
+   Incus UUIDs and ZFS GUIDs or explicitly permits the named installation to
+   record them once on first placement. The host compares it with the active fleet, including
    policy, resources, repository and writer. An independently signed build
    receipt must match the selected image before mutation.
 4. Recovery requires proof of the previous owner's removal, a new writer and

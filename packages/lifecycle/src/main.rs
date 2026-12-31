@@ -23,7 +23,11 @@ mod authority;
 mod backup;
 #[cfg(any(feature = "native-test", feature = "fixture"))]
 mod fleet;
+#[cfg(feature = "native-test")]
+mod host;
 mod incus;
+#[cfg(feature = "native-test")]
+mod placement;
 mod selection;
 use authority::*;
 use incus::*;
@@ -305,9 +309,12 @@ fn main() -> Result<()> {
         "host administrator required"
     );
     #[cfg(feature = "native-test")]
+    if matches!(words.as_slice(), ["host-stage", ..] | ["host-confirm"]) {
+        return host::run(&words);
+    }
+    #[cfg(feature = "native-test")]
     require!(
         (words == ["capture-due"]
-            || words == ["release-recovery", "demo"]
             || matches!(
                 words.as_slice(),
                 ["reconcile"] | ["reconcile", "--dry-run"] | ["watch"]

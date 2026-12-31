@@ -64,7 +64,7 @@ impl<'a> Rotation<'a> {
             .ok_or("unregistered instance")?;
         require!(json!(scope) == json!(plan.scope), "changed deployment");
         let _slot = runtime.slot()?;
-        let (_, digest) = scope.capture(&registry.endpoint, &self.pending, true, None)?;
+        let (_, digest) = scope.capture(&registry.endpoint, &self.pending, true, None, None)?;
         finish(&self.pending)?;
         Ok(digest)
     }

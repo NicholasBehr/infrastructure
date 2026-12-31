@@ -16,9 +16,11 @@ Tailscale enrollment remains a [separate step](INSTALL.md#first-boot-and-enrollm
    it on the provider.
 4. Sign the installation and deployment records. Publish reviewed state
    through the fleet protocol. Pin the initial publication independently.
-5. Bind the live instance UUID, filesystem GUIDs and storage endpoint to the
-   deployment. The native runner compares the signed registry and active
-   enrollment before opening Borg or rotating the root.
+5. For a new deployment, sign a first-install binding naming the installation
+   and storage endpoint. The host records the newly created UUID and filesystem
+   GUIDs after offline enrollment. For a restored deployment the registration
+   must name the actual UUID and GUIDs. A missing guest cannot turn a restore
+   into a new installation. See [initial placement](FLEET.md#initial-placement-and-release).
 
 ## Autonomous host reconciliation
 

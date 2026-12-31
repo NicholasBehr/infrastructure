@@ -151,7 +151,9 @@ class VM:
                    "test ! -e /etc/systemd/system/provision-pull.timer; "
                    "test ! -e /etc/systemd/system/provision-reconcile.timer; "
                    "if provision pull 2>/dev/null; then exit 1; fi")
-        assert self.guest("cat /etc/infrastructure/identity").split()[:3] == [b"test", b"vm", b"incus"]
+        assert self.guest("cat /etc/infrastructure/identity").split()[:3] == [b"test", b"vm", plan["system"].encode()]
+        if plan["system"]=="gateway":
+            return
         pools = self.guest("incus storage list local: --project test -c n --format csv")
         assert set(pools.split()) == {b"fast", b"bulk"}
         print("installed and registered both pools", flush=True)
@@ -161,7 +163,14 @@ class VM:
         missing = set(run("nix-store", "-qR", runner, sys.executable).decode().splitlines()) - present
         if missing:
             with subprocess.Popen(["nix-store", "--export", *sorted(missing)], stdout=subprocess.PIPE) as export:
-                self.guest("nix-store --import", stdin=export.stdout)
+                try:
+                    self.guest("nix-store --import", stdin=export.stdout)
+                except subprocess.CalledProcessError:
+                    # A lost exec acknowledgement is ambiguous. Do not replay it.
+                    # Require the original VM and the exact registered closure.
+                    assert self.inspect()=="Running"
+                    closure=self.guest(f"nix-store -qR {runner} {sys.executable}",read_only=True)
+                    assert missing <= set(closure.decode().splitlines())
                 assert export.wait(timeout=60) == 0
 
     def demo(self, image, spec):
@@ -193,6 +202,32 @@ INSIDE = "incus exec local:demo --project test -T -- /run/current-system/sw/bin/
 HASH = INSIDE+"sha256sum /persist/kept /data/kept"
 
 
+def deliver_build(push, check, version, revision, tree):
+    """One disposable builder signs both releases. Only its public evidence leaves."""
+    receipt=json.loads(Path(check).read_bytes())
+    assert receipt["target"]=="reference" and receipt["kind"]=="container"
+    combined=hashlib.sha256()
+    for part in ("metadata","rootfs"):
+        digest=hashlib.sha256()
+        with (Path(receipt["artifact"])/(part+".tar.xz")).open("rb") as stream:
+            while chunk:=stream.read(1024*1024):
+                digest.update(chunk)
+                combined.update(chunk)
+        assert digest.hexdigest()==receipt[part+"Sha256"]
+    assert combined.hexdigest()==receipt["incusFingerprint"]
+    if not Path("builder").exists():
+        run("ssh-keygen","-qt","ed25519","-N","","-f","builder")
+    receipt.update(check=str(check),repository="NicholasBehr/infrastructure",
+                   revision=revision,tree=tree,version=version)
+    name=combined.hexdigest()+".build"
+    body=json.dumps(receipt).encode()
+    Path(name).write_bytes(body)
+    Path(name+".sig").write_bytes(run("ssh-keygen","-Y","sign","-q","-f","builder",
+        "-n","infrastructure-test-build-v1","-",input=body))
+    for file in ("builder.pub",name,name+".sig"):
+        push(file,"/etc/infrastructure/lifecycle/"+file)
+
+
 def deliver_fleet(vm, runner, publish, installation, pair=False):
     generation, oid = publish().decode().split()
     remote = "/run/mirror-"+generation
@@ -200,6 +235,7 @@ def deliver_fleet(vm, runner, publish, installation, pair=False):
         vm.guest("mkdir -m 700 /var/lib/host-provision/fleet")
         for key in ("admin.pub","publisher.pub"):
             vm.push(key,"/run/"+key)
+            vm.push(key,"/var/lib/host-provision/fleet/"+key)
     with tarfile.open("mirror.tar","w") as archive:
         archive.add("remote",arcname="remote")
     vm.push("mirror.tar","/run/mirror.tar")
@@ -248,14 +284,14 @@ def signed_fleet(vm,runner,candidate,rotation,publication_state):
         print("native fleet selection, withdrawal, writer mismatch and revocation passed", flush=True)
 
 
-def capture_guest(vm,runner,wrapper):
+def capture_guest(vm,runner,wrapper,controller=False):
     vm.guest("umask 077; head -c 32 /dev/urandom >/run/staging-key; "
              "zfs create -o encryption=aes-256-gcm -o keyformat=raw -o keylocation=file:///run/staging-key "
              "-o mountpoint=/var/lib/incus-backup/staging -o quota=1G system/host/staging; "
              "chmod 700 /var/lib/incus-backup/staging; mkdir -p /run/infrastructure-lifecycle/client")
     vm.push(ROOT/"tests/native-borg.py", "/run/native-borg.py")
     vm.push("credential", "/run/native-probe")
-    capture = [sys.executable, ROOT/"tests/native-borg.py", vm.vm, sys.executable, runner+"/bin/backup-guests", wrapper]
+    capture = [sys.executable, ROOT/"tests/native-borg.py", vm.vm, sys.executable, runner+("/bin/infra-host" if controller else "/bin/backup-guests"), wrapper]
     subprocess.run(capture, check=True, timeout=300)
     return capture
 
@@ -337,13 +373,7 @@ def recovery(iso,plan,inventory,host,admin,runner,receipt,wrapper):
                 continue
             vm.guest('systemctl stop tailscaled.service; test "$(ls /sys/class/net)" = lo; '
                      "incus network create local:br0 --project test ipv4.address=none ipv6.address=none")
-            contract("approve-release")
-            release=f"{runner}/bin/backup-guests release-recovery demo"
-            vm.guest("mv /var/lib/host-provision/fleet/remote /run/unavailable; "
-                     f"if {release}; then exit 1; fi; "
-                     "mv /run/unavailable /var/lib/host-provision/fleet/remote")
-            vm.guest(INSIDE+"test ! -e /sys/class/net/eth0")
-            vm.guest(release)
+            contract("approve-release","--runner",runner+"/bin/lifecycle")
             vm.wait(INSIDE+"systemctl is-active reference.service")
             assert vm.guest(HASH,read_only=True)==hashes
             assert vm.guest(INSIDE+"cat /persist/reference-token",read_only=True)==Path("credential").read_bytes()
@@ -356,11 +386,16 @@ def qualify(vm, plan, inventory, host, admin, runner, receipt, wrapper, candidat
     os.environ["PATH"] = f"{admin}/bin:"+os.environ["PATH"]
     image = json.loads(Path(receipt).read_bytes())
     vm.tools(runner)
-    hashes = vm.demo(image, plan["runtime"]["guests"]["demo"])
     def git(ref):
         return run("git", "-C", ROOT, "rev-parse", ref).decode().strip()
     contract=direct_contract(vm,git("HEAD^"),image,inventory,admin)
-    contract("bind")
+    if rotation:
+        import runpy
+        deploy=runpy.run_path(ROOT/"tests/native-placement.py")["deploy"]
+        hashes,publication_state=deploy(vm,plan,inventory,host,admin,runner,receipt,git("HEAD^"),git("HEAD^^{tree}"),contract,publish_source)
+    else:
+        hashes=vm.demo(image,plan["runtime"]["guests"]["demo"])
+        contract("bind")
     assert json.loads(run("admin","list","provider","plans"))[0]["writer"]=="authorized"
     for legacy in ("pair","extend","provision","update-runtime","replace-host"):
         rejected=subprocess.run(["admin",legacy,"provider","plans"],capture_output=True,timeout=10)
@@ -385,18 +420,37 @@ def qualify(vm, plan, inventory, host, admin, runner, receipt, wrapper, candidat
     vm.guest(INSIDE+"reference-check verify data", input=Path("credential").read_bytes())
     assert vm.guest(HASH,read_only=True) == hashes
     print("verified restart and persistent data", flush=True)
-    publication_state=publish_source(vm,inventory,host,admin,runner,receipt,candidate,git("HEAD^"),git("HEAD"))
-    capture = capture_guest(vm, runner, wrapper)
-    contract("witness")
-    assert b"received from VM 0 0 " in run(*capture)
-    print("verified backup and duplicate suppression", flush=True)
-    vm.guest(f"{sys.executable} - {runner}/bin/backup-guests", input=(ROOT/"tests/native-freshness.py").read_bytes())
-    if candidate:
+    if not rotation:
+        publication_state=publish_source(vm,inventory,host,admin,runner,receipt,candidate,git("HEAD^"),git("HEAD"))
+    def attach():
         vm.guest('systemctl stop tailscaled.service; incus stop local:demo --project test --timeout 90; '
                  'test "$(ls /sys/class/net)" = lo; incus network create local:br0 --project test ipv4.address=none ipv6.address=none; '
                  'test -z "$(ls /sys/class/net/br0/brif)"; incus config device add local:demo eth0 nic network=br0 name=eth0 --project test; '
                  'incus config set local:demo boot.autostart=true --project test; incus start local:demo --project test')
         vm.wait(INSIDE+"systemctl is-active reference.service")
+    if rotation:
+        vm.guest('systemctl stop tailscaled.service; test "$(ls /sys/class/net)" = lo; '
+                 'incus network create local:br0 --project test ipv4.address=none ipv6.address=none')
+        preview=json.loads(vm.guest(f"{runner}/bin/infra-host reconcile --dry-run"))
+        assert preview["guests"]["demo"]["plan"]["action"]=="activate",preview
+    capture = capture_guest(vm, runner, wrapper,controller=rotation)
+    if rotation:
+        vm.guest(INSIDE+"test -e /sys/class/net/eth0")
+        vm.guest("test -e /var/lib/infrastructure-lifecycle/demo/placement/activated.json")
+        print("verified first backup before host-driven network release",flush=True)
+    contract("witness")
+    assert b"received from VM 0 0 " in run(*capture)
+    print("verified backup and duplicate suppression", flush=True)
+    if not rotation:
+        vm.guest(f"{sys.executable} - {runner}/bin/backup-guests", input=(ROOT/"tests/native-freshness.py").read_bytes())
+    if candidate:
+        if rotation:
+            doc,_,publish,installation=publication_state
+            doc["catalog"]["reference"]["releases"].append(dict(version="1.0.1",revision=git("HEAD"),build=json.loads(Path(candidate).read_bytes())))
+            with contextlib.chdir("fleet"):
+                assert deliver_fleet(vm,runner,publish,installation)["action"]=="upgrade"
+        else:
+            attach()
         contract("select", "--runner", runner+"/bin/lifecycle", "--check", candidate,
                  "--candidate-revision", git("HEAD"), "--tree", git("HEAD^{tree}"), *(["--rotation"] if rotation else []))
         signed_fleet(vm,runner,candidate,rotation,publication_state)
@@ -408,7 +462,28 @@ def qualify(vm, plan, inventory, host, admin, runner, receipt, wrapper, candidat
                      f"if {runner}/bin/infra-host reconcile; then exit 1; fi; "
                      "test ! -e /var/lib/infrastructure-lifecycle/demo/current.json; "
                      "mv missing builder.pub")
-            capture[-2]=runner+"/bin/infra-host"
+            # An interrupted mirror upload must never create a journal or import an image.
+            fingerprint=json.loads(Path(candidate).read_bytes())["incusFingerprint"]
+            vm.guest(f"""
+                cd /var/lib/host-provision/artifacts/{fingerprint}
+                mv metadata.tar.xz saved
+                echo incomplete >metadata.tar.xz
+                if {runner}/bin/infra-host reconcile; then exit 1; fi
+                test ! -e /var/lib/infrastructure-lifecycle/demo/current.json
+                if incus image info local:{fingerprint} --project test; then exit 1; fi
+                mv saved metadata.tar.xz
+            """)
+            # The test provider is absent until the relay starts. Only the signed
+            # admission can complete. A fresh process must resume that same plan.
+            command=f"{runner}/bin/infra-host reconcile"
+            interrupted=json.loads(vm.guest(f"if {command}; then exit 1; fi"))["guests"]["demo"]
+            assert interrupted["outcome"]=="failed",interrupted
+            pinned=json.loads(vm.guest("cat /var/lib/infrastructure-lifecycle/demo/current.json"))
+            assert pinned["phase"]=="PreBackup" and not pinned["pre"]
+            resumed=json.loads(vm.guest(command+" --dry-run"))["guests"]["demo"]
+            assert resumed["plan"]==dict(action="resume",binding=pinned["binding"]),resumed
+            assert vm.guest(HASH,read_only=True)==hashes
+            print("verified interrupted admission and pinned restart without guest mutation",flush=True)
             try:
                 subprocess.run(capture, check=True, timeout=480)
             except subprocess.CalledProcessError:
@@ -416,9 +491,10 @@ def qualify(vm, plan, inventory, host, admin, runner, receipt, wrapper, candidat
                 print(vm.guest("incus list local: demo --project test -c ns --format csv"),flush=True)
                 raise
             state=json.loads(vm.guest("cat /var/lib/infrastructure-lifecycle/demo/current.json",read_only=True))
+            assert state["binding"]==pinned["binding"] and state["plan"]==pinned["plan"]
             assert state["phase"]=="Committed" and state["pre"]!=state["post"]
             assert not {"grant_revision","catalog_generation"}.intersection(state["plan"])
-            assert state["plan"]["fleet_generation"]==1 and set(state["snapshots"])=={"data","persist"}
+            assert state["plan"]["fleet_generation"]==2 and set(state["snapshots"])=={"data","persist"}
             assert state["plan"]["after"]["image"]==json.loads(Path(candidate).read_bytes())["incusFingerprint"]
             for field in ("pre","post"):
                 point=state[field]
@@ -430,6 +506,19 @@ def qualify(vm, plan, inventory, host, admin, runner, receipt, wrapper, candidat
             assert vm.guest(INSIDE+"cat /persist/reference-token",read_only=True)==Path("credential").read_bytes()
             assert vm.guest(HASH,read_only=True)==hashes
             assert b"received from VM 0 0 " in run(*capture)
+            # Losing the scheduling receipt must trigger a new backup, never
+            # an assumption that the previous window was safely completed.
+            window="/var/lib/incus-backup/journals/demo.window"
+            prior=json.loads(vm.guest(f"cat {window}"))
+            vm.guest(f"mv {window} {window}.previous")
+            subprocess.run(capture,check=True,timeout=300)
+            replacement=json.loads(vm.guest(f"cat {window}"))
+            assert replacement["point"]!=prior["point"] and replacement["scope"]==prior["scope"]
+            current=json.loads(vm.guest("cat /var/lib/incus-backup/journals/test-demo-"+replacement["point"]+"/state.json"))
+            assert current["phase"]=="cleaned" and not current["isolated"] and not current["rotation"]
+            assert current["release"]==state["plan"]["after"]
+            assert b"received from VM 0 0 " in run(*capture)
+            print("verified online scheduled capture and repeat suppression",flush=True)
             # A single foreground controller must re-observe even at the same generation.
             reports=vm.guest(f"""
                 host={runner}/bin/infra-host

@@ -203,20 +203,27 @@ reference fixture and the restricted synthetic SSH endpoint.
 
 ### Rehearse release after recovery
 
-Production builds exclude `release-recovery`. The [fleet test](tests/fleet.py)
-simulates failure at each step. The native test build limits release to
-`backup-guests release-recovery demo` on the installed test VM. Its sole
-guest must be the restored reference container. The runner verifies the
-origin tag and the original synthetic token before stopping the guest.
+On the installed test VM, `infra-host reconcile` handles recovery release
+for the restored reference container. The deployment remains isolated until
+the host sees the reconstruction marker, active enrollment, matching signed
+release and explicit permission from both the administrator and witness.
+The [fleet test](tests/fleet.py) retains a separate fixture command to
+simulate interruption at each step. Production builds disable release.
 
 Run the [recovery scenario](#repeatable-native-harness) to coordinate
-both installations. It reconstructs offline, rotates the writer and
-witnesses a fresh replacement point. The runner verifies the restored
-release against the signed fleet before shutdown and rechecks the same
-generation while fenced, immediately before permitting network attachment.
-The controller checks the previous VM name, UUID and root volume are
-absent, checks the SSH policy and verifies both staged points. Only the
-public pins and signed evidence go to the replacement.
+both installations. An administrator stages the witnessed recovery pair
+from Borg and initiates offline reconstruction. The test sends the synthetic
+escrow record to the reconstruction command over standard input. It rotates
+the writer and witnesses a fresh replacement point. The harness verifies
+that the previous VM name, UUID and root volume are absent, checks the SSH
+policy and verifies both staged points before signing a release permit.
+
+The scenario checks that reconciliation without a permit or without the
+signed mirror leaves the guest isolated. With both present, a dry run
+reports `release-recovery` and the original manifest digest. An executing
+pass rechecks the restored release and fleet generation before shutdown
+and while fenced, immediately before permitting network attachment.
+The next dry run must report `current`.
 
 Inside the networkless VM, stop the unused test Tailscale daemon and
 create a managed `br0` with both address families set to `none`. The
@@ -233,7 +240,7 @@ the replacement. The fixture allows five minutes to begin release and
 requires the replacement capture to have begun within an hour before
 approval. These are test values.
 
-Under the backup lock, the runner checks both signatures, the original
+Under the deployment and backup locks, the runner checks both signatures, the original
 witness signature, deployment and repository continuity, the latest
 receipt, the live isolated guest and its offline health. It records a
 pending incident before stopping the guest. After verifying the stopped
@@ -267,6 +274,8 @@ nix run --max-jobs 1 --cores 1 path:.#infra-test -- native backup
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native selection
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native rotation
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native recovery
+nix run --max-jobs 1 --cores 1 path:.#infra-test -- native host-gateway
+nix run --max-jobs 1 --cores 1 path:.#infra-test -- native host-incus
 ```
 
 The Rust driver realizes one target at a time. The disposable fixture checks
@@ -275,10 +284,13 @@ boots the inspected ISO and installs the Git-declared test plan. Backup
 adds a reference deployment, direct delivery, reboot, encrypted staging, restricted
 Borg capture, witness, deduplication and lock contention. Selection adds
 the isolated bridge, candidate inspection, selection
-and withdrawal. Rotation keeps the candidate eligible, imports the
-inspected image, supplies the independent build receipt and invokes
-the signed fleet reconciliation path. It checks two recovery points,
-both data hashes and a repeat reconciliation. The adjacent Git IDs label the two synthetic releases.
+and withdrawal. Rotation starts with an empty host, provisions the writer
+and supplies signed evidence and artifact bytes. The controller places
+the guest, verifies its first backup before network release and imports
+the next published patch. The harness interrupts the provider at admission
+and checks the resumed binding, two upgrade recovery points, both data
+hashes and a repeat reconciliation. The [host trials](INSTALL.md#isolated-host-boot-trials)
+exercise failed and successful boots on empty installations. The adjacent Git IDs label the two synthetic releases.
 They do not establish production provenance. Each run checks the VM and
 attached disks again before deletion. Cleanup refuses unexpected devices
 or ownership. If interrupted, inspect the printed resource names before

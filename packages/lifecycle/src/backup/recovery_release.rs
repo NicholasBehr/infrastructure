@@ -24,7 +24,63 @@ impl Permit {
     }
 }
 
-pub(super) fn run(scope: &Scope, pending: &Path) -> Result<()> {
+// Recovery is explicit. Never treat a networkless guest as a request to
+// connect it. The controller must see both the reconstruction marker and
+// signed permission to release this particular replacement.
+#[cfg(feature = "native-test")]
+pub(crate) fn planned(id: &str, row: &Value, generation: u64) -> Result<Option<String>> {
+    let Some(origin) = row["expanded_config"]["user.infrastructure.recovery"].as_str() else {
+        return Ok(None);
+    };
+    if row["expanded_devices"].get("eth0").is_some() {
+        return Ok(None);
+    }
+    require!(
+        id == "demo" && row["name"] == id && row["status"] == "Running" && hex(origin, 64),
+        "unexpected recovery guest"
+    );
+    let scope = enrolled(id)?;
+    require!(
+        scope.instance == id && !journals().join(format!("{id}.pending")).try_exists()?,
+        "unresolved recovery incident"
+    );
+    let (release, state) = scope.live()?;
+    let (permit, _) = authorization(&scope, &release)?;
+    require!(
+        state == State::Isolated
+            && permit.prior_manifest_sha256 == origin
+            && fleet::recovery(&scope, &release)? == generation,
+        "recovery admission changed"
+    );
+    Ok(Some(origin.to_owned()))
+}
+
+#[cfg(feature = "native-test")]
+pub(crate) fn reconcile(id: &str, origin: &str, generation: u64) -> Result<()> {
+    require!(
+        id == "demo" && hex(origin, 64),
+        "unexpected recovery deployment"
+    );
+    let dir = root().join("var/lib/infrastructure-lifecycle").join(id);
+    prepare_directory(&dir)?;
+    let deployment = File::open(&dir)?;
+    deployment.try_lock()?;
+    require!(!held(&dir)?, "deployment held");
+    let instance = instance_lock(id)?;
+    instance.try_lock()?;
+    let pending = journals().join(format!("{id}.pending"));
+    let scope = enrolled(id)?;
+    require!(
+        scope.instance == id && !pending.try_exists()?,
+        "unresolved recovery incident"
+    );
+    run(&scope, &pending, origin, generation)
+}
+
+fn authorization(
+    scope: &Scope,
+    #[cfg(feature = "native-test")] release: &Release,
+) -> Result<(Permit, Vec<u8>)> {
     let etc = root().join("etc/infrastructure");
     let id = &scope.instance;
     let path = etc.join(format!("{id}.release"));
@@ -63,6 +119,11 @@ pub(super) fn run(scope: &Scope, pending: &Path) -> Result<()> {
             && source["scope"]["service"] == scope.service,
         "unrelated recovery origin"
     );
+    #[cfg(feature = "native-test")]
+    require!(
+        source["release"] == json!(release),
+        "wrong recovered release"
+    );
     require!(
         permit.prior_owner == "destroyed"
             && permit.writer_revoked
@@ -84,11 +145,30 @@ pub(super) fn run(scope: &Scope, pending: &Path) -> Result<()> {
             .try_exists()?,
         "conflicting lifecycle journal"
     );
+    Ok((permit, body))
+}
+
+pub(super) fn run(
+    scope: &Scope,
+    pending: &Path,
+    #[cfg(feature = "native-test")] expected_origin: &str,
+    #[cfg(feature = "native-test")] generation: u64,
+) -> Result<()> {
+    let id = &scope.instance;
     let point: String = serde_json::from_slice(&read(&journals().join(format!("{id}.latest")))?)?;
     let (release, state) = scope.live()?;
     require!(state == State::Isolated, "expected isolated guest");
+    let (permit, body) = authorization(
+        scope,
+        #[cfg(feature = "native-test")]
+        &release,
+    )?;
     #[cfg(feature = "native-test")]
-    let generation = fleet::recovery(scope, &release)?;
+    require!(
+        permit.prior_manifest_sha256 == expected_origin
+            && fleet::recovery(scope, &release)? == generation,
+        "stale recovery decision"
+    );
     scope.recovery(&point, &release)?;
     let dir = journals().join(format!("{PROJECT}-{id}-{point}"));
     let raw = read(&dir.join("state.json"))?;

@@ -30,6 +30,8 @@ struct Binding {
     network: String,
     service_id: String,
     repository_id: String,
+    #[cfg(feature = "native-test")]
+    first_install: Option<String>,
     uuid: String,
     guids: BTreeMap<String, u64>,
 }
@@ -102,6 +104,41 @@ impl Runtime {
                 g.host == runtime.id && g.name != runtime.hostname,
                 "wrong guest placement"
             );
+            #[cfg(feature = "native-test")]
+            let binding = if let Some(ref installation) = binding.first_install {
+                require!(
+                    binding.deployment == "demo"
+                        && runtime.id == "vm"
+                        && binding.uuid.is_empty()
+                        && binding.guids.is_empty()
+                        && installation
+                            == &provision::digest(&read(Path::new(
+                                "/var/lib/host-provision/keys/reader.pub"
+                            ))?),
+                    "invalid first placement enrollment"
+                );
+                let mut first = binding;
+                // Only the installer may consume a vacant identity. The normal
+                // supplied() path rejects missing UUIDs and zero GUIDs.
+                if let Some(facts) = placement::facts(&first.repository_id, &first.service_id)? {
+                    first.uuid = facts.uuid;
+                    first.guids = facts.guids;
+                } else {
+                    first.guids = g
+                        .volumes
+                        .iter()
+                        .filter(|(_, v)| v.is_some())
+                        .map(|(k, _)| (k.clone(), 0))
+                        .collect();
+                }
+                first
+            } else {
+                require!(
+                    !binding.uuid.is_empty(),
+                    "explicit first placement required"
+                );
+                binding
+            };
             let mut volumes = BTreeMap::new();
             for (role, disk) in &g.volumes {
                 let Some(disk) = disk else {
@@ -114,7 +151,11 @@ impl Runtime {
                     _ => return Err("invalid volume policy".into()),
                 };
                 let guid = *binding.guids.get(role).ok_or("missing enrolled volume")?;
-                require!(seen.insert(guid), "duplicate enrolled filesystem");
+                require!(
+                    (cfg!(feature = "native-test") && binding.uuid.is_empty() && guid == 0)
+                        || seen.insert(guid),
+                    "duplicate enrolled filesystem"
+                );
                 volumes.insert(
                     role.clone(),
                     Volume {

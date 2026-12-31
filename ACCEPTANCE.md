@@ -5,6 +5,52 @@ machine tests below used the restricted Incus test project, isolated machines
 and synthetic data. Only the explicitly authorized Storage Box exercise used
 hosted backup storage. No production secrets were used.
 
+## Milestone 4 disposable host rehearsals
+
+The native rotation gate started with an empty Incus host. A damaged image
+part failed before placement. Using the signed enrollment and inspected
+release, the controller imported the image, created both exclusive volumes
+and recorded their identities after offline health passed. Following a host
+restart it verified an isolated Borg recovery point before network release.
+The harness extracted both streams with the synthetic escrow record.
+
+Generation 2 introduced a patch. A missing builder pin and a truncated
+artifact both failed before journal creation. With Borg disconnected, the
+controller persisted the pre-backup plan and left the guest unchanged.
+A new process resumed the same binding and committed after two distinct
+verified backup points. The guest token and both data hashes matched.
+Removing only the synthetic window receipt triggered a scheduled backup
+of the new release. The next pass transferred zero Borg bytes. The observed
+readiness gaps were 43.10 seconds during rotation and 2.14 seconds during
+scheduled capture. These are single lab observations. The foreground
+controller detected a hold and rejected concurrent execution. Cleanup passed.
+
+A separate selection VM rejected a mismatched writer, excluded a withdrawn
+candidate and blocked a revoked deployment. Cleanup passed.
+
+The replacement rehearsal ran on two successive installations. It verified
+the original backup and deleted the source VM and ISO before re-staging from
+Borg using a synthetic vault record. The replacement received a new host key
+and writer. The controller refused network release without a signed permit
+and again with the mirror absent. It then verified the restored identity,
+both filesystems and the replacement backup before releasing the guest.
+The measured interval from source teardown through release was 151.9 seconds.
+An earlier attempt timed out importing tools into the replacement. Both
+installations were cleaned up before the successful rerun.
+
+Both gateway and Incus one-shot trials withheld the signed mirror during
+candidate boot. Each VM returned automatically to the previous generation.
+A deliberate retry with the mirror restored promoted the candidate. A further
+reboot verified the persistent default and unchanged host identity. The first
+Incus installation hit a transport timeout before staging. Its VM and ISO
+were removed before retry. Cleanup passed for both completed trials.
+
+The tests exercise an empty networkless VM per role, locally transferred
+closures, a synthetic vault, a restricted local Borg server and explicit
+administrative authorization for recovery. They do not qualify a real
+vault, remote publication freshness, physical hardware, occupied host
+updates or automatic reset before userspace.
+
 ## Milestone 4.1 host controller
 
 On 2026-12-31 the native rotation scenario ran a whole-host pass on a
