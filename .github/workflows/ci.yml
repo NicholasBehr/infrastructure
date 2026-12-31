@@ -104,4 +104,22 @@ jobs:
           src="$RUNNER_TEMP/source"
           mkdir "$src"
           git archive HEAD | tar -x -C "$src"
-          nix build --no-update-lock-file --no-link "path:$src#checks.x86_64-linux.artifact-$TARGET"
+          result=$(nix build --no-update-lock-file --print-out-paths --out-link "$RUNNER_TEMP/inspected" \
+            "path:$src#checks.x86_64-linux.artifact-$TARGET")
+          revision=$(git rev-parse HEAD)
+          test "$revision" = "$GITHUB_SHA"
+          jq -es --arg target "$TARGET" --arg repository "$GITHUB_REPOSITORY" \
+            --arg revision "$revision" --arg tree "$(git rev-parse HEAD^{tree})" --arg check "$result" '
+            def digest: type == "string" and test("^[0-9a-f]{64}$");
+            select(length == 1) | .[0] |
+            select(.schema == 1 and .target == $target and .system == "x86_64-linux") |
+            select((.kind == "host" and (.isoSha256 | digest)) or
+                    (.kind == "container" and ([.metadataSha256,.rootfsSha256,.incusFingerprint] | all(digest)))) |
+            . + {repository:$repository, revision:$revision, tree:$tree, check:$check}
+          ' "$result" > "$RUNNER_TEMP/inspection.json"
+          {
+            echo "### $TARGET inspection (unsigned)"
+            echo '```json'
+            cat "$RUNNER_TEMP/inspection.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

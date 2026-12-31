@@ -741,3 +741,22 @@ truncated archive. Requesting the lab executor variant was a cache miss.
 The rehearsal uses synthetic keys and a local file cache. It measures
 neither a fully cold dependency build nor transfer between hosted runners.
 No shared signer, external cache or release authorization was enabled.
+
+## Artifact identity
+
+All four hosted checks passed on `2e1d9a1`. With the subsequent inspection
+changes, independent local hashing reproduced both ISO digests, both
+compressed container member digests and the Incus fingerprint. The check
+outputs each directly referenced the exact closure and distribution
+artifact in the Nix store.
+
+| Target | ISO SHA-256 or Incus fingerprint |
+| --- | --- |
+| gateway | `07b026aaf72bd63c9de2b6745c40e115e2b6cca3dc4d23f669ce48e83576ea30` |
+| incus | `53cc79acd4efe891b94fdbc3e0a119bcde6a37afb43a95c5eec8a9fe585a81d8` |
+| reference | `4e784ec584b663a3b19d4985031f837ff3584f2cdeb95f0ed9a2597eb5557793` |
+
+The reference fingerprint matched the earlier paired reboot drill. Local
+execution of the summary step rejected a crossed target, mismatched commit
+and missing fingerprint. This check inspected the current host media
+offline. It did not boot either ISO or sign or promote any artifact.

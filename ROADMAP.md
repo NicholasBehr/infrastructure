@@ -182,6 +182,8 @@ bundle cannot re-enable a moved guest. Exercise synthetic storage first.
 - [ ] Reuse identical store paths across runners through a trusted binary cache. Modified test
   configurations are distinct builds. Independent runners do not share a store by
   default. Measure cold and warm builds and an inventory-only change.
+- [x] Record inspected closure and artifact paths, ISO hashes or Incus
+  fingerprints, and the tested commit and tree in unsigned CI summaries.
 - [ ] Test the exact release artifact in isolated VMs and containers. Keep
   privileged tests separate from untrusted PR code. Promote the tested outputs
   by digest rather than rebuilding them. Publish signed closure paths, artifact

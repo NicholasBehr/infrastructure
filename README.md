@@ -80,10 +80,26 @@ writers per deployment. Both remain disabled pending production qualification.
 
 CI enumerates targets from the flake and compares each artifact check's
 derivation against the base commit. New or changed checks build in parallel
-across runners. A missing base triggers a build. An unchanged target still
+across runners. The initial push selects every target. An unchanged target still
 costs evaluation time. Shared dependencies can be built again on independent
 runners. Each artifact check realizes its closure as a dependency and inspects
 the resulting ISO or tar files. CI does not publish artifacts or boot VMs.
+
+### Inspection receipts
+
+Each successful [artifact check](tests/artifact.nix) now returns a JSON
+file. Consumers of its previous single-line output should read `.closure`.
+The receipt references both store outputs, so keeping a GC root for the
+check also keeps the inspected medium and system. A host receipt records
+the SHA-256 of the sole ISO. A container receipt records both compressed
+file hashes and the Incus fingerprint of metadata followed by rootfs.
+
+The Actions job adds the repository, checked-out commit, Git tree and
+check path to the receipt in its job summary. On PRs this identifies the
+merge result tested by CI. Keeping Git metadata outside the derivation
+allows an unchanged inspection to be reused. These unsigned records are
+diagnostic evidence only. They confer no release or installation authority
+and the runner's GC root disappears with the runner.
 
 ## Validation
 
