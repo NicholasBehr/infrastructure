@@ -12,6 +12,14 @@ let
 in
 pkgs.runCommand "lifecycle-contract"
   {
+    passthru.inspection = pkgs.writeShellApplication {
+      name = "lab-inspection";
+      runtimeInputs = [ pkgs.openssh ];
+      text = ''
+        test "$#" -eq 2
+        exec ${script} ${fixture}/bin/lifecycle --inspection "$1" "$2"
+      '';
+    };
     nativeBuildInputs = [
       admin
       pkgs.age

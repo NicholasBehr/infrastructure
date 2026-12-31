@@ -749,8 +749,29 @@ def trial(fault, inspection=None):
             assert previous==status()
         print(fault, "passed", flush=True)
 
-if len(sys.argv)==4 and sys.argv[2]=="--inspection":
-    trial("ok",json.loads(Path(sys.argv[3]).read_bytes()))
+def inspect_image(receipt, check):
+    if not __debug__:
+        raise RuntimeError("inspection requires assertions")
+    original=json.loads(check.read_bytes())
+    assert receipt["check"]==str(check) and original["target"]=="reference"
+    assert original["kind"]=="container"
+    assert all(receipt[k]==v for k,v in original.items()), "inspection changed after build"
+    artifact=Path(original["artifact"])
+    fingerprint=hashlib.sha256()
+    for role in ("metadata","rootfs"):
+        part=hashlib.sha256()
+        with (artifact/(role+".tar.xz")).open("rb") as member:
+            while block:=member.read(1024*1024):
+                part.update(block)
+                fingerprint.update(block)
+        assert part.hexdigest()==receipt[role+"Sha256"], "image component mismatch"
+    assert fingerprint.hexdigest()==receipt["incusFingerprint"], "Incus fingerprint mismatch"
+
+if len(sys.argv)==5 and sys.argv[2]=="--inspection":
+    receipt=json.loads(Path(sys.argv[3]).read_bytes())
+    inspect_image(receipt,Path(sys.argv[4]))
+    trial("ok",receipt)
+    print("verified reference inspection",receipt["incusFingerprint"])
     sys.exit(0)
 
 if len(sys.argv)>2:

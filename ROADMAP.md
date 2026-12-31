@@ -203,6 +203,8 @@ bundle cannot re-enable a moved guest. Exercise synthetic storage first.
 - [x] Require independent signed build evidence for the selected container
   and recheck it during upgrades. Exercise the host verifier with a real
   reference inspection receipt and a disposable builder key.
+- [x] Recompute the reference artifact hashes and exercise the simulated
+  upgrade verifier in the same job as inspection, using disposable keys.
 - [ ] Establish protected CI signing and verify evidence from that builder. Require
   explicit migration approval for major and cross-repository transitions.
   Preserve holds across replacement and roll back to a selected recovery

@@ -117,6 +117,9 @@ jobs:
                     (.kind == "container" and ([.metadataSha256,.rootfsSha256,.incusFingerprint] | all(digest)))) |
             . + {repository:$repository, revision:$revision, tree:$tree, check:$check}
           ' "$result" > "$RUNNER_TEMP/inspection.json"
+          if [[ "$TARGET" == reference ]]; then
+            nix run --no-update-lock-file "path:$src#lab-inspection" -- "$RUNNER_TEMP/inspection.json" "$result"
+          fi
           {
             echo "### $TARGET inspection (unsigned)"
             echo '```json'

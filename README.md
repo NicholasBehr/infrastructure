@@ -101,6 +101,21 @@ allows an unchanged inspection to be reused. These unsigned records are
 diagnostic evidence only. They confer no release or installation authority
 and the runner's GC root disappears with the runner.
 
+For the reference target the same job runs `lab-inspection` before
+writing the summary. It compares the enriched receipt to the original
+Nix check output and independently hashes the two compressed files in
+metadata-first order. The lifecycle fixture signs the result with a
+disposable builder key and exercises the upgrade verifier with simulated
+Incus and ZFS. It never starts the image. Changes to this verifier
+schedule a reference job even when the image itself is unchanged.
+
+To repeat the test locally with the job's JSON and the matching Nix
+check output available in the local store, run
+
+```sh
+nix run path:.#lab-inspection -- inspection.json "$(jq -r .check inspection.json)"
+```
+
 ## Validation
 
 On x86_64 Linux with Nix flakes enabled, run the checks sequentially.

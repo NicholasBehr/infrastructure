@@ -850,3 +850,19 @@ fingerprint, an invalid store path and a modified signed document. Loss
 of the signature after fencing left the guest stopped and disconnected
 before root replacement. No protected signer, release publication or
 production keys were used.
+
+## Reference inspection in the artifact job
+
+All four hosted checks passed on `8bd31ff`. In a local rehearsal against
+that revision the planner selected only the reference job when its
+verification package changed. The job's summary step compared the receipt
+with the Nix check output, recomputed both component hashes and verified
+fingerprint `4e784ec584b663a3b19d4985031f837ff3584f2cdeb95f0ed9a2597eb5557793`.
+The Rust executor accepted the fixture's disposable signature in a
+simulated rotation.
+
+Changing the enriched receipt alone failed the comparison. Changing
+both input records to agree on an incorrect metadata hash, rootfs hash
+or combined fingerprint failed independent hashing in each case. These
+tests used the original compressed store files. The fixture did not boot
+the guest, upload the image or issue a trusted build signature.

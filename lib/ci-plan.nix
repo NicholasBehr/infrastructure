@@ -12,6 +12,8 @@ let
     else
       {
         inherit (contract) kind;
+        inspection =
+          if target == "reference" then flake.packages.x86_64-linux.lab-inspection.drvPath or null else null;
         check = flake.checks.x86_64-linux."artifact-${target}".drvPath;
         artifacts = builtins.mapAttrs (_: artifact: artifact.drvPath) contract.artifacts;
       };

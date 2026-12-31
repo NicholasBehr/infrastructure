@@ -39,6 +39,7 @@
               cat "$image/metadata.tar.xz" "$image/rootfs.tar.xz" | sha256sum | cut -d' ' -f1 > "$out"
             '';
       };
+      lifecycleCheck = import ./tests/lifecycle.nix { inherit pkgs lifecycle admin; };
       release = import ./lib/release.nix;
       catalog = lib.mapAttrs (
         name: kind:
@@ -61,6 +62,7 @@
         inherit lifecycle;
         lab-backup = pkgs.callPackage ./packages/lifecycle/package.nix { nativeTest = true; };
         lab-executor = labExecutor;
+        lab-inspection = lifecycleCheck.inspection;
         lab-candidate = candidate;
       };
       lib = {
@@ -88,7 +90,7 @@
         ) builds.contracts
         // {
           fleet = import ./tests/fleet.nix { inherit pkgs admin provision; };
-          lifecycle = import ./tests/lifecycle.nix { inherit pkgs lifecycle admin; };
+          lifecycle = lifecycleCheck;
           publisher =
             let
               plans = import ./tests/deployment-contract { inherit lib; };
