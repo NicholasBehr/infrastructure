@@ -92,6 +92,26 @@ fn paired_writer(s: &Scope, host: &Endpoint) -> Result<Writer> {
 }
 
 impl Repository {
+    #[cfg(feature = "native-test")]
+    pub(super) fn verify_writer(&self, expected: &str) -> Result<()> {
+        let key = format!(
+            "/proc/{}/fd/{}",
+            std::process::id(),
+            self._secrets[0].as_raw_fd()
+        );
+        let public = provision::run(
+            Command::new(env!("SSH_KEYGEN")).args(["-y", "-P", "", "-f", &key]),
+            b"",
+        )
+        .map_err(|e| e.to_string())?;
+        let public = provision::public(&public).map_err(|e| e.to_string())?;
+        require!(
+            provision::digest(public.as_bytes()) == expected,
+            "different writer"
+        );
+        Ok(())
+    }
+
     pub fn open(s: &Scope, host: &Endpoint) -> Result<Self> {
         let dir = root().join("run/infrastructure-backup");
         #[cfg(any(feature = "native-test", feature = "fixture"))]

@@ -437,6 +437,9 @@ fn provision(root: &Path, cfg: &Config, inventory: &Inventory, key: &str, id: &s
     Ok(())
 }
 fn main() -> Result<()> {
+    if env::args().nth(1).as_deref() == Some("fleet") {
+        return provision::fleet::admin(&env::args().skip(2).collect::<Vec<_>>());
+    }
     let args: Vec<_> = env::args().skip(1).collect();
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     let (root, plans) = match words.as_slice() {

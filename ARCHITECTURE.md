@@ -1,5 +1,10 @@
 # Authority and distribution
 
+The [fleet protocol](FLEET.md) is the replacement under test. It uses a
+signed tag and independent public enrollments. GitHub will be trusted for
+freshness. The existing installed test flow described below retains its
+short leases until the new protocol can safely drive mutations.
+
 The desired state lives in Git. The trust boundary is the right to
 change a specific deployment, independent of the right to publish a build.
 

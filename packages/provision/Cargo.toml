@@ -16,6 +16,7 @@ path = "src/main.rs"
 
 [features]
 lab = []
+fleet = []
 
 [lib]
 path = "src/lib.rs"

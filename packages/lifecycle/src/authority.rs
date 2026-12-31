@@ -14,15 +14,7 @@ pub fn hex(s: &str, len: usize) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 pub fn version(s: &str) -> Result<[u64; 3]> {
-    let mut numbers = [0; 3];
-    let mut parts = s.split('.');
-    for n in &mut numbers {
-        let p = parts.next().ok_or("invalid version")?;
-        *n = p.parse()?;
-        require!(n.to_string() == p, "noncanonical version");
-    }
-    require!(parts.next().is_none(), "invalid version");
-    Ok(numbers)
+    provision::fleet::version(s).map_err(|e| e.to_string().into())
 }
 #[derive(Serialize, Deserialize, PartialEq, Clone)]
 #[serde(deny_unknown_fields)]

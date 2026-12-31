@@ -41,6 +41,16 @@ The numbered workstreams below retain the detailed evidence and open
 requirements. They can span several milestones. A passing contract suite
 does not close the corresponding provider or rollout gates.
 
+## Signed fleet transition
+
+The new [publication contract](FLEET.md) replaces the proposed hosted
+SFTP control plane. Keep the Storage Box for backup and recovery. The
+older workstreams below describe the paired test system and historical
+evidence. Live SFTP publication, recurring approval renewals and Kafka
+delivery are outside the new rollout path. Retain the old tests through
+cutover. The Git transport is restricted to disposable remotes while
+qualifying it against the same installed test VM.
+
 ## Implementation sequence
 
 ### 0. Establish a reproducible baseline

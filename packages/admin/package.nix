@@ -2,6 +2,7 @@
   rustPlatform,
   lib,
   openssh,
+  gitMinimal,
   age,
   borgbackup,
 }:
@@ -14,6 +15,7 @@ rustPlatform.buildRustPackage (
     pname = "admin";
     version = "0.1.0";
     SSH_KEYGEN = "${openssh}/bin/ssh-keygen";
+    FLEET_GIT = "${gitMinimal}/bin/git";
     AGE = "${age}/bin/age";
     AGE_KEYGEN = "${age}/bin/age-keygen";
     BORG = "${borgbackup}/bin/borg";

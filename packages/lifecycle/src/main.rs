@@ -21,6 +21,8 @@ macro_rules! require {
 }
 mod authority;
 mod backup;
+#[cfg(any(feature = "native-test", feature = "fixture"))]
+mod fleet;
 mod incus;
 mod selection;
 use authority::*;
@@ -305,6 +307,7 @@ fn main() -> Result<()> {
         (words == ["capture-due"]
             || words == ["release-recovery", "demo"]
             || words == ["select", "demo"]
+            || matches!(words.as_slice(), ["fleet", ..])
             || matches!(words.as_slice(), ["verify-capture", "demo", _, _]))
             && fs::read_to_string("/etc/infrastructure/identity")?
                 .split_whitespace()
@@ -312,6 +315,10 @@ fn main() -> Result<()> {
                 .eq(["test", "vm", "incus"]),
         "native test runner requires the isolated test installation and an allowed action"
     );
+    #[cfg(any(feature = "native-test", feature = "fixture"))]
+    if let ["fleet", args @ ..] = words.as_slice() {
+        return fleet::plan(args);
+    }
     if let ["backup", tail @ ..] = words.as_slice() {
         return backup::run(tail);
     }

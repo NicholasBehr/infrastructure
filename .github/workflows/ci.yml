@@ -82,7 +82,7 @@ jobs:
           git archive HEAD | tar -x -C "$src"
           cd "$src"
           nix run --no-update-lock-file path:.#formatter.x86_64-linux -- --check flake.nix inventory/*.nix lib/*.nix systems/*.nix packages/*.nix packages/*/*.nix tests/*.nix tests/deployment-contract/*.nix
-          nix run --no-update-lock-file path:.#infra-test -- local versions inventory targets install bootstrap admin lifecycle fleet publisher
+          nix run --no-update-lock-file path:.#infra-test -- local versions inventory targets install bootstrap admin lifecycle fleet publisher publication
       - name: Verify isolated binary cache trust and reuse
         run: |
           set -euo pipefail

@@ -2,6 +2,7 @@
   rustPlatform,
   lib,
   openssh,
+  gitMinimal,
   age,
   borgbackup,
   fixture ? false,
@@ -26,6 +27,7 @@ rustPlatform.buildRustPackage (
     AGE_KEYGEN = "${age}/bin/age-keygen";
     SFTP = "${openssh}/bin/sftp";
     SSH_KEYGEN = openssh + "/bin/ssh-keygen";
+    FLEET_GIT = "${gitMinimal}/bin/git";
     buildFeatures =
       if nativeTest then
         [ "native-test" ]

@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 #[derive(Deserialize)]
-struct Runtime {
+pub(super) struct Runtime {
     schema: u32,
     project: String,
     id: String,
@@ -40,7 +40,7 @@ struct Volume {
 }
 
 impl Runtime {
-    fn projection(&self) -> Result<Plan> {
+    pub(super) fn projection(&self) -> Result<Plan> {
         let mut names = BTreeSet::new();
         let mut guests = BTreeMap::new();
         for (id, g) in &self.guests {
@@ -445,4 +445,15 @@ fn observation_boundaries() -> Result<()> {
     runtime.guests.clear();
     assert_eq!(observe(&runtime, &items)?["first"], "orphan");
     Ok(())
+}
+
+#[cfg(feature = "fleet")]
+pub(super) fn observations(
+    runtime: &Value,
+    rows: &[Value],
+) -> Result<BTreeMap<String, &'static str>> {
+    observe(
+        &serde_json::from_value(runtime.clone())?,
+        &decode::<Vec<Instance>>(&encode(&rows)?)?,
+    )
 }

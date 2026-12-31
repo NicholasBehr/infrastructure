@@ -43,6 +43,7 @@ in
       || (
         builtins.elem member sources
         && lib.hasPrefix "${member}/src" rel
+        && (name != "provision" || !(lib.hasPrefix "provision/src/fleet" rel))
         && (lab || !(lib.hasPrefix "provision/src/reconcile/executor" rel))
       );
   };

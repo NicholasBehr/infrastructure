@@ -1,5 +1,8 @@
 """Disposable test fixture shared by all native scenarios. Requires infra-test."""
 import contextlib
+import hashlib
+import tarfile
+import publication
 import json
 import os
 from pathlib import Path
@@ -163,7 +166,48 @@ INSIDE = "incus exec local:demo --project test -T -- /run/current-system/sw/bin/
 HASH = INSIDE+"sha256sum /persist/kept /data/kept"
 
 
-def qualify(vm, plan, inventory, admin, provision, runner, receipt, wrapper, candidate=None):
+def signed_fleet(vm, inventory, host, admin, runner, receipt, candidate, git):
+    # Independent pins and a Git mirror. No signer enters the isolated machine.
+    installation = hashlib.sha256(vm.guest("cat /var/lib/host-provision/keys/reader.pub")).hexdigest()
+    repository = json.loads(Path("source.bindings").read_bytes())["deployments"][0]["repository_id"]
+    public = Path("provider/authorized_keys").read_bytes().splitlines()[-1].split()[-2:]
+    assert public[0] == b"ssh-ed25519"
+    writer = hashlib.sha256(b" ".join(public)).hexdigest()
+    here = Path.cwd()
+    with tempfile.TemporaryDirectory() as work:
+        os.chdir(work)
+        try:
+            _, doc, enroll, publish = publication.setup(admin+"/bin/infra",inventory,host,
+                receipt,candidate,git("HEAD^"),git("HEAD"),repository,writer,installation)
+            vm.guest("mkdir -m 700 /run/fleet-checkpoint")
+            for key in ("admin.pub","publisher.pub"):
+                vm.push(key,"/run/"+key)
+            def deliver():
+                generation, oid = publish().decode().split()
+                remote = "/run/mirror-"+generation
+                with tarfile.open("mirror.tar","w") as archive:
+                    archive.add("remote",arcname="remote")
+                vm.push("mirror.tar","/run/mirror.tar")
+                vm.guest(f"mkdir {remote}; tar -C {remote} -xf /run/mirror.tar")
+                cmd = f"{runner}/bin/infra-host fleet {remote}/remote /run/fleet-checkpoint"
+                if generation=="1":
+                    cmd += f" vm {installation} /run/admin.pub /run/publisher.pub 1 {oid}"
+                result = json.loads(vm.guest(cmd))
+                assert result["generation"] == int(generation)
+                return result["guests"]["demo"]["plan"]
+            plan = deliver()
+            assert plan["action"] == "upgrade" and plan["selected"]["image"] == json.loads(
+                Path(candidate).read_bytes())["incusFingerprint"], plan
+            doc["catalog"]["reference"]["withdrawn"]=[plan["selected"]["image"]]
+            assert deliver()["action"] == "current"
+            doc["enrollments"]["demo"]=enroll("demo","2","revoked")
+            assert deliver()["action"] == "blocked"
+            print("native fleet selection, withdrawal and enrollment revocation passed", flush=True)
+        finally:
+            os.chdir(here)
+
+
+def qualify(vm, plan, inventory, host, admin, provision, runner, receipt, wrapper, candidate=None):
     os.environ["PATH"] = f"{admin}/bin:{provision}/bin:"+os.environ["PATH"]
     image = json.loads(Path(receipt).read_bytes())
     vm.tools(runner)
@@ -209,6 +253,7 @@ def qualify(vm, plan, inventory, admin, provision, runner, receipt, wrapper, can
         vm.wait(INSIDE+"systemctl is-active reference.service")
         contract("select", "--runner", runner+"/bin/lifecycle", "--check", candidate,
                  "--candidate-revision", git("HEAD"), "--tree", git("HEAD^{tree}"))
+        signed_fleet(vm, inventory, host, admin, runner, receipt, candidate, git)
     contract("withdraw")
     if candidate:
         denied = subprocess.run(["incus", "exec", vm.vm, *TEST, "--", runner+"/bin/lifecycle",
@@ -230,4 +275,4 @@ if __name__ == "__main__":
         os.chdir(scratch)
         vm.install(plan["install"])
         if scenario != "install":
-            qualify(vm, plan, inventory, *tools)
+            qualify(vm, plan, inventory, host, *tools)

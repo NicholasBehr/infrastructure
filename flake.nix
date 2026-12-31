@@ -3,7 +3,7 @@
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
 
   outputs =
-    { nixpkgs, ... }:
+    { self, nixpkgs, ... }:
     let
       inherit (nixpkgs) lib;
       pkgs = nixpkgs.legacyPackages.x86_64-linux;
@@ -110,6 +110,10 @@
         ) builds.contracts
         // {
           fleet = import ./tests/fleet.nix { inherit pkgs admin provision; };
+          publication = import ./tests/publication.nix {
+            inherit pkgs admin;
+            inventory = self.lib.labInventory;
+          };
           lifecycle = lifecycleCheck;
           publisher =
             let

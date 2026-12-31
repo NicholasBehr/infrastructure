@@ -9,6 +9,9 @@ See the [delivery plan](ROADMAP.md) and [acceptance evidence](ACCEPTANCE.md) for
 
 ## Operating model
 
+The [signed fleet rehearsal](FLEET.md) exercises the replacement publication
+protocol in isolation. The installed bootstrap still uses the paired test protocol.
+
 Git owns non-secret desired state. [The lab inventory](inventory/lab.nix)
 is compiled once into installation, runtime and provisioning views.
 Instance UUIDs, ZFS GUIDs, encryption keys, incident markers and observed

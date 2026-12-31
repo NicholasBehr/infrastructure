@@ -635,3 +635,11 @@ fn finish(pending: &Path) -> Result<()> {
     File::open(journals())?.sync_all()?;
     Ok(())
 }
+
+#[cfg(feature = "native-test")]
+pub(super) fn verify_writer(scope: &Scope, expected: &str) -> Result<()> {
+    let (registry, _) = supplied()?;
+    require!(registry.endpoint.paired, "unpaired writer");
+    let repo = repository::Repository::open(scope, &registry.endpoint)?;
+    repo.verify_writer(expected)
+}

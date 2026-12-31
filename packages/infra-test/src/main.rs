@@ -17,6 +17,7 @@ const CHECKS: &[&str] = &[
     "lifecycle",
     "fleet",
     "publisher",
+    "publication",
     "artifact-incus",
     "artifact-gateway",
     "artifact-reference",
@@ -70,7 +71,7 @@ fn native(scenario: &str) -> Result<()> {
     let plan = scratch.path().join("inventory.json");
     fs::write(&plan, inventory)?;
     let mut cmd = Command::new(env!("PYTHON"));
-    cmd.args(["tests/native.py", scenario])
+    cmd.args(["-B", "tests/native.py", scenario])
         .arg(&plan)
         .arg(check("artifact-incus")?);
     if scenario != "install" {

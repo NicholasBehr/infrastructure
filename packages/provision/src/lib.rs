@@ -23,11 +23,13 @@ macro_rules! check {
         }
     };
 }
-macro_rules! record {($vis:vis $name:ident {$($k:ident:$v:ty),* $(,)?})=>{
+macro_rules! record {($vis:vis $name:ident {$( $(#[$attr:meta])* $k:ident:$v:ty),* $(,)?})=>{
 #[derive(Deserialize,Serialize,PartialEq)]
 #[serde(deny_unknown_fields)]
-$vis struct $name {$($vis $k:$v),*}
+$vis struct $name {$( $(#[$attr])* $vis $k:$v),*}
 }}
+#[cfg(feature = "fleet")]
+pub mod fleet;
 mod publish;
 mod reconcile;
 mod sftp;
