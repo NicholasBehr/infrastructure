@@ -682,7 +682,10 @@ def trial(fault, inspection=None):
         pins=base/"etc/infrastructure/lifecycle"
         pins.mkdir(parents=True)
         (pins.parent/"identity").write_text("prod metal incus host -")
+        # The five-minute grant belongs to this trial, not the entire CI suite.
+        now=int(time.time())
         request=copy.deepcopy(plan)
+        request.update(issued=now-1,expires=now+300)
         if inspection is not None:
             request["after"].update(image=inspection["incusFingerprint"],revision=inspection["revision"])
         if fault=="downgrade":
