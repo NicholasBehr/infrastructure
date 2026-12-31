@@ -188,9 +188,13 @@ bundle cannot re-enable a moved guest. Exercise synthetic storage first.
   privileged tests separate from untrusted PR code. Promote the tested outputs
   by digest rather than rebuilding them. Publish signed closure paths, artifact
   hashes, compatibility policy and immutable release history from protected CI.
-- [ ] Support one release stream with manual, patch and minor eligibility. Require
-  explicit migration approval for major and cross-repository transitions. Support
-  holds and rollback to a specific recovery pair without an automatic re-upgrade.
+- [x] Exercise manual, patch and minor admission on signed upgrade plans.
+  Block major and cross-repository transitions. Support a durable local
+  upgrade hold while allowing scheduled backups on healthy deployments.
+- [ ] Select eligible versions from one verified release stream. Require
+  explicit migration approval for major and cross-repository transitions.
+  Preserve holds across replacement and roll back to a selected recovery
+  pair without an automatic re-upgrade.
 
 **Exit gate** — Trace a deployed fingerprint to a tested artifact and commit.
 Reject unsigned, stale and mismatched artifacts. A failed build cannot advance

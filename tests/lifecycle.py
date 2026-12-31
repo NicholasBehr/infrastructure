@@ -248,6 +248,14 @@ def approve_inventory(base, etc, namespace="infrastructure-test-backup-v1"):
         ["ssh-keygen","-Y","sign","-q","-f",base/"signer","-n",namespace,"-"],
         input=body))
 
+def control(base, action, expected, deployment="demo"):
+    result=subprocess.run([binary,action,deployment], env=dict(os.environ,FIXTURE_ROOT=str(base)),
+                          capture_output=True,text=True,timeout=10)
+    if expected is None:
+        assert result.returncode != 0, action
+    else:
+        assert result.returncode == 0 and json.loads(result.stdout) is expected, result.stderr
+
 def verify_backup(base,commands,request,borg,apply):
     runner=commands/"backup-guests"
     def capture(ok,*args):
@@ -319,8 +327,32 @@ def verify_backup(base,commands,request,borg,apply):
         capture(False)
     assert "incus stop" not in (base/"calls").read_text()
     credential.write_text(json.dumps(original_writer))
+    control(base,"hold",True)
+    control(base,"hold",True)
+    control(base,"held",True)
+    control(base,"held",False,"sibling")
+    state_dir=base/"var/lib/infrastructure-lifecycle/demo"
+    assert not (state_dir.parent/"sibling").exists()
+    fd=os.open(state_dir,os.O_RDONLY)
+    try:
+        fcntl.flock(fd,fcntl.LOCK_EX)
+        control(base,"unhold",None)
+    finally:
+        os.close(fd)
+    previous=(base/"calls").read_bytes()
+    apply(False)
+    assert not (state_dir/"current.json").exists() and (base/"calls").read_bytes()==previous
     capture(True,"capture-due")
     capture(True,"capture-due")
+    control(base,"held",True)
+    control(base,"unhold",False)
+    control(base,"unhold",False)
+    (state_dir/"hold").symlink_to("missing")
+    control(base,"held",None)
+    control(base,"unhold",None)
+    apply(False)
+    assert not (state_dir/"current.json").exists()
+    (state_dir/"hold").unlink()
     apply(True)
     j=json.loads((base/"var/lib/infrastructure-lifecycle/demo/current.json").read_text())
     assert j["phase"]=="Committed" and j["pre"]!=j["post"]
@@ -422,6 +454,14 @@ def trial(fault):
         request=copy.deepcopy(plan)
         if fault=="downgrade":
             request["after"]["version"]="0.9.1"
+        if fault in ("major","minor-denied","minor-allowed"):
+            request["after"]["version"]="2.0.0" if fault=="major" else "1.1.0"
+            if fault!="minor-denied":
+                request["upgrade"]="minor"
+        if fault=="manual":
+            request["upgrade"]="manual"
+        if fault=="legacy":
+            request["repository"]="NicholasBehr/incus-lab"
         if fault=="expired":
             request.update(issued=now-500,expires=now-100)
         if fault=="test-scope":
@@ -441,7 +481,7 @@ def trial(fault):
         cfg={"volatile.uuid":plan["uuid"],"volatile.base_image":request["before"]["image"],
              "user.service.revision":plan["before"]["revision"],"user.infrastructure.version":"1.0.0",
              "user.infrastructure.host":"metal","user.infrastructure.deployment":"demo",
-             "user.infrastructure.service":"reference","user.infrastructure.upgrade":"patch",
+             "user.infrastructure.service":"reference","user.infrastructure.upgrade":request["upgrade"],
              "user.service.data-backup":"false","limits.cpu":"1","limits.memory":"512MiB","boot.autostart":"true"}
         disks={"root":dict(type="disk",path="/",pool="fast",size="4096MiB"),
                "eth0":dict(type="nic",network="br0",name="eth0")}
@@ -457,14 +497,20 @@ def trial(fault):
                 raise AssertionError((fault,out.stdout,out.stderr))
         if fault=="real-borg":
             return verify_backup(base,commands,request,borg,apply)
-        apply(fault=="ok")
+        apply(fault in ("ok","minor-allowed"))
         status=lambda:json.loads((base/"state").read_text())
         journal=lambda:json.loads((base/"var/lib/infrastructure-lifecycle/demo/current.json").read_text())
-        if fault in ("tamper","expired","test-scope","downgrade"):
+        if fault in ("tamper","expired","test-scope","downgrade","legacy","manual","major","minor-denied"):
             assert not (base/"calls").exists()
         elif fault in ("root-snapshot","backup-failure","shared","incomplete","ephemeral","no-receipt","no-lock"):
             assert status()==row
+            if fault=="backup-failure":
+                control(base,"hold",True)
+                previous=(base/"calls").read_bytes()
+                apply(False)
+                assert journal()["phase"]=="PreBackup" and (base/"calls").read_bytes()==previous
         elif fault=="post-failure":
+            control(base,"hold",True)
             assert journal()["phase"]=="PostBackup" and "eth0" not in status()["devices"]
             (base/"fault").write_text("ok")
             request["expires"]+=100
@@ -477,7 +523,8 @@ def trial(fault):
             apply(True)
             assert journal()["phase"]=="Committed"
             assert (base/"calls").read_text().count("incus rebuild")==1
-        elif fault=="ok":
+            control(base,"held",True)
+        elif fault in ("ok","minor-allowed"):
             assert status()["status"]=="Running" and "eth0" in status()["devices"]
             assert journal()["phase"]=="Committed" and journal()["snapshots"]=={"persist":11,"data":12}
             calls=(base/"calls").read_text()
@@ -502,7 +549,7 @@ if len(sys.argv)>2:
     runpy.run_path(sys.argv[2])["exercise"](Path(binary).with_name("backup-guests"),script,plan,approve_inventory)
     sys.exit(0)
 
-for case in ("real-borg","ok","root-snapshot","tamper","expired","test-scope","downgrade","ephemeral","shared","backup-failure",
+for case in ("real-borg","ok","manual","legacy","major","minor-denied","minor-allowed","root-snapshot","tamper","expired","test-scope","downgrade","ephemeral","shared","backup-failure",
              "no-lock","no-receipt","incomplete","crash","unhealthy","newer-snapshot","replaced",
              "wrong-image","post-failure","after-release","runner-finalize"):
     trial(case)

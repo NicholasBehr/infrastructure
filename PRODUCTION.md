@@ -55,6 +55,30 @@ of offsite capture. The executor validates the actual guest, labels, disks,
 mounts, exclusive use, dataset GUIDs and root snapshot inventory. It rejects
 unexpected devices. It does not import images or change resource allocations.
 
+## Local upgrade hold
+
+Run `lifecycle hold DEPLOYMENT` on the owning host before maintenance or
+a planned restore. Check `lifecycle held DEPLOYMENT` for a JSON boolean.
+Use `lifecycle unhold DEPLOYMENT` after checking the desired version and
+recovery state. The two changes are idempotent and return the resulting
+boolean. They require host administrator access and work without a live
+release approval. Clearing a hold grants no upgrade authority.
+
+Hold changes take the deployment lock without waiting. A busy result
+means the change did not take effect. Inspect the active operation before
+retrying. A successful hold blocks new upgrades and PreBackup retries
+before any guest commands. An isolated PostBackup operation can finish
+under its existing approval and health checks. Incident handling and
+committed generation replay are unchanged. A hold does not cancel a
+running operation or disable scheduled backups on a healthy deployment.
+An unresolved journal still blocks normal backups.
+
+The marker is an empty directory at
+`/var/lib/infrastructure-lifecycle/DEPLOYMENT/hold`. The marker survives
+a reboot on persistent storage. Reapply holds on replacement hosts before
+enabling reconciliation. This local control does not protect a deployment
+that moves to a different host or loses its state directory.
+
 ## Recovery and release
 
 1. `lifecycle apply DEPLOYMENT` locks the deployment. During PreBackup the

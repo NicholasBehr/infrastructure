@@ -760,3 +760,23 @@ The reference fingerprint matched the earlier paired reboot drill. Local
 execution of the summary step rejected a crossed target, mismatched commit
 and missing fingerprint. This check inspected the current host media
 offline. It did not boot either ISO or sign or promote any artifact.
+
+## Upgrade holds and release eligibility
+
+All four hosted checks passed on `7752b2a`. The subsequent local lifecycle
+check used disposable dual signatures. A patch upgrade succeeded. A minor
+upgrade succeeded under minor policy and failed under patch policy. Manual
+policy, major upgrade, downgrade and the legacy repository were rejected
+before guest commands.
+
+The fixture applied a hold twice, queried a sibling without creating
+state, rejected a concurrent unhold under the deployment lock and refused
+a dangling hold symlink. While held, a fresh upgrade created no operation
+journal and issued no guest commands. Scheduled capture still succeeded
+against local encrypted Borg. Removing the hold twice allowed the approved
+upgrade. A hold blocked a PreBackup retry. A PostBackup retry completed
+under renewed signatures with exactly one rebuild and retained the hold.
+
+These tests use simulated Incus and ZFS. They exercise local admission
+for a specific transition. Release selection, replacement-host hold
+transfer and production activation remain outside this gate.

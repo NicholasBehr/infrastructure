@@ -93,6 +93,52 @@ struct Journal {
     post: Option<String>,
     snapshots: BTreeMap<String, u64>,
 }
+// The deployment directory lock serializes admission with hold changes.
+fn held(dir: &Path) -> Result<bool> {
+    match dir.join("hold").symlink_metadata() {
+        Ok(meta) if meta.is_dir() => Ok(true),
+        Ok(_) => Err("invalid deployment hold".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn prepare_directory(dir: &Path) -> Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    let meta = dir.symlink_metadata()?;
+    require!(
+        meta.is_dir()
+            && meta.uid() == fs::metadata("/proc/self")?.uid()
+            && meta.mode() & 0o077 == 0,
+        "unsafe lifecycle state directory"
+    );
+    Ok(())
+}
+
+fn control(dir: &Path, action: &str) -> Result<()> {
+    if action == "held" {
+        println!("{}", held(dir)?);
+        return Ok(());
+    }
+    prepare_directory(dir)?;
+    let lock = File::open(dir)?;
+    lock.try_lock()?;
+    let current = held(dir)?;
+    match action {
+        "hold" if !current => fs::create_dir(dir.join("hold"))?,
+        "unhold" if current => fs::remove_dir(dir.join("hold"))?,
+        "hold" | "unhold" => (),
+        _ => return Err("invalid hold command".into()),
+    }
+    lock.sync_all()?;
+    File::open(dir.parent().ok_or("missing state parent")?)?.sync_all()?;
+    println!("{}", held(dir)?);
+    Ok(())
+}
+
 struct Run {
     plan: Plan,
     binding: String,
@@ -137,7 +183,12 @@ impl Run {
                         println!("already committed");
                         return Ok(());
                     }
-                    Phase::PreBackup | Phase::PostBackup => j.phase,
+                    Phase::PreBackup => {
+                        require!(!held(&self.dir)?, "deployment on hold");
+                        j.phase
+                    }
+                    // A hold must not strand a guest already isolated for verification.
+                    Phase::PostBackup => j.phase,
                     _ => {
                         return Err(
                             "interrupted lifecycle operation requires operator inspection".into(),
@@ -150,6 +201,7 @@ impl Run {
                     old.is_none_or(|j| j.generation < p.generation && j.phase == Phase::Committed),
                     "rollback or unresolved operation"
                 );
+                require!(!held(&self.dir)?, "deployment on hold");
                 p.check(&p.before, State::Online)?;
                 let mut j = Journal {
                     generation: p.generation,
@@ -257,6 +309,7 @@ impl Run {
         }
         require!(j.phase == Phase::PreBackup, "wrong upgrade phase");
         p.check(&p.before, State::Online)?;
+        require!(!held(&self.dir)?, "deployment on hold");
         j.pre = Some(point);
         self.persist(&mut j, Phase::Fencing)?;
         p.fence()?;
@@ -326,8 +379,10 @@ fn main() -> Result<()> {
         return backup::run(&words);
     }
     let (action, id) = match words.as_slice() {
-        ["apply" | "status", id] | ["_rotate" | "_release", id, _] => (words[0], *id),
-        _ => return Err("usage: lifecycle apply|status DEPLOYMENT".into()),
+        ["apply" | "status" | "hold" | "unhold" | "held", id] | ["_rotate" | "_release", id, _] => {
+            (words[0], *id)
+        }
+        _ => return Err("usage: lifecycle apply|status|hold|unhold|held DEPLOYMENT".into()),
     };
     require!(name(id), "invalid deployment name");
     let dir = root().join("var/lib/infrastructure-lifecycle").join(id);
@@ -336,15 +391,11 @@ fn main() -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&j)?);
         return Ok(());
     }
+    if matches!(action, "hold" | "unhold" | "held") {
+        return control(&dir, action);
+    }
     let (plan, binding) = authorize(id)?;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)?;
-    require!(
-        dir.symlink_metadata()?.is_dir() && dir.metadata()?.permissions().mode() & 0o077 == 0,
-        "unsafe lifecycle state directory"
-    );
+    prepare_directory(&dir)?;
     let run = Run { plan, binding, dir };
     if action == "apply" {
         return run.apply();
