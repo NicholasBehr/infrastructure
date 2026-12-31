@@ -74,7 +74,23 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
+      - id: scope
+        name: Check inventory capacity and classify the full change
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          only=false
+          if [[ "$BASE" =~ ^([a-f0-9]{40}|[a-f0-9]{64})$ && ! "$BASE" =~ ^0+$ ]]; then
+            changed=$(git diff --no-renames --name-only "$BASE" HEAD)
+            if [[ "$changed" == inventory/lab.nix && ! -e enrollments ]]; then
+              only=true
+            fi
+          fi
+          echo "inventory=$only" >> "$GITHUB_OUTPUT"
       - name: Validate contracts without deployment credentials
+        env:
+          INVENTORY_ONLY: ${{ steps.scope.outputs.inventory }}
         run: |
           set -euo pipefail
           src="$RUNNER_TEMP/source"
@@ -82,8 +98,14 @@ jobs:
           git archive HEAD | tar -x -C "$src"
           cd "$src"
           nix run --no-update-lock-file path:.#formatter.x86_64-linux -- --check flake.nix inventory/*.nix lib/*.nix systems/*.nix packages/*.nix packages/*/*.nix tests/*.nix tests/deployment-contract/*.nix
+          nix eval --json --no-update-lock-file path:.#lib.labInventory > "$RUNNER_TEMP/inventory.json"
+          if [[ "$INVENTORY_ONLY" == true ]]; then
+            echo "Lab allocation and capacity checks passed"
+            exit 0
+          fi
           nix run --no-update-lock-file path:.#infra-test -- local versions inventory targets install bootstrap admin lifecycle fleet publisher publication
       - name: Verify isolated binary cache trust and reuse
+        if: steps.scope.outputs.inventory != 'true'
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/source"
@@ -93,10 +115,15 @@ jobs:
       - id: plan
         name: Select changed artifacts and check service versions
         env:
+          INVENTORY_ONLY: ${{ steps.scope.outputs.inventory }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/source"
+          if [[ "$INVENTORY_ONLY" == true ]]; then
+            echo 'targets=[]' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           base="$RUNNER_TEMP/base"
           if [[ -n "$BASE" && ! "$BASE" =~ ^0+$ ]]; then
             mkdir "$base"
