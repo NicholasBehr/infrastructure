@@ -29,30 +29,27 @@ def simulate():
     logs = Path("calls")
     with logs.open("a") as f:
         print(tool, *args, file=f)
-    if tool == "backup-guests":
+    if tool == "mock-capture":
+        assert args == ["demo"]
         backup = Path("var/lib/incus-backup/journals")
-        backup.mkdir(parents=True, exist_ok=True)
         post = cfg["volatile.base_image"] == plan["after"]["image"]
-        digest = ("b" if post else "a")*64
-        if args[0] == "rotation-capture":
-            assert args[1:] == ["demo"]
-            if post:
-                assert "eth0" not in devices and row["status"] == "Running"
-            if not post and fault=="withdraw-capture":
-                replace_stream()
-            if not post and fault=="lost-checkpoint":
-                journal.with_name("releases.json").unlink()
-            if fault == ("post-failure" if post else "backup-failure"):
-                sys.exit(1)
-            if fault!="empty-receipt":
-                print(digest)
-            if fault=="multiple-receipts":
-                print(digest)
-            return
-        assert args[:4] == ["with-lock","--wait","--require-backup","demo"]
-        assert int(args[4]) > 0 and args[5] == digest and args[6] == "--"
-        if fault == "no-receipt":
+        if post:
+            assert "eth0" not in devices and row["status"] == "Running"
+        if not post and fault=="withdraw-capture" and Path("next").exists():
+            replace_stream()
+        if not post and fault=="lost-grant":
+            journal.with_name("grant.json").unlink()
+        if not post and fault=="lost-checkpoint":
+            journal.with_name("releases.json").unlink()
+        if fault == ("post-failure" if post else "backup-failure"):
             sys.exit(1)
+        with (backup/"demo.lock").open("a+") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                raise AssertionError("capture missing instance lock")
         point = "backup-guests-" + ("2" if post else "1")
         snapshots = [{"pool":v["pool"],"volume":"demo-"+r,"snapshot":point}
                      for r,v in plan["volumes"].items() if v["backup"]]
@@ -67,17 +64,26 @@ def simulate():
             receipt["binding"]["image"]=plan["before"]["image"]
         directory = backup / ("prod-demo-" + point)
         directory.mkdir(exist_ok=True)
-        (directory / "state.json").write_text(json.dumps(receipt))
-        with (backup / "demo.lock").open("a+") as lock:
-            if fault != "no-lock":
-                fcntl.flock(lock, fcntl.LOCK_EX)
-            if not post and fault=="withdraw-locked":
-                replace_stream()
-            child = subprocess.run(args[7:], pass_fds=(lock.fileno(),),
-                                   env=dict(os.environ, INCUS_BACKUP_RECOVERY_POINT=point))
-            if post and fault=="runner-finalize" and child.returncode==0:
-                sys.exit(1)
-            sys.exit(child.returncode)
+        scope = {k:v for k,v in plan.items() if k not in ("generation","issued","expires","before","after")}
+        receipt.update(scope=scope,release=plan["after" if post else "before"],rotation=True,
+                       isolated=post,transition=json.loads(journal.read_text())["binding"],
+                       since=str(time.time_ns()),manifest_sha256="c"*64)
+        if fault=="wrong-binding":
+            receipt["transition"]="0"*64
+        if fault=="stale":
+            receipt["since"]="1"
+        raw=json.dumps(receipt).encode()
+        if fault!="no-receipt":
+            (directory / "state.json").write_bytes(raw+(b" " if fault=="changed-receipt" else b""))
+        (backup/"demo.latest").write_text(json.dumps(point))
+        digest=hashlib.sha256(raw).hexdigest()
+        if fault!="empty-receipt":
+            print(digest)
+        if fault=="multiple-receipts":
+            print(digest)
+        return
+    if fault=="withdraw-locked" and Path("var/lib/incus-backup/journals/demo.pending").exists() and Path("next").exists():
+        replace_stream()
     if tool == "zfs":
         dataset = args[-1]
         if args[-2]=="encryption":
@@ -195,6 +201,8 @@ def simulate():
     else:
         raise AssertionError(args)
     if args[0] in ("start","stop","config","rebuild"):
+        if deployment=="demo" and fault=="runner-finalize" and args[0]=="config" and "boot.autostart=true" in args:
+            Path("var/lib/incus-backup/journals/demo.pending").unlink()
         row["devices"]=devices
         row["config"]=cfg
         state.write_text(json.dumps(row))
@@ -202,7 +210,7 @@ def simulate():
                 (fault=="attach-release" and args[:3]==["config","device","add"])):
             sys.exit(1)
 
-if Path(sys.argv[0]).name in ("incus","backup-guests","zfs"):
+if Path(sys.argv[0]).name in ("incus","mock-capture","zfs"):
     simulate()
     sys.exit(0)
 
@@ -257,7 +265,6 @@ def repository(base,request,commands):
     writer.parent.mkdir(mode=0o700)
     writer.write_text(json.dumps(payload))
     writer.chmod(0o600)
-    (commands/"backup-guests").unlink()
     (commands/"backup-guests").symlink_to(Path(binary).with_name("backup-guests"))
     return borg
 
@@ -379,13 +386,16 @@ def cancel(base, binding, success):
                           env=dict(os.environ,FIXTURE_ROOT=str(base)),capture_output=True,text=True,timeout=15)
     assert (result.returncode==0)==success,result.stderr
 
-def sign_transition(pins, request):
-    body=json.dumps(request).encode()
-    (pins/"demo.json").write_bytes(body)
-    for role in ("admin","publisher"):
-        proof=subprocess.check_output(["ssh-keygen","-Y","sign","-q","-f",pins/role,
-            "-n",f"infrastructure-prod-{role}-upgrade-v1","-"],input=body)
-        (pins/f"demo.{role}.sig").write_bytes(proof)
+def sign_grant(pins, request, enabled=True):
+    # Simulator input is never consulted by the lifecycle executable.
+    (pins/"demo.json").write_text(json.dumps(request))
+    scope={k:v for k,v in request.items() if k not in ("generation","issued","expires","before","after")}
+    body=json.dumps(dict(scope=scope,revision=request["generation"],issued=request["issued"],
+                         expires=request["expires"],enabled=enabled)).encode()
+    (pins/"demo.grant").write_bytes(body)
+    proof=subprocess.check_output(["ssh-keygen","-Y","sign","-q","-f",pins/"admin",
+        "-n","infrastructure-test-deployment-v1","-"],input=body)
+    (pins/"demo.grant.sig").write_bytes(proof)
 
 def interrupted_prebackup(base, request, credential, apply, capture):
     pins=base/"etc/infrastructure/lifecycle"
@@ -393,7 +403,7 @@ def interrupted_prebackup(base, request, credential, apply, capture):
     journals=base/"var/lib/incus-backup/journals"
     current=state_dir/"current.json"
     earlier=dict(request,generation=request["generation"]-1)
-    sign_transition(pins,earlier)
+    sign_grant(pins,earlier)
     saved=credential.read_bytes()
     credential.unlink()
     apply(False)
@@ -420,10 +430,11 @@ def interrupted_prebackup(base, request, credential, apply, capture):
     state.write_text(json.dumps(row))
     cancel(base,binding,False)
     state.write_bytes(saved)
-    sign_transition(pins,request)
+    sign_grant(pins,dict(earlier,upgrade="minor"))
     cancel(base,binding,False)
     assert current.read_bytes()==original
-    sign_transition(pins,dict(earlier,issued=now-600,expires=now-100))
+    sign_grant(pins,earlier)
+    control(base,"hold",True)
     apply(False)
     control(base,"hold",True)
     cancel(base,binding,True)
@@ -431,10 +442,10 @@ def interrupted_prebackup(base, request, credential, apply, capture):
     assert state.read_bytes()==saved and "incus stop" not in (base/"calls").read_text()
     control(base,"held",True)
     control(base,"unhold",False)
-    sign_transition(pins,earlier)
+    sign_grant(pins,earlier)
     apply(False)
     assert json.loads(current.read_bytes())["phase"]=="Cancelled"
-    sign_transition(pins,request)
+    sign_grant(pins,request)
     control(base,"hold",True)
     print("pre-backup cancellation and generation replay checks passed",flush=True)
 
@@ -510,6 +521,7 @@ def verify_backup(base,commands,request,borg,apply):
     assert "incus stop" not in (base/"calls").read_text()
     credential.write_text(json.dumps(original_writer))
     selection(base,request)
+    sign_grant(base/"etc/infrastructure/lifecycle",dict(request,generation=request["generation"]-1))
     control(base,"hold",True)
     control(base,"hold",True)
     control(base,"held",True)
@@ -567,17 +579,14 @@ def verify_backup(base,commands,request,borg,apply):
         return (journals/("prod-demo-"+j[phase])/"state.json").read_bytes()
     pre,post=(receipt_bytes(phase) for phase in ("pre","post"))
     assert all(json.loads(raw)["transition"]==j["binding"] for raw in (pre,post))
-    def reject_handoff(raw,binding,message):
-        out=subprocess.run([runner,"with-lock","--wait","--require-backup","demo","1",
-                            hashlib.sha256(raw).hexdigest(),"--",binary,"_release","demo",binding],
-                           env=dict(os.environ,FIXTURE_ROOT=str(base)),timeout=30,capture_output=True,text=True)
-        assert out.returncode and message in out.stderr,out.stderr
-        assert not (journals/"demo.pending").exists()
-    reject_handoff(pre,j["binding"],"capture receipt changed")
-    reject_handoff(post+b" ",j["binding"],"capture receipt changed")
-    reject_handoff(post,"0"*64,"wrong capture binding")
-    reject_handoff(post,j["binding"],"stale or mismatched recovery point")
-    print("locked rotation receipt, transition binding and isolation checks passed",flush=True)
+    # No public command or inherited lock can dispatch a lifecycle worker.
+    for cmd in ([runner,"with-lock","--wait","--require-backup","demo","1",
+                 hashlib.sha256(post).hexdigest(),"--",binary,"_release","demo",j["binding"]],
+                [runner,"rotation-capture","demo"], [binary,"_rotate","demo",j["binding"]],
+                [binary,"_release","demo",j["binding"]]):
+        out=subprocess.run(cmd,env=dict(os.environ,FIXTURE_ROOT=str(base)),capture_output=True,timeout=15)
+        assert out.returncode and not (journals/"demo.pending").exists()
+    print("typed rotation and retired worker commands passed",flush=True)
     repo="deployments/demo/repository"
     archives=json.loads(borg("list","--json",repo))["archives"]
     assert len(archives)==9 and any(a["name"]=="probe" for a in archives)
@@ -666,7 +675,9 @@ def trial(fault, inspection=None):
         base=Path(tmp)
         commands=base/"run/current-system/sw/bin"
         commands.mkdir(parents=True)
-        for name in ("backup-guests","incus","zfs"):
+        if fault!="real-borg":
+            (base/"mock-capture").touch()
+        for name in ("mock-capture","incus","zfs"):
             (commands/name).symlink_to(script)
         pins=base/"etc/infrastructure/lifecycle"
         pins.mkdir(parents=True)
@@ -692,7 +703,7 @@ def trial(fault, inspection=None):
             borg=repository(base,request,commands)
         for role in ("admin","publisher","builder"):
             subprocess.run(["ssh-keygen","-qt","ed25519","-N","","-f",pins/role],check=True)
-        sign_transition(pins,request)
+        sign_grant(pins,request)
         attest(pins,request["after"],fault,inspection)
         (pins.parent/"backup-admin.pub").write_bytes((pins/"admin.pub").read_bytes())
         def publish(path, record):
@@ -713,7 +724,7 @@ def trial(fault, inspection=None):
         if fault=="newer-fenced":
             publish(base/"next",dict(index,generation=2,releases=index["releases"]+[newer]))
         if fault=="tamper":
-            (pins/"demo.json").write_bytes(json.dumps(request).encode()+b" ")
+            (pins/"demo.grant").write_bytes((pins/"demo.grant").read_bytes()+b" ")
         cfg={"volatile.uuid":plan["uuid"],"volatile.base_image":request["before"]["image"],
              "user.service.revision":plan["before"]["revision"],"user.infrastructure.version":"1.0.0",
              "user.infrastructure.host":"metal","user.infrastructure.deployment":"demo",
@@ -731,18 +742,30 @@ def trial(fault, inspection=None):
             out=subprocess.run([binary,"apply","demo"],env=dict(os.environ,FIXTURE_ROOT=tmp),capture_output=True,text=True)
             if (out.returncode==0)!=success:
                 raise AssertionError((fault,out.stdout,out.stderr))
+        if fault=="revoked-grant":
+            sign_grant(pins,dict(request,generation=6),enabled=False)
+            apply(False)
+            sign_grant(pins,request)
+            apply(False)
+            assert not (base/"calls").exists()
+            print("withdrawn grant replay refused",flush=True)
+            return
         if fault=="real-borg":
             return verify_backup(base,commands,request,borg,apply)
+        if fault=="ok":
+            # A host has no signing keys. Exercise the entire operation without them.
+            for key in ("admin","publisher","builder"):
+                (pins/key).unlink()
         apply(fault in ("ok","minor-allowed","newer-fenced"))
         status=lambda:json.loads((base/"state").read_text())
         journal=lambda:json.loads((base/"var/lib/infrastructure-lifecycle/demo/current.json").read_text())
         if fault.startswith("build-") or fault in ("unsigned-stream","superseded"):
-            assert not (base/"calls").exists()
+            assert "incus stop" not in ((base/"calls").read_text() if (base/"calls").exists() else "")
             assert not (base/"var/lib/infrastructure-lifecycle/demo/current.json").exists()
-        elif fault in ("withdraw-capture","withdraw-locked","lost-checkpoint","empty-receipt","multiple-receipts"):
+        elif fault in ("withdraw-capture","withdraw-locked","lost-checkpoint","lost-grant","empty-receipt","multiple-receipts"):
             assert status()==row and journal()["phase"]=="PreBackup"
             assert "incus stop" not in (base/"calls").read_text()
-            assert ("with-lock" in (base/"calls").read_text())==(fault=="withdraw-locked")
+            assert (base/"var/lib/incus-backup/journals/demo.pending").exists()==(fault=="withdraw-locked")
             apply(False)
             assert status()==row
         elif fault in ("withdraw-fenced","withdraw-release","lost-proof"):
@@ -751,8 +774,8 @@ def trial(fault, inspection=None):
             assert journal()["phase"]==("Releasing" if fault=="withdraw-release" else "Capturing")
             assert ("incus rebuild" in (base/"calls").read_text())==(fault=="withdraw-release")
         elif fault in ("tamper","expired","test-scope","downgrade","legacy","manual","major","minor-denied"):
-            assert not (base/"calls").exists()
-        elif fault in ("root-snapshot","backup-failure","shared","incomplete","ephemeral","no-receipt","no-lock"):
+            assert "incus stop" not in ((base/"calls").read_text() if (base/"calls").exists() else "")
+        elif fault in ("root-snapshot","backup-failure","shared","incomplete","ephemeral","no-receipt","wrong-binding","changed-receipt","stale"):
             assert status()==row
             if fault=="backup-failure":
                 control(base,"hold",True)
@@ -763,8 +786,7 @@ def trial(fault, inspection=None):
             control(base,"hold",True)
             assert journal()["phase"]=="PostBackup" and "eth0" not in status()["devices"]
             (base/"fault").write_text("ok")
-            request["expires"]+=100
-            sign_transition(pins,request)
+            # The same standing grant covers the retry without a signer.
             apply(True)
             assert journal()["phase"]=="Committed"
             assert (base/"calls").read_text().count("incus rebuild")==1
@@ -773,8 +795,9 @@ def trial(fault, inspection=None):
             assert status()["status"]=="Running" and "eth0" in status()["devices"]
             assert journal()["phase"]=="Committed" and journal()["snapshots"]=={"persist":11,"data":12}
             calls=(base/"calls").read_text()
-            apply(True)
-            assert (base/"calls").read_text()==calls
+            # A newer candidate now needs its own build evidence before a second upgrade.
+            apply(fault!="newer-fenced")
+            assert "incus stop" not in (base/"calls").read_text()[len(calls):]
         else:
             if fault=="after-release":
                 assert status()["status"]=="Stopped" and status()["config"]["boot.autostart"]=="false"
@@ -820,8 +843,8 @@ if len(sys.argv)>2:
     sys.exit(0)
 
 for case in ("empty-receipt","multiple-receipts","build-missing","build-publisher","build-overlap","build-foreign","build-revision",
-             "build-version","build-image","build-path","build-tamper","lost-proof","unsigned-stream","superseded","withdraw-capture","withdraw-locked","lost-checkpoint",
+             "build-version","build-image","build-path","build-tamper","lost-proof","unsigned-stream","superseded","withdraw-capture","withdraw-locked","lost-checkpoint","lost-grant",
              "withdraw-fenced","withdraw-release","newer-fenced","real-borg","ok","manual","legacy","major","minor-denied","minor-allowed","root-snapshot","tamper","expired","test-scope","downgrade","ephemeral","shared","backup-failure",
-             "no-lock","no-receipt","incomplete","crash","unhealthy","newer-snapshot","replaced",
+             "revoked-grant","wrong-binding","changed-receipt","stale","no-receipt","incomplete","crash","unhealthy","newer-snapshot","replaced",
              "wrong-image","post-failure","after-release","runner-finalize"):
     trial(case)

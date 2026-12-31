@@ -1,52 +1,67 @@
 # Production container upgrades
 
-The standalone Linux package `path:.#lifecycle` handles a patch or minor upgrade
+The Linux host package `path:.#lifecycle` handles a patch or minor upgrade
 of one enrolled, running container. It is disabled on all hosts. The host timer
 still reports decisions only. Initial deployment, host updates, major migrations,
 restore, and deletion are outside this command.
 
 ## Activation prerequisites
 
-Before enabling any caller, integrate the production approval publisher, qualify
+Before enabling any caller, integrate protected distribution, qualify
 the [host-local backup runner](BACKUPS.md), and qualify each service's offline health check.
 The existing test provisioning bundle cannot authorize an upgrade. No production
 signer, credential, backup registry or timer is installed by this package.
 
-The executor runs as root. It resolves Incus, ZFS and backup-guests from
+The executor runs as root. It resolves Incus and ZFS from
 `/run/current-system/sw/bin` with a clean environment and uses only the local
 Incus remote in project `prod`. Keep the client configuration, host identity,
 approvals and state on trusted, root-controlled paths. Keep lifecycle and
 backup journals on durable storage across reboots. After host replacement,
 re-enroll and reconcile retained recovery records before issuing new approvals.
 
-## Approval
+## Standing authority and local execution
 
-The host reads `/etc/infrastructure/identity` in the installed five-field format
-with prefix `prod HOST incus`. Under `/etc/infrastructure/lifecycle`, install
-distinct Ed25519 pins `admin.pub` and `publisher.pub`. Both roles sign the exact
-bytes of `DEPLOYMENT.json` with OpenSSH SSHSIG. The files are
-`DEPLOYMENT.admin.sig` and `DEPLOYMENT.publisher.sig`. The namespaces are
-`infrastructure-prod-admin-upgrade-v1` and
-`infrastructure-prod-publisher-upgrade-v1` respectively.
+Use `infra-host` for host operations. The `lifecycle` and `backup-guests`
+names are compatibility entry points. The service is disabled. Production
+pins, grant issuance, authenticated distribution and revocation latency
+still require qualification. The installed lab controller only observes.
 
-This is an interim two-signature gate for individual transitions. It requires
-both signers for each upgrade. Before autonomous rollout, bind the administrator's
-standing deployment policy and the publisher's release index to the same
-transition without giving the publisher authority to change deployment scope.
+The executor reads the installed five-field identity with prefix
+`prod HOST incus`. Under `/etc/infrastructure/lifecycle`, pin independent
+Ed25519 keys for the administrator, release publisher and builder.
+The administrator authorizes a placement once per grant revision.
+The publisher never signs individual host operations.
 
-The executable [synthetic example](tests/lifecycle.py) constructs the schema
-and signs it with disposable keys. All fields are required.
+The test suite constructs a standing permit in `DEPLOYMENT.grant` and
+a detached `DEPLOYMENT.grant.sig` over the exact file bytes. Use the
+SSHSIG namespace `infrastructure-test-deployment-v1` for fixtures.
+The disabled production package requires its own
+`infrastructure-prod-deployment-v1` domain. Backup signatures alone
+cannot grant mutation authority. The previous pair of upgrade
+signatures cannot grant access through this interface.
 
-| Fields | Meaning |
+| Field | Meaning |
 | --- | --- |
-| schema, project, repository | 1, prod, NicholasBehr/infrastructure |
-| host, service, deployment, instance, uuid | Installed host, service, deployment ID, Incus name and existing instance UUID |
-| service_id, repository_id | Escrowed backup identity and Borg repository ID in lowercase hex |
-| generation, issued, expires | Increasing generation and Unix seconds, valid for at most one hour |
-| network, cpu, memory_mib, root_mib | Managed eth0 network, CPU count, memory and fast root sizes |
-| upgrade | patch within one minor series or minor within one major series |
-| before, after | Each contains version, revision and full Incus image fingerprint in image |
-| volumes | Required persist and optional data, each with pool, guid, size_mib and backup |
+| scope | Exact enrolled deployment scope, including policy and measured identities |
+| revision | Positive administrator generation, strictly increasing for changes |
+| issued, expires | Unix seconds, at most 30 days apart |
+| enabled | False withdraws permission and advances the local replay floor |
+
+The scope carries the installed project, repository, host, deployment,
+service, instance, UUID, network, service and repository IDs, CPU,
+memory, root size, disk roles, pools, backup flags, quotas and GUIDs.
+The host compares it to the independently authenticated runtime and
+enrollment. Changing those constraints needs reauthorization. Versions,
+image IDs and per-operation choices have no place in this permit.
+
+The release catalog supplies the highest eligible candidate. The host
+derives the plan under its deployment lock, pins the before and after
+releases, grant revision, catalog generation and local generation in
+`current.json`, and verifies its digest on resume. A newer candidate
+cannot silently redirect an in-flight operation. A missing pinned plan
+in a legacy journal requires review. Preserve `grant.json` and
+`releases.json` with the journal. A host that loses trusted checkpoints
+must be re-enrolled before use.
 
 Both images must already be present and pinned. Use no profiles, one local
 eth0, and independent ZFS custom filesystem volumes named
@@ -93,7 +108,7 @@ history before further use. Checkpoints are local to each deployment.
 ### Mandatory release checks
 
 `apply` now requires the signed release stream in addition to the
-dual-signed plan. Installations with only a transition plan cannot start
+standing deployment grant. Installations with only a transition plan cannot start
 a new upgrade. The selector does not download images or grant execution
 authority. Both images must still be pinned in Incus. The stream binds
 version, revision and fingerprint. Both selection and execution require
@@ -106,7 +121,7 @@ separate signed build evidence for the candidate.
 | Before rebuild, after post-backup and before network release | The checkpoint still exists and the pinned target remains in history without withdrawal. |
 
 Each check reads and verifies the local signed stream again, enforces
-its lease and monotonic history, and checks the plan deadline. A newer
+its lease and monotonic history, and rechecks the active grant and inventory. A newer
 eligible version after fencing cannot redirect the operation or strand
 the guest by itself. Withdrawal is effective when observed locally.
 Distribution delay and changes after the final check are outside this
@@ -177,7 +192,7 @@ that moves to a different host or loses its state directory.
    executor checks both images while the runner captures a fresh recovery point.
    The old service can resume during upload. The offsite point predates final
    shutdown, so later writes may exist only in the local shutdown set.
-2. The runner invokes the worker under its exclusive lock. The worker verifies
+2. The same process retains the exclusive instance lock and verifies
    the receipt and live bindings, disables autostart, stops gracefully, removes
    eth0 and takes a shutdown snapshot of every owned volume. The journal records
    each snapshot GUID. The worker checks the complete set before rebuilding.
@@ -194,17 +209,14 @@ that moves to a different host or loses its state directory.
    anything else. Committed requires a successful start, configuration
    verification and backup runner completion.
 
-For both online and isolated guests, `rotation-capture INSTANCE` returns
-one lowercase SHA-256 digest of the completed local receipt on stdout.
-The executor requires successful exit and passes this digest to
-`with-lock --wait --require-backup INSTANCE SINCE_UNIX_NS RECEIPT_SHA256 -- COMMAND ...`.
-Update the runner and executor together. The former interface cannot
-authorize a new rotation. The runner owns offsite encryption, image retention,
-archive verification, freshness, lifecycle markers and receipt finalization.
-It must pass its exclusive flock on `/var/lib/incus-backup/journals/INSTANCE.lock`
-and set `INCUS_BACKUP_RECOVERY_POINT`. The executor checks the corresponding
-cleaned schema-1 journal, identity, revision, fingerprint and exact protected
-volume set. A local journal alone cannot establish remote archive integrity.
+Each phase owns its exclusive instance lock in Rust. Capture consumes
+the lock-owning transaction and returns a value carrying the exact receipt
+digest and start time. Only successful verification can construct the
+private value required for mutation. It owns the lock through incident
+finalization. A different process cannot pass a point in an environment
+variable or invoke an internal worker. Independent deployments can proceed
+in parallel within the host connection budget. The provider slot is
+released after capture. Durable markers remain necessary across crashes.
 
 ## Interruption
 
@@ -214,9 +226,8 @@ including both recovery IDs when available. The journal lives at
 the backup runner's marker. Resolve any backup incident through the runner
 after inspecting the actual guest and storage.
 
-Only PreBackup and PostBackup allow an automatic retry under current release authorization. Both signatures may
-be renewed with new timestamps for the identical operation. A committed
-generation is idempotent. All other interrupted phases require operator
+Only PreBackup and PostBackup allow an automatic retry under current release authorization. The pinned grant must remain valid.
+A committed generation is idempotent while no newer target is eligible. All other interrupted phases require operator
 inspection. Treat Released as potentially serving real traffic even if the
 command returned an error. Never rewind volumes automatically. Preserve newer
 writes and the old image, shutdown snapshots and matching offsite archives.
@@ -227,7 +238,7 @@ procedures. Monitor free space before further rotations.
 
 When a release is withdrawn, superseded or abandoned in PreBackup, use
 `lifecycle status DEPLOYMENT` and inspect the guest, backup journal and
-staging area. Keep the original transition document and signatures.
+staging area. Keep the pinned journal and grant.
 Resolve any independent backup incident through the backup runner after
 inspection. Confirm the original root is online and the guest has never
 entered fencing for this operation. Then use the exact `binding` from the
@@ -238,10 +249,9 @@ lifecycle cancel-prebackup DEPLOYMENT BINDING
 ```
 
 This administrator action takes the deployment and instance locks without
-waiting. It checks both signatures on the original plan, its generation
-and binding, the signed backup inventory, current root, UUID and volumes.
-An expired plan can identify the abandoned operation. It cannot authorize
-execution. A missing or changed plan, pending backup incident, wrong root,
+waiting. It checks the signed grant, pinned generation and binding, the signed backup inventory, current root, UUID and volumes.
+An expired grant can identify the abandoned operation. It cannot authorize
+execution. A missing or changed grant, pending backup incident, wrong root,
 recorded lifecycle recovery point, shutdown snapshot or later phase blocks
 cancellation. No guest, archive, staging file or backup incident is modified.
 

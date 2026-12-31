@@ -31,7 +31,7 @@ pub struct Release {
     pub revision: String,
     pub version: String,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Volume {
     pub pool: String,
@@ -39,12 +39,12 @@ pub struct Volume {
     pub size_mib: u32,
     pub backup: bool,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct Plan {
     #[serde(flatten)]
     pub scope: Scope,
-    issued: u64,
-    expires: u64,
+    pub grant_revision: u64,
+    pub catalog_generation: u64,
     pub generation: u64,
     pub before: Release,
     pub after: Release,
@@ -55,7 +55,7 @@ impl std::ops::Deref for Plan {
         &self.scope
     }
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Scope {
     pub schema: u32,
@@ -96,15 +96,29 @@ pub fn eligible(before: &Release, after: &Release, policy: &str) -> Result<bool>
 }
 
 impl Plan {
+    pub fn binding(&self) -> Result<String> {
+        Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(self)?)))
+    }
     pub fn valid_time(&self) -> Result<()> {
-        let now = now()?;
+        let grant = grant(&self.deployment)?;
         require!(
-            self.issued <= now && now < self.expires && self.expires - self.issued <= 3600,
-            "expired or invalid approval"
+            grant.revision == self.grant_revision
+                && serde_json::to_value(&grant.scope)? == serde_json::to_value(&self.scope)?,
+            "changed or revoked deployment grant"
+        );
+        grant.current()?;
+        #[cfg(feature = "fixture")]
+        if root().join("mock-capture").exists() {
+            return Ok(());
+        }
+        require!(
+            serde_json::to_value(backup::enrolled(&self.deployment)?)?
+                == serde_json::to_value(&self.scope)?,
+            "enrollment changed"
         );
         Ok(())
     }
-    fn validate(&self, id: &str, identity: &str) -> Result<()> {
+    pub fn validate(&self, id: &str, identity: &str) -> Result<()> {
         self.scope.validate(id, identity)?;
         require!(self.generation > 0, "invalid generation");
         require!(
@@ -180,41 +194,78 @@ pub(super) fn pin(path: &Path) -> Result<String> {
     );
     Ok(format!("ssh-ed25519 {public}"))
 }
-pub fn authorize(id: &str) -> Result<(Plan, String)> {
-    let signed = signed_plan(id)?;
-    signed.0.valid_time()?;
-    Ok(signed)
+// The administrator authorizes one deployment and its maximum upgrade
+// policy. Only the independent release publisher can introduce a version.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Grant {
+    pub scope: Scope,
+    pub revision: u64,
+    issued: u64,
+    expires: u64,
+    enabled: bool,
 }
-
-// Cancellation authenticates an existing journal even after its lease ends.
-// Only authorize() supplies a plan for execution.
-pub(super) fn signed_plan(id: &str) -> Result<(Plan, String)> {
+impl Grant {
+    pub fn current(&self) -> Result<()> {
+        let time = now()?;
+        require!(
+            self.enabled
+                && self.issued <= time
+                && time < self.expires
+                && self.expires - self.issued <= 30 * 86400,
+            "expired or withdrawn deployment grant"
+        );
+        Ok(())
+    }
+}
+pub fn grant(id: &str) -> Result<Grant> {
     let etc = root().join("etc/infrastructure");
     let dir = etc.join("lifecycle");
-    let body = read(&dir.join(format!("{id}.json")))?;
+    let body = read(&dir.join(format!("{id}.grant")))?;
     let admin = pin(&dir.join("admin.pub"))?;
-    let publisher = pin(&dir.join("publisher.pub"))?;
-    require!(admin != publisher, "independent pins required");
-    for (role, key) in [("admin", admin), ("publisher", publisher)] {
-        verify_signature(
-            &body,
-            role,
-            &key,
-            &format!("infrastructure-prod-{role}-upgrade-v1"),
-            &dir.join(format!("{id}.{role}.sig")),
-        )?;
+    require!(
+        admin != pin(&dir.join("publisher.pub"))?,
+        "independent pins required"
+    );
+    let domain = if cfg!(any(feature = "fixture", feature = "native-test")) {
+        "test"
+    } else {
+        "prod"
+    };
+    verify_signature(
+        &body,
+        "admin",
+        &admin,
+        &format!("infrastructure-{domain}-deployment-v1"),
+        &dir.join(format!("{id}.grant.sig")),
+    )?;
+    let grant: Grant = serde_json::from_slice(&body)?;
+    grant
+        .scope
+        .validate(id, &fs::read_to_string(etc.join("identity"))?)?;
+    require!(grant.revision > 0, "invalid grant revision");
+    // Checkpoint even a withdrawal before returning an error. All callers
+    // hold the deployment lock, including the in-process capture worker.
+    let state = root().join("var/lib/infrastructure-lifecycle").join(id);
+    let floor = state.join("grant.json");
+    let digest = format!("{:x}", Sha256::digest(body));
+    if floor.try_exists()? {
+        let (revision, old): (u64, String) = serde_json::from_slice(&read(&floor)?)?;
+        require!(
+            grant.revision > revision || (grant.revision == revision && digest == old),
+            "grant rollback or conflict"
+        );
+        if grant.revision == revision {
+            return Ok(grant);
+        }
+    } else {
+        require!(
+            !state.join("current.json").try_exists()?,
+            "missing grant checkpoint"
+        );
     }
-    let plan: Plan = serde_json::from_slice(&body)?;
-    plan.validate(id, &fs::read_to_string(etc.join("identity"))?)?;
-    // Renewing both signatures may extend the lease on an identical transition.
-    let mut binding = serde_json::to_value(&plan)?;
-    let fields = binding.as_object_mut().ok_or("invalid approval")?;
-    fields.remove("issued");
-    fields.remove("expires");
-    Ok((
-        plan,
-        format!("{:x}", Sha256::digest(serde_json::to_vec(&binding)?)),
-    ))
+    backup::save(&floor, &serde_json::json!([grant.revision, digest]))?;
+    Ok(grant)
 }
 
 pub(super) fn verify_signature(

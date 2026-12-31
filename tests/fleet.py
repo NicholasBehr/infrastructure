@@ -124,7 +124,6 @@ exec {env} LD_PRELOAD={wrapper} NSS_WRAPPER_PASSWD={base}/passwd NSS_WRAPPER_GRO
         (state_dir/"keys").mkdir(mode=0o700)
         shutil.copyfile(base/"west", state_dir/"keys/age")
         (state_dir/"identity").write_text("test west incus west -")
-        (west_root/"run/current-system/sw/bin/provision").symlink_to(shutil.which("provision"))
         mounts = west_root/"proc/self/mountinfo"
         mounted = mounts.read_text() + "11 1 0:11 / /run rw - tmpfs tmpfs rw\n"
         mounts.write_text(mounted)

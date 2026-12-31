@@ -1,7 +1,6 @@
 // One lease per instance spans capture, upload and verification. Other deployments remain independent.
 use super::*;
 use serde_json::{json, Value};
-use std::os::{fd::AsRawFd, unix::process::CommandExt};
 mod policy;
 #[cfg(any(feature = "fixture", feature = "native-test"))]
 mod recovery_release;
@@ -151,13 +150,36 @@ fn supplied() -> Result<(Registry, Runtime)> {
     }
     Ok((registry, runtime))
 }
-pub(super) fn installed(id: &str) -> Result<(Scope, Release)> {
-    let scope = supplied()?
-        .0
+pub(super) fn enrolled(id: &str) -> Result<Scope> {
+    let (registry, _) = supplied()?;
+    let scope = registry
         .deployments
         .into_iter()
         .find(|s| s.deployment == id)
         .ok_or("unregistered deployment")?;
+    #[cfg(feature = "native-test")]
+    {
+        require!(registry.endpoint.paired, "selection requires a paired host");
+        let identity = fs::read_to_string(root().join("etc/infrastructure/identity"))?;
+        provision::with_writer(
+            &root().join("var/lib/host-provision"),
+            &identity,
+            id,
+            &registry.endpoint.runtime_digest,
+            |raw| {
+                let writer: Value = serde_json::from_slice(raw)?;
+                if writer["repository_id"] != scope.repository_id {
+                    return Err("wrong recovery repository".into());
+                }
+                Ok(())
+            },
+        )
+        .map_err(|_| "missing or revoked grant")?;
+    }
+    Ok(scope)
+}
+pub(super) fn installed(id: &str) -> Result<(Scope, Release)> {
+    let scope = enrolled(id)?;
     require!(
         !journals()
             .join(format!("{}.pending", scope.instance))
@@ -170,7 +192,7 @@ pub(super) fn installed(id: &str) -> Result<(Scope, Release)> {
 }
 
 impl Scope {
-    fn live(&self) -> Result<(Release, State)> {
+    pub(super) fn live(&self) -> Result<(Release, State)> {
         let rows = list(&["list", "local:", "--project", PROJECT, "--format", "json"])?;
         let row = rows
             .iter()
@@ -219,8 +241,10 @@ impl Scope {
             .join(&self.deployment)
             .join("current.json");
         let transition = if rotation {
-            let (plan, binding) = authorize(&self.deployment)?;
             let j: Journal = serde_json::from_slice(&read(&lifecycle)?)?;
+            let plan = j.plan.as_ref().ok_or("missing pinned transition")?;
+            plan.valid_time()?;
+            let binding = plan.binding()?;
             let (phase, expected) = if state == State::Online {
                 (Phase::PreBackup, &plan.before)
             } else {
@@ -369,12 +393,6 @@ impl Scope {
             &json!(point),
         )?;
         let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&record)?));
-        if rotation {
-            // Return the exact bytes committed by save(), before releasing the lock.
-            println!("{digest}");
-        } else {
-            println!("{} {point}", self.instance);
-        }
         Ok((point, digest))
     }
     fn receipt(&self, point: &str, expected: &str) -> Result<Value> {
@@ -467,52 +485,10 @@ impl Scope {
         );
         Ok(point)
     }
-    fn transition(
-        &self,
-        lock: &File,
-        pending: &Path,
-        since: u128,
-        expected: &str,
-        exe: &str,
-        action: &str,
-        id: &str,
-        binding: &str,
-    ) -> Result<()> {
-        require!(
-            id == self.deployment
-                && matches!(action, "_rotate" | "_release")
-                && Path::new(exe) == env::current_exe()?
-                && hex(binding, 64),
-            "invalid lifecycle command"
-        );
-        let required = if action == "_release" {
-            State::Isolated
-        } else {
-            State::Online
-        };
-        let point =
-            self.fresh_capture(since, expected, CaptureUse::Rotation { binding, required })?;
-        save(
-            pending,
-            &json!({"operation":format!("lifecycle-{}",nanos()?),"point":point,"action":action,"binding":binding}),
-        )?;
-        let mut cmd = Command::new(env::current_exe()?);
-        cmd.args([action, id, binding])
-            .env("INCUS_BACKUP_RECOVERY_POINT", point);
-        let fd = lock.as_raw_fd();
-        // Only the re-executed worker inherits this locked open file description.
-        unsafe {
-            cmd.pre_exec(move || {
-                if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        require!(cmd.status()?.success(), "interrupted lifecycle worker");
-        Ok(())
-    }
 }
+mod rotation;
+pub(super) use rotation::{Rotation, Verified};
+
 fn capture_all(action: &str) -> Result<()> {
     let (registry, runtime) = supplied()?;
     let guests = list(&["list", "local:", "--project", PROJECT, "--format", "json"])?;
@@ -572,9 +548,7 @@ pub fn run(args: &[&str]) -> Result<()> {
             ["release-recovery", id] => *id,
             #[cfg(feature = "native-test")]
             ["verify-capture", id, _, _] => *id,
-            ["resolve", id, _]
-            | ["capture" | "scheduled" | "rotation-capture" | "retention-plan", id]
-            | ["with-lock", "--wait", "--require-backup", id, _, _, "--", _, _, _, _] => *id,
+            ["resolve", id, _] | ["capture" | "scheduled" | "retention-plan", id] => *id,
             _ => return Err(
                 "usage: backup-guests capture-all | capture INSTANCE | resolve INSTANCE OPERATION"
                     .into(),
@@ -633,7 +607,7 @@ pub fn run(args: &[&str]) -> Result<()> {
     if args[0] == "retention-plan" {
         return retention::report(scope, runtime.policy(scope)?);
     }
-    if args.len() == 2 {
+    {
         let mut window = None;
         if args[0] == "scheduled" {
             let Some(slot) = runtime.policy(scope)?.due(now()?) else {
@@ -645,30 +619,18 @@ pub fn run(args: &[&str]) -> Result<()> {
             window = Some(slot);
         }
         let _slot = runtime.slot()?;
-        let (point, digest) = scope.capture(
-            &registry.endpoint,
-            &pending,
-            args[0] == "rotation-capture",
-            window,
-        )?;
+        let (point, digest) = scope.capture(&registry.endpoint, &pending, false, window)?;
         if let Some(slot) = window {
             save(
                 &journals().join(format!("{id}.window")),
                 &json!({"scope":scope,"slot":slot,"point":point,"sha256":digest}),
             )?;
         }
-    } else {
-        scope.transition(
-            &lock,
-            &pending,
-            args[4].parse()?,
-            args[5],
-            args[7],
-            args[8],
-            args[9],
-            args[10],
-        )?;
+        println!("{} {point}", scope.instance);
     }
+    finish(&pending)
+}
+fn finish(pending: &Path) -> Result<()> {
     fs::remove_file(pending)?;
     File::open(journals())?.sync_all()?;
     Ok(())

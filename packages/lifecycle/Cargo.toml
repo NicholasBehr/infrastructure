@@ -5,13 +5,16 @@ edition = "2021"
 publish = false
 
 [dependencies]
+provision = { path = "../provision" }
 libc = "0.2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-tempfile = "3"
-sha2 = "0.10"
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+sha2.workspace = true
 
-[workspace]
+[[bin]]
+name = "lifecycle"
+path = "src/main.rs"
 
 [features]
 fixture = []

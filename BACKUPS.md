@@ -19,7 +19,7 @@ ID. Placement, service, instance name, resources, volume policy, schedule,
 retention and upgrade eligibility come from that inventory. Regenerate old
 full-scope registries before testing. Extra binding fields are rejected.
 The runner checks installed host identity and live release pins. Rotation
-also requires a matching signed upgrade.
+also requires a current standing grant and signed release evidence.
 
 ### Approve a host binding
 
@@ -90,8 +90,7 @@ signing the registry. The installed `provision` binary and the native
 runner must both support this mode. The production build rejects this
 test-only field. Existing unpaired fixtures still use the file interface.
 
-When opening a repository, the runner requests the deployment's writer
-over an anonymous Unix socket. The receiver holds a shared checkpoint lock
+The runner calls the provisioning library directly. It holds a shared checkpoint lock
 while rechecking the administrator and publisher signatures, current lease,
 installation, grant bindings and signed runtime. The runtime JSON must
 match the separately approved backup inventory after normalization. A
@@ -99,7 +98,7 @@ missing, expired, corrupt, mismatched or withdrawn grant blocks this capture
 before shutdown, even if an old file is present. A new pull can refresh the
 lease. No disconnected grace period is enabled.
 
-Only the selected writer crosses the socket. The runner checks it against
+Only the selected writer reaches the in-memory callback. The runner checks it against
 the registered repository, deployment and protected roles. It opens two
 anonymous files under `/run/infrastructure-backup` on tmpfs and verifies
 that each has zero links before writing the SSH key and pinned server
@@ -152,8 +151,8 @@ remains a separate approval. Provisioning does not activate a backup timer.
   The report is advisory.
   A lost host may have older archives unknown to local journals. Never use a
   local report alone as authorization to delete offsite data.
-* The executor uses `rotation-capture` and `with-lock` internally. Only the
-  paired lifecycle executable and its two transition workers are accepted.
+* The host calls the same capture implementation directly for upgrades.
+  The public worker and lock-handoff commands have been removed.
 
 The runner cross-checks the enrollment against the generated runtime inventory
 in `/etc/infrastructure/runtime.json`. Host-wide writer slots enforce
@@ -456,3 +455,27 @@ cases with disposable keys under production namespaces. Both must fail.
 The test leaves a rejected old index on the disposable VM after proving
 withdrawal. It does not import the candidate, authorize apply or rotate
 a root. Check both live payloads again before removing the test VM.
+
+## Repeatable native harness
+
+Run one scenario from the root of a trusted infrastructure checkout.
+The longer scenarios include the earlier gates.
+
+```sh
+nix run --max-jobs 1 --cores 1 path:.#infra-test -- native install
+nix run --max-jobs 1 --cores 1 path:.#infra-test -- native backup
+nix run --max-jobs 1 --cores 1 path:.#infra-test -- native selection
+```
+
+The Rust driver realizes one target at a time. The disposable fixture checks
+the restricted lab endpoint, creates a randomly named networkless VM,
+boots the inspected ISO and installs the Git-declared test plan. Backup
+adds a reference deployment, pairing, reboot, encrypted staging, restricted
+Borg capture, witness, deduplication and lock contention. Selection adds
+the isolated bridge, candidate inspection, signature rejection, selection
+and withdrawal. The adjacent Git IDs label the two synthetic releases.
+They do not establish production provenance. Each run checks the VM and
+attached disks again before deletion. Cleanup refuses unexpected devices
+or ownership. If interrupted, inspect the printed resource names before
+manual cleanup. The lower-level drills above are available for
+fault diagnosis and recovery qualification.

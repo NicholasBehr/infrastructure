@@ -138,7 +138,7 @@ recovery time. This is the first end-to-end milestone.
   two receivers renew hourly leases beyond 24 hours without the admin key
   and reject cross-host bundles and renewals past the signed deadline.
 - [ ] Bind release policy to revocable installation and deployment grants.
-  Replace per-upgrade dual signatures for routine eligible releases.
+  Distribute and revoke standing authority through the paired host channel.
   Keep short-lived independently signed indexes with monotonic generations
   and a bootstrap trust pin.
 - [x] Test a missed withdrawal across lease expiry and renewal. Refuse
@@ -203,8 +203,8 @@ bundle cannot re-enable a moved guest. Exercise synthetic storage first.
 - [x] Exercise signed selection of a second inspected reference image
   on a native test host with an isolated bridge. Reject production
   namespaces, honor withdrawal and reject replay without changing the guest.
-- [x] Require a current signed release stream alongside dual-signed
-  transitions. Recheck selection before fencing and reject withdrawn
+- [x] Require a current signed release stream alongside standing
+  deployment authority. Recheck selection before fencing and reject withdrawn
   images before rebuild and network release in the simulated executor.
 - [x] Cancel a pre-fencing transition under both locks after operator
   inspection. Preserve the generation floor and resume scheduled backups

@@ -1,0 +1,110 @@
+// One entry point for CI and the isolated integration lab. This binary never
+// invokes a provider or runs a VM without an explicit native scenario.
+use serde_json::Value;
+use std::{
+    env, fs,
+    path::Path,
+    process::{Command, Stdio},
+};
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+const CHECKS: &[&str] = &[
+    "versions",
+    "inventory",
+    "targets",
+    "install",
+    "bootstrap",
+    "admin",
+    "lifecycle",
+    "fleet",
+    "publisher",
+    "artifact-incus",
+    "artifact-gateway",
+    "artifact-reference",
+];
+
+fn output(cmd: &mut Command) -> Result<String> {
+    let result = cmd.stderr(Stdio::inherit()).output()?;
+    if !result.status.success() {
+        return Err(format!("failed: {cmd:?}").into());
+    }
+    Ok(String::from_utf8(result.stdout)?.trim().to_owned())
+}
+fn build(target: &str) -> Result<String> {
+    // Release the evaluator before realization on low-memory development hosts.
+    let drv = output(Command::new("nix").args([
+        "path-info",
+        "--no-update-lock-file",
+        "--derivation",
+        &format!("path:.#{target}"),
+    ]))?;
+    if !drv.starts_with("/nix/store/") || !drv.ends_with(".drv") || drv.contains('\n') {
+        return Err("expected one derivation".into());
+    }
+    output(Command::new("nix-store").args([
+        "--realise",
+        "--option",
+        "max-jobs",
+        "1",
+        "--option",
+        "cores",
+        "1",
+        &drv,
+    ]))
+}
+fn check(name: &str) -> Result<String> {
+    eprintln!("checking {name}");
+    build(&format!("checks.x86_64-linux.{name}"))
+}
+fn native(scenario: &str) -> Result<()> {
+    let inventory = output(Command::new("nix").args([
+        "eval",
+        "--json",
+        "--no-update-lock-file",
+        "path:.#lib.labInventory",
+    ]))?;
+    let plans: Value = serde_json::from_str(&inventory)?;
+    if plans["vm"]["install"]["project"] != "test" || plans["vm"]["runtime"]["project"] != "test" {
+        return Err("test inventory required".into());
+    }
+    let scratch = tempfile::tempdir()?;
+    let plan = scratch.path().join("inventory.json");
+    fs::write(&plan, inventory)?;
+    let mut cmd = Command::new(env!("PYTHON"));
+    cmd.args(["tests/native.py", scenario])
+        .arg(&plan)
+        .arg(check("artifact-incus")?);
+    if scenario != "install" {
+        for package in ["admin", "provision", "lab-backup"] {
+            cmd.arg(build(package)?);
+        }
+        cmd.arg(check("artifact-reference")?).arg(env!("NSS"));
+        if scenario == "selection" {
+            cmd.arg(build("lab-candidate-check")?);
+        }
+    }
+    if !cmd.status()?.success() {
+        return Err("native qualification failed".into());
+    }
+    Ok(())
+}
+fn main() -> Result<()> {
+    if !Path::new("tests/lifecycle.py").is_file() || !Path::new("inventory/lab.nix").is_file() {
+        return Err("run from the infrastructure checkout".into());
+    }
+    let args: Vec<_> = env::args().skip(1).collect();
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["local", names @ ..] if names.iter().all(|n| CHECKS.contains(n)) => {
+            for name in if names.is_empty() { CHECKS } else { names } {
+                check(name)?;
+            }
+            Ok(())
+        }
+        ["native", scenario @ ("install" | "backup" | "selection")] => native(scenario),
+        _ => Err("usage: infra-test local [CHECK ...] | native install|backup|selection".into()),
+    }
+}

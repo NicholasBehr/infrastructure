@@ -1,4 +1,5 @@
 use super::*;
+use std::os::fd::AsRawFd;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Assignment {
@@ -57,7 +58,6 @@ fn file_writer(dir: &Path, s: &Scope) -> Result<Writer> {
 
 #[cfg(any(feature = "native-test", feature = "fixture"))]
 fn paired_writer(s: &Scope, host: &Endpoint) -> Result<Writer> {
-    use std::os::{fd::OwnedFd, unix::net::UnixStream};
     // Require the host's /run tmpfs, without a persistent overmount
     // at the credential directory. The fixture supplies a synthetic table.
     let table = fs::read_to_string(root().join("proc/self/mountinfo"))?;
@@ -81,24 +81,14 @@ fn paired_writer(s: &Scope, host: &Endpoint) -> Result<Writer> {
     let identity = state.join("identity");
     #[cfg(feature = "native-test")]
     let identity = root().join("etc/infrastructure/identity");
-    let (local, remote) = UnixStream::pair()?;
-    let mut child = tool("provision")
-        .arg("backup-writer")
-        .arg(state)
-        .arg(identity)
-        .args([&s.deployment, &host.runtime_digest])
-        .stdin(Stdio::from(OwnedFd::from(remote)))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let mut raw = Vec::new();
-    let received = local.take(4097).read_to_end(&mut raw);
-    let status = child.wait()?;
-    require!(
-        status.success() && received? <= 4096,
-        "paired writer unavailable"
-    );
-    serde_json::from_slice(&raw).map_err(|_| "invalid paired writer".into())
+    provision::with_writer(
+        &state,
+        &fs::read_to_string(identity)?,
+        &s.deployment,
+        &host.runtime_digest,
+        |raw| Ok(serde_json::from_slice(raw)?),
+    )
+    .map_err(|_| "paired writer unavailable".into())
 }
 
 impl Repository {

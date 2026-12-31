@@ -7,10 +7,9 @@ use std::{
     io::{Read, Write},
     path::Path,
     process::{Command, Stdio},
-    time::{SystemTime, UNIX_EPOCH},
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const LIMIT: usize = 1024 * 1024;
+
 macro_rules! check {
     ($condition:expr,$message:literal) => {
         if !($condition) {
@@ -23,114 +22,10 @@ macro_rules! record {($name:ident {$($k:ident:$v:ty),* $(,)?})=>{
 #[serde(deny_unknown_fields)]
 struct $name {$($k:$v),*}
 }}
-record!(Assignment{service:String,protected:Vec<String>});
-record!(Plan{schema:u32,project:String,id:String,system:String,hostname:String,guests:BTreeMap<String,Assignment>});
-#[derive(Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-struct Approval {
-    plan: Plan,
-    recipient: String,
-    revision: u64,
-    until: u64,
-    records: BTreeMap<String, Option<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    runtime: Option<serde_json::Value>,
-}
-record!(Signed {
-    body: String,
-    signature: String
-});
-fn now() -> Result<u64> {
-    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
-}
-fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
-fn bytes(input: impl Read) -> Result<Vec<u8>> {
-    let mut data = vec![];
-    input.take((LIMIT + 1) as u64).read_to_end(&mut data)?;
-    check!(
-        !data.is_empty() && data.len() <= LIMIT,
-        "empty or oversized input"
-    );
-    Ok(data)
-}
-fn read(path: impl AsRef<Path>) -> Result<Vec<u8>> {
-    bytes(File::open(path)?)
-}
-fn encode(x: &impl Serialize) -> Result<Vec<u8>> {
-    let data = serde_json::to_vec(x)?;
-    check!(data.len() <= LIMIT, "snapshot too large");
-    Ok(data)
-}
-fn decode<T: serde::de::DeserializeOwned>(data: &[u8]) -> Result<T> {
-    serde_json::from_slice(data).map_err(|_| "invalid provisioning document".into())
-}
-fn run(cmd: &mut Command, input: &[u8]) -> Result<String> {
-    cmd.env_clear();
-    invoke(cmd, input)
-}
-fn invoke(cmd: &mut Command, input: &[u8]) -> Result<String> {
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let mut pipe = child.stdin.take().unwrap();
-    let out = std::thread::scope(|scope| -> Result<_> {
-        let writer = scope.spawn(move || pipe.write_all(input));
-        let out = child.wait_with_output()?;
-        writer.join().unwrap()?;
-        Ok(out)
-    })?;
-    check!(
-        out.status.success(),
-        "signature, key or encryption operation failed"
-    );
-    Ok(String::from_utf8(out.stdout).map_err(|_| "invalid tool response")?)
-}
-fn public(input: &str) -> Result<String> {
-    let mut fields = input.split_ascii_whitespace();
-    let (Some("ssh-ed25519"), Some(key)) = (fields.next(), fields.next()) else {
-        return Err("expected Ed25519 public key".into());
-    };
-    check!(
-        key.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)),
-        "invalid signer"
-    );
-    Ok(format!("ssh-ed25519 {key}"))
-}
-fn verify<T: serde::de::DeserializeOwned>(signed: &Signed, ns: &str, pubkey: &str) -> Result<T> {
-    let dir = tempfile::tempdir()?;
-    fs::write(
-        dir.path().join("allowed"),
-        format!("test {}\n", public(pubkey)?),
-    )?;
-    fs::write(dir.path().join("proof"), &signed.signature)?;
-    run(
-        Command::new(SSH_KEYGEN).current_dir(dir.path()).args([
-            "-Y", "verify", "-n", ns, "-I", "test", "-f", "allowed", "-s", "proof",
-        ]),
-        signed.body.as_bytes(),
-    )?;
-    decode(signed.body.as_bytes())
-}
-fn name(s: &str) -> bool {
-    s.len() <= 63
-        && s.starts_with(|c: char| c.is_ascii_lowercase())
-        && !s.ends_with('-')
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-}
-fn atomic(dir: &Path, name: &str, value: &[u8]) -> Result<()> {
-    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-    temp.write_all(value)?;
-    temp.as_file().sync_all()?;
-    temp.persist(dir.join(name))?;
-    File::open(dir)?.sync_all()?;
-    Ok(())
-}
+use provision::{
+    atomic, bytes, decode, digest, encode, invoke, name, now, public, read, run, verify, Approval,
+    Assignment, Plan, Signed, APPROVE, LIMIT, SSH_KEYGEN,
+};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeSet,
@@ -143,8 +38,6 @@ mod replacement;
 mod storage;
 mod vault;
 use storage::Policy;
-const SSH_KEYGEN: &str = env!("SSH_KEYGEN");
-const APPROVE: &str = "infrastructure-test-approval-v1";
 #[derive(Deserialize, Serialize)]
 struct Entry {
     runtime: Option<Value>,
@@ -205,17 +98,15 @@ fn approve(
     grants: Value,
     prior: Option<&Path>,
 ) -> Result<String> {
-    let dir = tempfile::tempdir()?;
-    let file = dir.path().join("plan");
-    fs::write(&file, encode(plan)?)?;
-    let mut cmd = Command::new(env!("PROVISION"));
-    cmd.arg("approve")
-        .arg(file)
-        .args([to, &revision.to_string(), signer]);
-    if let Some(p) = prior {
-        cmd.arg(p);
-    }
-    run(&mut cmd, &encode(&grants)?)
+    let signed = provision::approve(
+        &encode(plan)?,
+        &encode(&grants)?,
+        to,
+        revision,
+        signer,
+        prior,
+    )?;
+    Ok(String::from_utf8(encode(&signed)?)?)
 }
 fn approval(data: &[u8], cfg: &Config) -> Result<Approval> {
     let a: Approval = verify(&decode(data)?, APPROVE, &cfg.signer)?;
@@ -257,13 +148,10 @@ impl Inventory {
         policy.validate_paths(root)?;
         let plans: BTreeMap<String, Entry> = decode(&read(file)?)?;
         let mut owners = BTreeMap::new();
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("plan");
         for (host, entry) in &plans {
             let p = &entry.provisioning;
             check!(host == &p.id, "host mismatch");
-            fs::write(&path, encode(entry)?)?;
-            run(Command::new(env!("PROVISION")).arg("plan").arg(&path), b"")?;
+            provision::input_plan(&encode(entry)?)?;
             for id in p.guests.keys() {
                 check!(
                     !plans.contains_key(id) && owners.insert(id.clone(), host.clone()).is_none(),

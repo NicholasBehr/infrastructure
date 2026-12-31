@@ -35,6 +35,8 @@ def setup():
     assignment = dict(service="reference", protected=roles)
     plan = dict(schema=1, project="test", id="vm", system="incus",
                 hostname="lab-virtual", guests=dict(demo=assignment))
+    if args.inventory:
+        assert plan == inventory["provisioning"]
     write("plans", dict(vm=dict(provisioning=plan)))
     call("admin", "init", root, "disaster", "signer")
     if args.paired:
@@ -107,6 +109,10 @@ def bind():
                 volumes=volumes)
     write("runtime", dict(schema=1, project="test", id="vm", system="incus",
                           hostname="lab-virtual", backupConnections=1, guests=dict(demo=demo)))
+    if args.inventory:
+        runtime = inventory["runtime"]
+        assert runtime["guests"] == {"demo": demo}
+        write("runtime", runtime)
     body = b"".join(hashlib.sha256(Path(name).read_bytes()).digest()
                     for name in ("runtime", stage+".bindings", "known"))
     Path(stage+".sig").write_bytes(call("ssh-keygen", "-Y", "sign", "-q", "-f", "signer",
@@ -347,11 +353,14 @@ if __name__ == "__main__":
     parser.add_argument("--release-drill", action="store_true")
     parser.add_argument("--selection-drill", action="store_true")
     parser.add_argument("--paired", action="store_true")
+    parser.add_argument("--inventory", type=Path)
     parser.add_argument("--runner")
     parser.add_argument("--check")
     parser.add_argument("--tree")
     parser.add_argument("--candidate-revision")
     args = parser.parse_args()
+    if args.inventory:
+        inventory = json.loads(args.inventory.read_bytes())["vm"]
     if args.action == "select":
         if not (args.selection_drill and args.runner and args.check
                 and re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", args.candidate_revision or "")

@@ -9,7 +9,7 @@
       pkgs = nixpkgs.legacyPackages.x86_64-linux;
       provision = pkgs.callPackage ./packages/provision/package.nix { };
       lifecycle = pkgs.callPackage ./packages/lifecycle/package.nix { };
-      admin = pkgs.callPackage ./packages/admin/package.nix { inherit provision; };
+      admin = pkgs.callPackage ./packages/admin/package.nix { };
       builds = import ./lib/builds.nix {
         inherit nixpkgs pkgs;
         hosts = {
@@ -54,12 +54,11 @@
           { };
       packages.aarch64-darwin.admin =
         nixpkgs.legacyPackages.aarch64-darwin.callPackage ./packages/admin/package.nix
-          {
-            provision = nixpkgs.legacyPackages.aarch64-darwin.callPackage ./packages/provision/package.nix { };
-          };
+          { };
       packages.x86_64-linux = builds.packages // {
         inherit provision admin;
         inherit lifecycle;
+        infra-test = pkgs.callPackage ./packages/infra-test/package.nix { };
         lab-backup = pkgs.callPackage ./packages/lifecycle/package.nix { nativeTest = true; };
         lab-executor = labExecutor;
         lab-inspection = lifecycleCheck.inspection;
@@ -72,6 +71,17 @@
         };
       };
       lib = {
+        labInventory =
+          (import ./lib/deployment-inventory.nix {
+            inherit lib;
+            services.reference = {
+              memoryMiB = 256;
+              rootMiB = 2048;
+              persistMiB = 128;
+              dataMiB = 128;
+            };
+          })
+            (import ./inventory/lab.nix);
         testPlans = import ./tests/deployment-contract { inherit lib; };
         lifecyclePlans = import ./tests/deployment-contract/lifecycle.nix { inherit lib; };
         inherit catalog;

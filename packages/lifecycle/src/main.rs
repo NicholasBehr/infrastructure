@@ -94,6 +94,8 @@ impl Phase {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Journal {
+    #[serde(default)]
+    plan: Option<Plan>,
     generation: u64,
     binding: String,
     phase: Phase,
@@ -181,8 +183,6 @@ impl Run {
     }
     fn cancel_prebackup(&self, expected: &str) -> Result<()> {
         require!(expected == self.binding, "wrong operation binding");
-        let deployment = File::open(&self.dir)?;
-        deployment.try_lock()?;
         let instance = backup::instance_lock(&self.plan.instance)?;
         instance.try_lock()?;
         let mut j = self.current()?;
@@ -202,58 +202,12 @@ impl Run {
         self.persist(&mut j, Phase::Cancelled)
     }
 
-    fn apply(&self) -> Result<()> {
-        let lock = File::open(&self.dir)?;
-        lock.try_lock()?;
-        let p = &self.plan;
-        let phase = match self.load()? {
-            Some(j) if j.generation == p.generation => {
-                require!(j.binding == self.binding, "conflicting generation");
-                match j.phase {
-                    Phase::Committed => {
-                        println!("already committed");
-                        return Ok(());
-                    }
-                    Phase::Cancelled => return Err("cancelled generation".into()),
-                    Phase::PreBackup => {
-                        require!(!held(&self.dir)?, "deployment on hold");
-                        selection::verify(&self.dir, p, Gate::BeforeFence)?;
-                        j.phase
-                    }
-                    // A hold must not strand a guest already isolated for verification.
-                    Phase::PostBackup => j.phase,
-                    _ => {
-                        return Err(
-                            "interrupted lifecycle operation requires operator inspection".into(),
-                        )
-                    }
-                }
-            }
-            old => {
-                require!(
-                    old.is_none_or(|j| j.generation < p.generation && j.phase.resolved()),
-                    "rollback or unresolved operation"
-                );
-                require!(!held(&self.dir)?, "deployment on hold");
-                selection::verify(&self.dir, p, Gate::Admission)?;
-                p.check(&p.before, State::Online)?;
-                let mut j = Journal {
-                    generation: p.generation,
-                    binding: self.binding.clone(),
-                    phase: Phase::PreBackup,
-                    pre: None,
-                    post: None,
-                    snapshots: BTreeMap::new(),
-                };
-                self.persist(&mut j, Phase::PreBackup)?;
-                Phase::PreBackup
-            }
-        };
+    fn apply(&self, phase: Phase) -> Result<()> {
         if phase == Phase::PreBackup {
             self.capture(false)?;
         }
         self.capture(true)?;
-        // The runner must finish registry refresh and resolve its own marker first.
+        // The backup incident must be durably cleared before commit.
         let mut j = self.current()?;
         require!(j.phase == Phase::Released, "incomplete transaction");
         self.persist(&mut j, Phase::Committed)
@@ -272,64 +226,19 @@ impl Run {
         } else {
             p.check(&p.before, State::Online)?;
         }
-        let since = SystemTime::now()
-            .duration_since(UNIX_EPOCH)?
-            .as_nanos()
-            .to_string();
-        // Independent read-only image verification overlaps the protected capture.
-        let receipt = std::thread::scope(|scope| -> Result<String> {
+        let transaction = backup::Rotation::begin(self, post)?;
+        // Image inspection is read-only. Join before any root mutation.
+        let captured = std::thread::scope(|scope| -> Result<_> {
             let images = scope.spawn(|| p.images());
-            let backup = tool("backup-guests")
-                .args(["rotation-capture", &p.instance])
-                .stderr(Stdio::inherit())
-                .output();
+            let capture = transaction.capture();
             images.join().map_err(|_| "image check interrupted")??;
-            let output = backup?;
-            require!(output.status.success(), "backup failed");
-            let raw = std::str::from_utf8(&output.stdout)?;
-            let digest = raw.strip_suffix('\n').unwrap_or(raw);
-            require!(hex(digest, 64), "missing or malformed capture receipt");
-            Ok(digest.to_owned())
+            capture
         })?;
-        selection::verify(
-            &self.dir,
-            p,
-            if post {
-                Gate::Isolated
-            } else {
-                Gate::BeforeFence
-            },
-        )?;
-        let mut cmd = tool("backup-guests");
-        cmd.args([
-            "with-lock",
-            "--wait",
-            "--require-backup",
-            &p.instance,
-            &since,
-            &receipt,
-            "--",
-        ])
-        .arg(env::current_exe()?)
-        .args([
-            if post { "_release" } else { "_rotate" },
-            &p.deployment,
-            &self.binding,
-        ]);
-        require!(cmd.status()?.success(), "locked lifecycle operation failed");
-        Ok(())
+        captured.execute()
     }
-    fn locked(&self, post: bool) -> Result<()> {
-        inherited_lock(&self.plan.instance)?;
-        let point = env::var("INCUS_BACKUP_RECOVERY_POINT")?;
-        require!(
-            !point.is_empty()
-                && point.len() <= 256
-                && point
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b)),
-            "invalid recovery point"
-        );
+    fn locked(&self, verified: &backup::Verified) -> Result<()> {
+        let post = verified.post();
+        let point = verified.point().to_owned();
         let p = &self.plan;
         let mut j = self.current()?;
         p.recovery(&point, if post { &p.after } else { &p.before })?;
@@ -383,27 +292,6 @@ impl Run {
         self.persist(&mut j, Phase::PostBackup)
     }
 }
-// The backup runner clears CLOEXEC on its exclusive journal flock for this worker.
-fn inherited_lock(id: &str) -> Result<()> {
-    let path = backup::lock_path(id);
-    let lock = path.metadata()?;
-    for fd in fs::read_dir("/proc/self/fd")? {
-        let fd = fd?;
-        let Ok(meta) = fs::metadata(fd.path()) else {
-            continue;
-        };
-        if meta.ino() == lock.ino() && meta.dev() == lock.dev() {
-            let info = fs::read_to_string(Path::new("/proc/self/fdinfo").join(fd.file_name()))?;
-            if info
-                .lines()
-                .any(|l| l.starts_with("lock:") && l.contains("FLOCK") && l.contains("WRITE"))
-            {
-                return Ok(());
-            }
-        }
-    }
-    Err("missing inherited exclusive backup lock".into())
-}
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let words: Vec<_> = args.iter().map(String::as_str).collect();
@@ -424,6 +312,13 @@ fn main() -> Result<()> {
                 .eq(["test", "vm", "incus"]),
         "native test runner requires the isolated test installation and an allowed action"
     );
+    if let ["backup", tail @ ..] = words.as_slice() {
+        return backup::run(tail);
+    }
+    #[cfg(not(any(feature = "fixture", feature = "native-test")))]
+    if let ["enrollment", ..] = words.as_slice() {
+        return provision::host(&args[1..]).map_err(|e| e.to_string().into());
+    }
     if Path::new(&env::args_os().next().unwrap())
         .file_name()
         .is_some_and(|n| n == "backup-guests")
@@ -432,7 +327,7 @@ fn main() -> Result<()> {
     }
     let (action, id) = match words.as_slice() {
         ["select" | "apply" | "status" | "hold" | "unhold" | "held", id]
-        | ["_rotate" | "_release" | "cancel-prebackup", id, _] => (words[0], *id),
+        | ["cancel-prebackup", id, _] => (words[0], *id),
         _ => return Err("usage: lifecycle select|apply|status|hold|unhold|held DEPLOYMENT | cancel-prebackup DEPLOYMENT BINDING".into()),
     };
     require!(name(id), "invalid deployment name");
@@ -448,29 +343,68 @@ fn main() -> Result<()> {
     if action == "select" {
         return selection::run(&dir, id);
     }
-    if action == "cancel-prebackup" {
-        let (plan, binding) = signed_plan(id)?;
-        prepare_directory(&dir)?;
-        return Run { plan, binding, dir }.cancel_prebackup(words[2]);
-    }
-    let (plan, binding) = authorize(id)?;
     prepare_directory(&dir)?;
-    let run = Run { plan, binding, dir };
-    if action == "apply" {
-        return run.apply();
+    let lock = File::open(&dir)?;
+    lock.try_lock()?;
+    let path = dir.join("current.json");
+    let mut prior: Option<Journal> = if path.try_exists()? {
+        Some(serde_json::from_slice(&read(&path)?)?)
+    } else {
+        None
+    };
+    let grant = grant(id)?;
+    if let Some(j) = prior.as_mut().filter(|j| !j.phase.resolved()) {
+        let plan = j
+            .plan
+            .take()
+            .ok_or("legacy transaction requires inspection")?;
+        require!(
+            plan.deployment == id
+                && plan.grant_revision == grant.revision
+                && plan.generation == j.generation
+                && plan.binding()? == j.binding
+                && serde_json::to_value(&grant.scope)? == serde_json::to_value(&plan.scope)?,
+            "transaction changed"
+        );
+        let run = Run {
+            plan,
+            binding: j.binding.clone(),
+            dir,
+        };
+        if action == "cancel-prebackup" {
+            return run.cancel_prebackup(words[2]);
+        }
+        grant.current()?;
+        match j.phase {
+            Phase::PreBackup => {
+                require!(!held(&run.dir)?, "deployment on hold");
+                selection::verify(&run.dir, &run.plan, Gate::BeforeFence)?;
+            }
+            Phase::PostBackup => selection::verify(&run.dir, &run.plan, Gate::Isolated)?,
+            _ => return Err("interrupted lifecycle operation requires operator inspection".into()),
+        }
+        return run.apply(j.phase);
     }
     require!(
-        words[2] == run.binding,
-        "approval changed while waiting for lock"
+        action == "apply" && !held(&dir)?,
+        "deployment held or no cancellable transaction"
     );
-    let result = run.locked(action == "_release");
-    if result.is_err()
-        && inherited_lock(&run.plan.instance).is_ok()
-        && run
-            .current()
-            .is_ok_and(|j| matches!(j.phase, Phase::Checking | Phase::Releasing))
-    {
-        run.plan.contain();
-    }
-    result
+    grant.current()?;
+    let Some(plan) = selection::admit(&dir, grant, prior.as_ref())? else {
+        println!("already current");
+        return Ok(());
+    };
+    let binding = plan.binding()?;
+    let mut j = Journal {
+        generation: plan.generation,
+        binding: binding.clone(),
+        plan: Some(plan.clone()),
+        phase: Phase::PreBackup,
+        pre: None,
+        post: None,
+        snapshots: BTreeMap::new(),
+    };
+    let run = Run { plan, binding, dir };
+    run.persist(&mut j, Phase::PreBackup)?;
+    run.apply(Phase::PreBackup)
 }

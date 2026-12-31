@@ -1,0 +1,230 @@
+"""Disposable test fixture shared by all native scenarios. Requires infra-test."""
+import contextlib
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+ENDPOINT = "https://incus-lab.dorper-shade.ts.net:443"
+BASH = "/run/current-system/sw/bin/bash"
+TEST = ["--project", "test"]
+
+
+def run(*args, **kw):
+    return subprocess.check_output(args, timeout=kw.pop("timeout", 240), **kw)
+
+
+def preflight():
+    remote = json.loads(run("incus", "remote", "list", "--format=json"))["lab-test"]
+    if remote["Addrs"] != [ENDPOINT] or remote["AuthType"] != "tls" or remote["Public"]:
+        raise ValueError("unexpected lab-test enrollment")
+    if b"name: test" not in run("incus", "project", "show", "lab-test:test").splitlines():
+        raise ValueError("test project required")
+
+
+class VM:
+    def __init__(self):
+        self.prefix = "trial-" + secrets.token_hex(6)
+        self.name = self.prefix+"-source"
+        self.vm = "lab-test:"+self.name
+        self.iso = self.prefix+"-iso"
+        self.uuid = None
+
+    def outer(self, *args, **kw):
+        return run("incus", *args, *TEST, **kw)
+
+    def machines(self):
+        return json.loads(self.outer("list", "lab-test:", self.prefix, "--format=json"))
+
+    def volumes(self):
+        return [v for v in json.loads(self.outer("storage", "volume", "list", "lab-test:fast",
+                                                "--format=json")) if v["name"].startswith(self.prefix)]
+
+    def inspect(self):
+        preflight()
+        machine, = self.machines()
+        devices = machine["expanded_devices"]
+        assert (machine["name"] == self.name and machine["project"] == "test"
+                and machine["type"] == "virtual-machine" and not machine["snapshots"]
+                and machine["config"]["user.infrastructure.operation"] == self.name
+                and devices["root"]["pool"] == "fast" and devices["root"]["path"] == "/")
+        if "cdrom" in devices:
+            assert devices["cdrom"]["pool"] == "fast" and devices["cdrom"]["source"] == self.iso
+        assert set(devices) <= {"root", "cdrom"}
+        uuid = machine["config"]["volatile.uuid"]
+        assert uuid and (self.uuid is None or uuid == self.uuid)
+        self.uuid = uuid
+        return machine["status"]
+
+    @contextlib.contextmanager
+    def create(self, iso):
+        preflight()
+        assert not self.machines() and not self.volumes()
+        print("creating", self.vm, self.iso, flush=True)
+        self.outer("storage", "volume", "import", "lab-test:fast", iso, self.iso, "--type=iso")
+        try:
+            self.outer("init", self.vm, "--empty", "--vm", "--no-profiles", "-s", "fast",
+                       "-c", "limits.cpu=2", "-c", "limits.memory=4GiB", "-c", "security.secureboot=false",
+                       "-c", "user.infrastructure.operation="+self.name, "-d", "root,size=16GiB")
+            assert self.inspect() == "Stopped"
+            self.outer("config", "device", "add", self.vm, "cdrom", "disk", "pool=fast",
+                       "source="+self.iso, "boot.priority=10")
+            yield self
+        finally:
+            preflight()
+            if self.machines():
+                if self.inspect() == "Running":
+                    self.outer("stop", self.vm, "--timeout", "120")
+                assert self.inspect() == "Stopped"
+                self.outer("delete", self.vm)
+            preflight()
+            volume, = self.volumes()
+            assert (volume["project"] == "test" and volume["type"] == "custom"
+                    and volume["content_type"] == "iso" and volume["name"] == self.iso
+                    and not volume["used_by"])
+            self.outer("storage", "volume", "delete", "lab-test:fast", self.iso)
+            assert not self.machines() and not self.volumes()
+            print("verified cleanup", self.prefix, flush=True)
+
+    def guest(self, script, **kw):
+        return run("incus", "exec", self.vm, *TEST, "-T", "--", BASH, "-lc",
+                   "set -euo pipefail; "+script, **kw)
+
+    def wait(self, script):
+        for _ in range(90):
+            try:
+                self.guest(script, stderr=subprocess.DEVNULL, timeout=12)
+                return
+            except subprocess.CalledProcessError:
+                time.sleep(2)
+        raise TimeoutError(script)
+
+    def push(self, source, dest):
+        self.outer("file", "push", source, self.vm+dest, "--mode=0600")
+
+    def install(self, plan):
+        self.outer("start", self.vm)
+        self.wait("command -v host-install")
+        assert self.inspect() == "Running"
+        Path("plan").write_text(json.dumps(plan))
+        self.push("plan", "/run/plan")
+        self.guest("host-install /run/plan; host-install /run/plan --apply vm >/tmp/install.log 2>&1")
+        assert self.inspect() == "Running"
+        self.outer("stop", self.vm, "--timeout", "120")
+        assert self.inspect() == "Stopped"
+        self.outer("config", "device", "remove", self.vm, "cdrom")
+        self.outer("start", self.vm)
+        self.wait("systemctl is-active provision-identity host-bootstrap")
+        assert self.inspect() == "Running"
+        assert self.guest("cat /etc/infrastructure/identity").split()[:3] == [b"test", b"vm", b"incus"]
+        pools = self.guest("incus storage list local: --project test -c n --format csv")
+        assert set(pools.split()) == {b"fast", b"bulk"}
+        print("installed and registered both pools", flush=True)
+
+    def tools(self, runner):
+        present = set(self.guest("ls -d /nix/store/*").decode().splitlines())
+        missing = set(run("nix-store", "-qR", runner, sys.executable).decode().splitlines()) - present
+        if missing:
+            with subprocess.Popen(["nix-store", "--export", *sorted(missing)], stdout=subprocess.PIPE) as export:
+                self.guest("nix-store --import", stdin=export.stdout)
+                assert export.wait(timeout=60) == 0
+
+    def demo(self, image, spec):
+        for file in ["metadata.tar.xz", "rootfs.tar.xz"]:
+            self.push(Path(image["artifact"])/file, "/run/"+file)
+        self.guest("incus image import /run/metadata.tar.xz /run/rootfs.tar.xz local: --project test")
+        def nested(*args):
+            run("incus", "exec", self.vm, *TEST, "-T", "--", "/run/current-system/sw/bin/incus", *args, *TEST)
+        nested("init", "local:"+image["incusFingerprint"], "local:demo", "--no-profiles", "-s", "fast",
+               "-d", f"root,size={spec['rootMiB']}MiB", "-c", f"limits.cpu={spec['cpu']}",
+               "-c", f"limits.memory={spec['memoryMiB']}MiB", "-c", "boot.autostart=false")
+        for role in ("persist", "data"):
+            disk = spec["volumes"][role]
+            nested("storage", "volume", "create", "local:"+disk["pool"], "demo-"+role,
+                   f"size={disk['sizeMiB']}MiB", "security.shifted=true")
+            nested("config", "device", "add", "local:demo", role, "disk", "pool="+disk["pool"],
+                   "source=demo-"+role, "path=/"+role)
+        nested("start", "local:demo")
+        self.wait(INSIDE+"systemctl is-active reference.service")
+        token = secrets.token_hex(32).encode()
+        Path("credential").write_bytes(token)
+        self.guest(INSIDE+"reference-check enroll data", input=token)
+        for role, size in (("persist", 2), ("data", 8)):
+            self.guest(INSIDE+f"dd if=/dev/urandom of=/{role}/kept bs=1M count={size} status=none")
+        return self.guest(HASH)
+
+
+INSIDE = "incus exec local:demo --project test -T -- /run/current-system/sw/bin/"
+HASH = INSIDE+"sha256sum /persist/kept /data/kept"
+
+
+def qualify(vm, plan, inventory, admin, provision, runner, receipt, wrapper, candidate=None):
+    os.environ["PATH"] = f"{admin}/bin:{provision}/bin:"+os.environ["PATH"]
+    image = json.loads(Path(receipt).read_bytes())
+    vm.tools(runner)
+    hashes = vm.demo(image, plan["runtime"]["guests"]["demo"])
+    def git(ref):
+        return run("git", "-C", ROOT, "rev-parse", ref).decode().strip()
+    def contract(action, *extra):
+        subprocess.run([sys.executable, ROOT/"tests/native-recovery.py", action, "source", vm.vm,
+                        git("HEAD^"), image["incusFingerprint"], "--paired", "--selection-drill",
+                        "--inventory", inventory, *extra], check=True, timeout=240)
+    contract("bind")
+    check = "sha256sum /var/lib/host-provision/checkpoint; incus config get local:demo volatile.uuid --project test"
+    before = vm.guest(check)
+    boot = vm.guest("cat /proc/sys/kernel/random/boot_id")
+    vm.guest("incus stop local:demo --project test --timeout 90")
+    assert vm.inspect() == "Running"
+    vm.outer("restart", vm.vm, "--timeout", "120")
+    vm.wait("systemctl is-active provision-identity host-bootstrap")
+    assert boot != vm.guest("cat /proc/sys/kernel/random/boot_id") and before == vm.guest(check)
+    vm.guest("test ! -e /run/infrastructure-backup/demo.json; incus start local:demo --project test")
+    vm.wait(INSIDE+"systemctl is-active reference.service")
+    vm.guest(INSIDE+"reference-check verify data", input=Path("credential").read_bytes())
+    assert vm.guest(HASH) == hashes
+    vm.guest("provision reconcile; umask 077; head -c 32 /dev/urandom >/run/staging-key; "
+             "zfs create -o encryption=aes-256-gcm -o keyformat=raw -o keylocation=file:///run/staging-key "
+             "-o mountpoint=/var/lib/incus-backup/staging -o quota=1G system/host/staging; "
+             "chmod 700 /var/lib/incus-backup/staging; mkdir -p /run/infrastructure-lifecycle/client")
+    vm.push(ROOT/"tests/native-borg.py", "/run/native-borg.py")
+    vm.push("credential", "/run/native-probe")
+    capture = [sys.executable, ROOT/"tests/native-borg.py", vm.vm, sys.executable, runner+"/bin/backup-guests", wrapper]
+    subprocess.run(capture, check=True, timeout=300)
+    contract("witness")
+    assert b"received from VM 0 0 " in run(*capture)
+    vm.guest(f"{sys.executable} - {runner}/bin/backup-guests", input=(ROOT/"tests/native-freshness.py").read_bytes())
+    if candidate:
+        vm.guest('systemctl stop tailscaled.service; incus stop local:demo --project test --timeout 90; '
+                 'test "$(ls /sys/class/net)" = lo; incus network create local:br0 --project test ipv4.address=none ipv6.address=none; '
+                 'test -z "$(ls /sys/class/net/br0/brif)"; incus config device add local:demo eth0 nic network=br0 name=eth0 --project test; '
+                 'incus config set local:demo boot.autostart=true --project test; incus start local:demo --project test')
+        vm.wait(INSIDE+"systemctl is-active reference.service")
+        contract("select", "--runner", runner+"/bin/lifecycle", "--check", candidate,
+                 "--candidate-revision", git("HEAD"), "--tree", git("HEAD^{tree}"))
+    contract("withdraw")
+    if candidate:
+        denied = subprocess.run(["incus", "exec", vm.vm, *TEST, "--", runner+"/bin/lifecycle",
+                                 "select", "demo"], capture_output=True, timeout=45)
+        assert denied.returncode and b"missing or revoked grant" in denied.stderr and not denied.stdout
+        print("revoked enrollment blocked selection", flush=True)
+    assert vm.guest(HASH) == hashes
+
+
+if __name__ == "__main__":
+    if not __debug__ or os.getuid() == 0:
+        raise ValueError("unprivileged fixture with assertions required")
+    os.umask(0o077)
+    scenario, inventory, host, *tools = sys.argv[1:]
+    plan = json.loads(Path(inventory).read_bytes())["vm"]
+    assert plan["install"]["project"] == "test" and plan["install"]["id"] == "vm"
+    iso, = (Path(json.loads(Path(host).read_bytes())["artifact"])/"iso").glob("*.iso")
+    with tempfile.TemporaryDirectory() as scratch, VM().create(iso) as vm:
+        os.chdir(scratch)
+        vm.install(plan["install"])
+        if scenario != "install":
+            qualify(vm, plan, inventory, *tools)

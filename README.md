@@ -7,6 +7,27 @@ to use [incus-lab](https://github.com/NicholasBehr/incus-lab).
 
 See the [delivery plan](ROADMAP.md) and [acceptance evidence](ACCEPTANCE.md) for rollout gates.
 
+## Operating model
+
+Git owns non-secret desired state. [The lab inventory](inventory/lab.nix)
+is compiled once into installation, runtime and provisioning views.
+Instance UUIDs, ZFS GUIDs, encryption keys, incident markers and observed
+release checkpoints are local facts. Never commit them as desired state.
+See [the authority boundaries](ARCHITECTURE.md) before changing trust or
+distribution.
+
+The Rust workspace under `packages/` builds three operator entry points.
+
+| Entry point | Responsibility |
+| --- | --- |
+| `infra` | Pair, provision, escrow, revoke and recover |
+| `infra-host` | Enrollment, reconcile, select, apply, hold and backup |
+| `infra-test` | Run the local contract suite or a disposable native scenario |
+
+The original command names remain compatible for existing test tooling.
+The installed bootstrap role exposes enrollment and observation only.
+Building the host executor gives it no deployment authority.
+
 ## Release identity
 
 Each service starts with a proposed first stable version of `1.0.0` under
@@ -122,20 +143,15 @@ On x86_64 Linux with Nix flakes enabled, run the checks sequentially.
 
 ```sh
 nix eval --json path:.#lib.catalog
-nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.versions
-nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.inventory
-nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.targets
-nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.install
-nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.bootstrap
-nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.admin
-nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.publisher
-nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.lifecycle
-nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.fleet
-for target in gateway incus reference; do
-  drv=$(nix path-info --derivation "path:.#checks.x86_64-linux.artifact-$target") || exit 1
-  nix-store --realise --option max-jobs 1 --option cores 1 "$drv" || exit 1
-done
+nix run --max-jobs 1 --cores 1 path:.#infra-test -- local
 ```
+
+For a subset, append check names, for example `local lifecycle fleet`.
+The same command runs in CI. The artifact matrix remains selective.
+The native path is separate and requires the restricted test enrollment,
+a trusted checkout with a parent commit, and an unprivileged controller.
+Use the [native test instructions](BACKUPS.md#repeatable-native-harness).
+Do not expose that credential to PR code.
 
 The [compiler](lib/deployment-inventory.nix) and [synthetic tests](tests/deployment-contract)
 come from [the deployment design](https://github.com/NicholasBehr/incus-lab/tree/44b4c84270e4d563fe8b19a12d5a273c6bc5bb560f3d060e99e1dad11c7ff24a).

@@ -99,8 +99,58 @@ pub(super) fn run(dir: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn admit(dir: &Path, grant: Grant, prior: Option<&Journal>) -> Result<Option<Plan>> {
+    let scope = grant.scope;
+    let (before, state) = scope.live()?;
+    require!(state == State::Online, "expected online guest");
+    let (index, candidate) = review(dir, &scope, &before, prior.is_some())?;
+    let Some(after) = candidate else {
+        require!(
+            prior.is_some_and(|j| j.phase == Phase::Committed
+                && j.plan.as_ref().is_some_and(|p| p.after == before)),
+            "no eligible release"
+        );
+        return Ok(None);
+    };
+    if let Some(j) = prior {
+        let old = j
+            .plan
+            .as_ref()
+            .ok_or("legacy transaction requires inspection")?;
+        require!(
+            j.phase != Phase::Cancelled
+                || grant.revision > old.grant_revision
+                || after != old.after,
+            "cancelled transition"
+        );
+    }
+    build::verify(&scope, &after)?;
+    index.current()?;
+    let generation = match prior {
+        Some(j) => j
+            .generation
+            .checked_add(1)
+            .ok_or("generation overflow")?
+            .max(grant.revision),
+        None => grant.revision,
+    };
+    let plan = Plan {
+        scope,
+        before,
+        after,
+        generation,
+        grant_revision: grant.revision,
+        catalog_generation: index.generation,
+    };
+    plan.validate(
+        &plan.deployment,
+        &fs::read_to_string(root().join("etc/infrastructure/identity"))?,
+    )?;
+    plan.valid_time()?;
+    Ok(Some(plan))
+}
+
 pub(super) enum Gate {
-    Admission,
     BeforeFence,
     Isolated,
 }
@@ -108,14 +158,11 @@ pub(super) enum Gate {
 // The parent owns the deployment lock across capture and the locked worker.
 // Require the prior checkpoint once the operation has entered its journal.
 pub(super) fn verify(dir: &Path, plan: &Plan, gate: Gate) -> Result<()> {
-    let (index, candidate) = review(
-        dir,
-        &plan.scope,
-        &plan.before,
-        !matches!(gate, Gate::Admission),
-    )?;
+    let (index, candidate) = review(dir, &plan.scope, &plan.before, true)?;
     require!(
-        index.releases.contains(&plan.after) && !index.withdrawn.contains(&plan.after.image),
+        index.generation >= plan.catalog_generation
+            && index.releases.contains(&plan.after)
+            && !index.withdrawn.contains(&plan.after.image),
         "release absent or withdrawn"
     );
     require!(
