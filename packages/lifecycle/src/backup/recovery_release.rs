@@ -249,6 +249,11 @@ pub(super) fn run(
 
 #[cfg(feature = "native-test")]
 pub(crate) fn isolated_bridge() -> Result<()> {
+    test_bridge(None)
+}
+
+#[cfg(feature = "native-test")]
+pub(crate) fn test_bridge(attached: Option<&str>) -> Result<()> {
     let networks = list(&[
         "network",
         "list",
@@ -265,7 +270,9 @@ pub(crate) fn isolated_bridge() -> Result<()> {
     require!(
         bridge["managed"] == true
             && bridge["type"] == "bridge"
-            && bridge["used_by"] == json!([])
+            && bridge["used_by"]
+                .as_array()
+                .is_some_and(|used| used.len() == usize::from(attached.is_some()))
             && config["ipv4.address"] == "none"
             && config["ipv6.address"] == "none"
             && config
@@ -274,9 +281,17 @@ pub(crate) fn isolated_bridge() -> Result<()> {
                     k.as_str(),
                     "ipv4.address" | "ipv6.address" | "volatile.bridge.hwaddr"
                 )))
-            && fs::read_dir("/sys/class/net/br0/brif")?.next().is_none()
-            && fs::read_dir("/sys/class/net")?
-                .all(|item| item.is_ok_and(|i| i.file_name() == "br0" || i.file_name() == "lo")),
+            && fs::read_dir("/sys/class/net/br0/brif")?
+                .map(|entry| entry.map(|e| e.file_name()))
+                .collect::<std::io::Result<Vec<_>>>()?
+                .iter()
+                .map(|n| n.to_str())
+                .eq(attached.map(Some))
+            && fs::read_dir("/sys/class/net")?.all(|item| item.is_ok_and(|i| i.file_name()
+                == "br0"
+                || i.file_name() == "lo"
+                || attached
+                    .is_some_and(|name| i.file_name() == name || i.file_name() == "tailscale0"))),
         "unexpected host interface or bridge configuration"
     );
     Ok(())

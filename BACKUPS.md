@@ -277,12 +277,16 @@ nix run --max-jobs 1 --cores 1 path:.#infra-test -- native recovery
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native host-gateway
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native host-incus
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native canary
+nix run --max-jobs 1 --cores 1 path:.#infra-test -- native occupied
 ```
 
-The canary runs an isolated Prowlarr guest, creates a synthetic API tag
-and verifies the tag and configuration through both a root rebuild and
-a restore to a separate volume. It checks the archived image fingerprint
-and SQLite integrity. The harness owns the ephemeral Borg repository and
+The canary creates three tags through the Prowlarr API on a legacy-layout
+fixture. It verifies the encrypted recovery pair before upgrading to a
+distinct hardened service image. After source removal, a new VM imports
+the extracted root and restores the archived state before application
+startup. It repeats the upgrade, checking the tags, configuration digest,
+volume identity, loopback isolation and SQLite integrity on both machines.
+The two packages use the same upstream application version. The harness owns the ephemeral Borg repository and
 passphrase. This scenario requires no hosted account.
 
 The Rust driver realizes one target at a time. The disposable fixture checks

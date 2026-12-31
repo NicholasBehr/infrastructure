@@ -21,6 +21,8 @@ macro_rules! require {
 }
 mod authority;
 mod backup;
+#[cfg(feature = "native-test")]
+mod distribution;
 #[cfg(any(feature = "native-test", feature = "fixture"))]
 mod fleet;
 #[cfg(feature = "native-test")]

@@ -13,8 +13,9 @@ The [signed fleet](FLEET.md) drives the isolated native test runner.
 The installed host initializes its own identity. Provisioning, reconciliation
 and recovery run in the restricted test harness. The foreground
 [host controller](FLEET.md#reconciliation-and-execution) can run once or watch
-the local signed mirror. The [native scenarios](BACKUPS.md#repeatable-native-harness)
-cover first placement, backup, rotation, recovery and host boot trials.
+a signed mirror or an isolated loopback publisher. The [native scenarios](BACKUPS.md#repeatable-native-harness)
+cover placement, backup, rotation, recovery, occupied host boot trials
+and a two-host Prowlarr migration rehearsal.
 Production activation remains disabled.
 
 Git owns non-secret desired state. [The lab inventory](inventory/lab.nix)

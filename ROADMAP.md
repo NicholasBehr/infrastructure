@@ -70,10 +70,11 @@ requirements. Only the test reference workload is eligible for mutation.
    Keep the vault and tailnet synthetic.
 4. Exercise autonomous reconciliation on a disposable VM. Production polling,
    durable publication authority and host-facing freshness remain separate gates.
-5. Refuse self-upgrade on an occupied VM and test empty-host fallback.
-   Automatic draining, physical hardware and firmware remain open.
+5. Refuse unknown guests and rehearse draining a verified reference guest
+   through fallback and promotion with `native occupied`. General fleet
+   draining, physical hardware and firmware remain open.
 6. Run `nix run path:.#infra-test -- native canary` for the isolated Prowlarr
-   root replacement. Require paired recovery and a separate approval for
+   upgrade and paired recovery on a replacement VM. Require separate approval for
    each workload before migration. This fixture never enters the release catalog.
 
 ## Signed fleet transition

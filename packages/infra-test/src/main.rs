@@ -83,7 +83,8 @@ fn native(scenario: &str) -> Result<()> {
     .arg(&plan)
     .arg(check(&format!("artifact-{}", role.unwrap_or("incus")))?);
     if scenario == "canary" {
-        cmd.arg(build("lab-prowlarr-check")?);
+        cmd.arg(build("lab-prowlarr-check")?)
+            .arg(build("lab-upgraded-check")?);
     } else if scenario != "install" {
         for package in ["admin", "lab-backup"] {
             cmd.arg(build(package)?);
@@ -93,8 +94,11 @@ fn native(scenario: &str) -> Result<()> {
         } else {
             cmd.arg(check("artifact-reference")?).arg(env!("NSS"));
         }
-        if matches!(scenario, "selection" | "rotation") {
+        if matches!(scenario, "selection" | "rotation" | "occupied") {
             cmd.arg(build("lab-candidate-check")?);
+            if scenario == "occupied" {
+                cmd.arg(build("lab-incus-check")?);
+            }
         }
     }
     if !cmd.status()?.success() {
@@ -119,11 +123,11 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        ["native", scenario @ ("install" | "backup" | "selection" | "rotation" | "recovery" | "host-incus" | "host-gateway" | "canary")] => {
+        ["native", scenario @ ("install" | "backup" | "selection" | "rotation" | "occupied" | "recovery" | "host-incus" | "host-gateway" | "canary")] => {
             native(scenario)
         }
         _ => Err(
-            "usage: infra-test local [CHECK ...] | native install|backup|selection|rotation|recovery|host-incus|host-gateway|canary".into(),
+            "usage: infra-test local [CHECK ...] | native install|backup|selection|rotation|occupied|recovery|host-incus|host-gateway|canary".into(),
         ),
     }
 }

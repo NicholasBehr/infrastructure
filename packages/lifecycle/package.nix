@@ -5,6 +5,7 @@
   gitMinimal,
   age,
   borgbackup,
+  curl,
   fixture ? false,
   nativeTest ? false,
 }:
@@ -17,6 +18,7 @@ rustPlatform.buildRustPackage (
   // {
     pname = "lifecycle";
     version = "0.1.0";
+    CURL = if nativeTest then "${curl}/bin/curl" else null;
     BORG = borgbackup + "/bin/borg";
     SSH = openssh + "/bin/ssh";
     postInstall = ''

@@ -91,6 +91,12 @@ Incus additionally reserves the shared allocation plus 1/16 headroom.
 This is a minimum check, not a guarantee that future generations fit.
 
 Incus mounts `system/host/{root,nix,persist}` at `/`, `/nix`, `/persist`.
+The installer creates these boot datasets without ZFS encryption. Early
+pool import has an empty dataset key list. This keeps ephemeral backup
+staging keys out of the boot path. If a boot dataset ever needs native
+encryption, declare its key source and include that dataset explicitly
+before deploying such a layout. Disk swap encryption is independent.
+
 The logical fast pool maps to `system/incus/fast`. Bulk maps to
 `system/incus/bulk` on one disk or `bulk/incus/bulk` on dedicated disks.
 The single-disk parent quota limits aggregate use. Both inventory budgets
@@ -235,7 +241,7 @@ nix run --max-jobs 1 --cores 1 path:.#infra-test -- native host-incus
 The [fixture](tests/native-host.py) imports a candidate closure into the
 test VM's Nix store and pairs a signed fleet containing both inspected
 builds. The native-only host worker accepts a patch for the paired role,
-requires an empty guest inventory and no guest operations, and checks the
+checks for undeclared guests and unresolved operations, then verifies the
 existing boot profile. It builds both boot entries with the old system
 still selected and arms the candidate once via systemd-boot.
 
@@ -248,8 +254,19 @@ persistent default. A subsequent reboot checks the selected closure and
 installation key. Inspect `journalctl -u host-trial` and the trial records
 in `/var/lib/infrastructure-lifecycle` before attempting a retry.
 
+For an occupied Incus VM run `nix run path:.#infra-test -- native occupied`.
+This extends the rotation scenario with one enrolled reference guest.
+The fixture switches from the disposable loopback server to a signed
+local publication for boot. The worker locks the controller, deployment
+and instance in order. It requires a committed upgrade, matching protected
+volumes and recovery point, an active enrollment, a current release and a
+healthy guest. An upgrade hold blocks draining. The worker records the
+binding and stops the guest gracefully with autostart retained. A pending
+trial blocks competing captures and reconciliation. Promotion requires
+the same binding and a healthy guest after Incus autostart.
+
 This is a one-update VM rehearsal. It exercises a userspace health
 failure. A boot hang before systemd runs still needs an external reset.
-The previous entry remains available from the boot menu. Live guest
+The previous entry remains available from the boot menu. Multi-guest
 drain, remote cache transport, Secure Boot and physical firmware require
 separate qualification.

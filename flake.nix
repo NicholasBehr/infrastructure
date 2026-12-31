@@ -33,6 +33,19 @@
           environment.etc."reference-generation".text = "candidate";
         };
       };
+      upgradedApp = import ./lib/builds.nix {
+        inherit nixpkgs pkgs;
+        hosts = { };
+        guests.prowlarr = {
+          imports = [ ./systems/prowlarr-lab.nix ];
+          environment.etc."service-release".text = "infrastructure/prowlarr/1.0.0";
+          systemd.services.prowlarr.serviceConfig = {
+            PrivateTmp = true;
+            ProtectSystem = "strict";
+            ReadWritePaths = [ "/persist" ];
+          };
+        };
+      };
       trialCheck =
         name:
         import ./tests/artifact.nix {
@@ -83,6 +96,12 @@
         lab-incus-check = trialCheck "incus";
         lab-gateway-check = trialCheck "gateway";
         lab-candidate-check = trialCheck "reference";
+        lab-upgraded-check = import ./tests/artifact.nix {
+          inherit pkgs labExecutor;
+          name = "prowlarr";
+          contract = upgradedApp.contracts.prowlarr;
+          inherit (upgradedApp) packages;
+        };
         lab-prowlarr-check = trialCheck "prowlarr";
       };
       lib = {

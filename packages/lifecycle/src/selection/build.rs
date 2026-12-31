@@ -40,6 +40,20 @@ pub(crate) fn verify(scope: &Scope, release: &Release) -> Result<()> {
 }
 
 fn evidence(repository: &str, service: &str, release: &Release) -> Result<Receipt> {
+    evidence_from(
+        repository,
+        service,
+        release,
+        &root().join("etc/infrastructure/lifecycle"),
+    )
+}
+
+fn evidence_from(
+    repository: &str,
+    service: &str,
+    release: &Release,
+    source: &Path,
+) -> Result<Receipt> {
     release.validated_version()?;
     let etc = root().join("etc/infrastructure");
     let keys = etc.join("lifecycle");
@@ -59,7 +73,7 @@ fn evidence(repository: &str, service: &str, release: &Release) -> Result<Receip
     for other in keys_to_check {
         require!(builder != pin(&other)?, "independent builder required");
     }
-    let file = keys.join(format!("{}.build", release.image));
+    let file = source.join(format!("{}.build", release.image));
     let body = read(&file)?;
     let namespace = if cfg!(any(feature = "fixture", feature = "native-test")) {
         "infrastructure-test-build-v1"
@@ -102,7 +116,22 @@ pub(crate) fn stage(
     release: &Release,
     fleet: &provision::fleet::VerifiedHost,
 ) -> Result<()> {
-    let receipt = evidence("NicholasBehr/infrastructure", service, release)?;
+    let pull = distribution::enabled()?;
+    let keys = root().join("etc/infrastructure/lifecycle");
+    let pending = tempfile::tempdir_in(&keys)?;
+    if pull {
+        require!(hex(&release.image, 64), "invalid fingerprint");
+        for suffix in ["build", "build.sig"] {
+            let file = format!("{}.{suffix}", release.image);
+            distribution::fetch(&file, 1 << 20, &pending.path().join(&file))?;
+        }
+    }
+    let receipt = evidence_from(
+        "NicholasBehr/infrastructure",
+        service,
+        release,
+        if pull { pending.path() } else { &keys },
+    )?;
     require!(
         fleet.releases(service).any(|(r, withdrawn)| !withdrawn
             && r.revision == release.revision
@@ -114,6 +143,13 @@ pub(crate) fn stage(
             && r.build.rootfs.as_ref() == Some(&receipt.rootfs_sha256)),
         "publication and build disagree"
     );
+    if pull {
+        for suffix in ["build.sig", "build"] {
+            let name = format!("{}.{suffix}", release.image);
+            fs::rename(pending.path().join(&name), keys.join(name))?;
+        }
+        File::open(&keys)?.sync_all()?;
+    }
     let present = || -> Result<bool> {
         Ok(list(&[
             "image",
@@ -137,6 +173,20 @@ pub(crate) fn stage(
     let dir = root()
         .join("var/lib/host-provision/artifacts")
         .join(&release.image);
+    let scratch;
+    let dir = if pull {
+        scratch = tempfile::tempdir_in(root().join("var/lib/host-provision"))?;
+        for (part, limit) in [("metadata.tar.xz", 1 << 20), ("rootfs.tar.xz", 512 << 20)] {
+            distribution::fetch(
+                &format!("{}/{part}", release.image),
+                limit,
+                &scratch.path().join(part),
+            )?;
+        }
+        scratch.path().to_owned()
+    } else {
+        dir
+    };
     let meta = dir.join("metadata.tar.xz");
     let data = dir.join("rootfs.tar.xz");
     let mut fingerprint = Sha256::new();

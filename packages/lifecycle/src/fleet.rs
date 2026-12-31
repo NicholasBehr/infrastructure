@@ -328,8 +328,12 @@ pub(super) fn admit(dir: &Path, id: &str, prior: Option<&Journal>) -> Result<Opt
         id,
         &fs::read_to_string(root().join("etc/infrastructure/identity"))?,
     )?;
-    selection::verify(dir, &plan, Gate::BeforeFence)?;
     selection::stage(&plan.service, &plan.after, &fleet)?;
+    selection::verify(dir, &plan, Gate::BeforeFence)?;
+    require!(
+        authorize(&plan)? == fleet.generation(),
+        "publication changed during download"
+    );
     plan.images()?;
     plan.valid_time()?;
     Ok(Some(plan))
@@ -348,7 +352,19 @@ pub(super) fn local() -> Result<VerifiedHost> {
     static CHECKPOINT: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = CHECKPOINT.lock().map_err(|_| "checkpoint lock poisoned")?;
     let dir = directory();
+    #[cfg(feature = "fixture")]
     let remote = dir.join("remote");
+    #[cfg(feature = "native-test")]
+    let incoming;
+    #[cfg(feature = "native-test")]
+    let remote = if distribution::enabled()? {
+        incoming = tempfile::tempdir_in(&dir)?;
+        let file = incoming.path().join("fleet.bundle");
+        distribution::fetch("fleet.bundle", 16 << 20, &file)?;
+        file
+    } else {
+        dir.join("remote")
+    };
     let fleet = provision::fleet::pull(&[
         remote.to_str().ok_or("remote")?,
         dir.to_str().ok_or("checkpoint")?,
@@ -387,6 +403,13 @@ fn apply(id: &str, generation: u64, decision: &Decision) -> Result<&'static str>
 }
 
 fn cycle(dry: bool) -> Result<()> {
+    #[cfg(feature = "native-test")]
+    require!(
+        !root()
+            .join("var/lib/infrastructure-lifecycle/trial.json")
+            .try_exists()?,
+        "host trial pending"
+    );
     let fleet = local()?;
     #[cfg(feature = "native-test")]
     let rows = list(&["list", "local:", "--project", PROJECT, "--format", "json"])?;

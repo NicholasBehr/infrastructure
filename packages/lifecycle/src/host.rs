@@ -1,4 +1,4 @@
-// Empty, networkless test installations only. Retain the old system as the
+// Isolated test installations only. Retain the old system as the
 // bootloader default until a fresh boot verifies the same signed selection.
 use super::*;
 use provision::fleet::VerifiedHost;
@@ -15,6 +15,7 @@ struct Trial {
     before: String,
     after: String,
     boot: String,
+    guest: Option<String>,
 }
 
 fn invoke(exe: &str, args: &[&str]) -> Result<()> {
@@ -31,9 +32,13 @@ fn boot() -> Result<String> {
 }
 
 fn verify(role: &str, pins: &[&str]) -> Result<VerifiedHost> {
-    let mut args = vec![REMOTE, FLEET];
-    args.extend_from_slice(pins);
-    let fleet = provision::fleet::pull(&args).map_err(|e| e.to_string())?;
+    let fleet = if pins.is_empty() {
+        fleet::local()?
+    } else {
+        let mut args = vec![REMOTE, FLEET];
+        args.extend_from_slice(pins);
+        provision::fleet::pull(&args).map_err(|e| e.to_string())?
+    };
     let runtime = fleet.runtime();
     require!(
         runtime["system"] == role
@@ -45,27 +50,101 @@ fn verify(role: &str, pins: &[&str]) -> Result<VerifiedHost> {
                     "lab-exit"
                 }
             && runtime["upgrade"] == "patch"
-            && runtime["guests"].as_object().is_some_and(|g| g.is_empty())
             && fleet.installation()
                 == provision::digest(&read(Path::new("/var/lib/host-provision/keys/reader.pub"))?),
-        "wrong test installation or nonempty fleet"
+        "wrong test installation"
     );
     for service in ["host-bootstrap", "host-swap", "provision-identity"] {
         invoke("systemctl", &["is-active", "--quiet", service])?;
     }
+    let guests = runtime["guests"].as_object().ok_or("guest inventory")?;
+    let occupied = !guests.is_empty();
+    require!(
+        !occupied || (role == "incus" && guests.len() == 1 && guests.contains_key("demo")),
+        "unsupported test fleet"
+    );
     if role == "incus" {
+        let rows = list(&["list", "local:", "--project", "test", "--format", "json"])?;
         require!(
-            list(&["list", "local:", "--project", "test", "--format", "json"])?.is_empty(),
+            rows.len() == guests.len() && rows.iter().all(|r| r["name"] == "demo"),
             "guests must be drained"
         );
+        if occupied {
+            let port = rows[0]["config"]["volatile.eth0.host_name"]
+                .as_str()
+                .ok_or("missing guest port")?;
+            backup::recovery_release::test_bridge(Some(port))?;
+        }
     }
     require!(
-        !Path::new("/var/lib/incus-backup/journals").try_exists()?
-            && fs::read_dir(STATE)?
-                .all(|e| e.is_ok_and(|entry| entry.file_type().is_ok_and(|t| !t.is_dir()))),
+        (occupied || !Path::new("/var/lib/incus-backup/journals").try_exists()?)
+            && fs::read_dir(STATE)?.all(|e| e.is_ok_and(|entry| entry
+                .file_type()
+                .is_ok_and(|t| !t.is_dir() || (occupied && entry.file_name() == "demo")))),
         "guest operations require inspection"
     );
     Ok(fleet)
+}
+
+// The same lock order as guest reconciliation. Keep all guards until
+// reboot admission or confirmation has finished.
+struct Occupant {
+    _deployment: File,
+    _instance: File,
+    plan: Plan,
+    binding: String,
+}
+
+fn occupant(fleet: &VerifiedHost) -> Result<Option<Occupant>> {
+    if fleet.runtime()["guests"].get("demo").is_none() {
+        return Ok(None);
+    }
+    let dir = Path::new(STATE).join("demo");
+    let deployment = lifecycle_lock(&dir)?;
+    let instance = backup::instance_lock("demo")?;
+    instance.try_lock()?;
+    require!(!held(&dir)?, "guest held");
+    let journal: Journal = serde_json::from_slice(&read(&dir.join("current.json"))?)?;
+    let plan = journal.plan.ok_or("missing guest plan")?;
+    let (scope, release) = backup::installed("demo")?;
+    require!(
+        journal.phase == Phase::Committed
+            && journal.binding == plan.binding()?
+            && plan.after == release
+            && serde_json::to_value(&scope)? == serde_json::to_value(&plan.scope)?
+            && fleet::verified_scope(&scope)?.generation() == fleet.generation()
+            && fleet::choose(fleet, &scope.service, &scope.upgrade, Some(&release))?.is_none(),
+        "guest not converged"
+    );
+    plan.recovery(
+        journal.post.as_deref().ok_or("missing recovery point")?,
+        &release,
+    )?;
+    invoke(
+        "incus",
+        &[
+            "exec",
+            "local:demo",
+            "--project",
+            "test",
+            "-T",
+            "--",
+            "/run/current-system/sw/bin/systemctl",
+            "is-active",
+            "--quiet",
+            "reference.service",
+        ],
+    )?;
+    Ok(Some(Occupant {
+        _deployment: deployment,
+        _instance: instance,
+        plan,
+        binding: journal.binding,
+    }))
+}
+
+fn binding(guest: &Option<Occupant>) -> Option<String> {
+    guest.as_ref().map(|g| g.binding.clone())
 }
 
 fn select(fleet: &VerifiedHost, role: &str, before: &str) -> Result<String> {
@@ -133,11 +212,41 @@ fn confirm(role: &str, trial: &Trial) -> Result<()> {
             && fs::canonicalize(PROFILE)? == Path::new(&trial.before),
         "unexpected trial boot"
     );
+    if trial.guest.is_some() {
+        // Incus autostart and guest systemd may still be converging.
+        for _ in 0..30 {
+            if tool("incus")
+                .args([
+                    "exec",
+                    "local:demo",
+                    "--project",
+                    PROJECT,
+                    "-T",
+                    "--",
+                    "/run/current-system/sw/bin/systemctl",
+                    "is-active",
+                    "--quiet",
+                    "reference.service",
+                ])
+                .output()?
+                .status
+                .success()
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    }
     let fleet = verify(role, &[])?;
     require!(
         fleet.generation() == trial.generation
             && select(&fleet, role, &trial.before)? == trial.after,
         "trial authority changed"
+    );
+    let guest = occupant(&fleet)?;
+    require!(
+        binding(&guest) == trial.guest,
+        "guest changed across reboot"
     );
     invoke("host-storage", &["verify"])?;
     let next = entry(&trial.after)?;
@@ -154,8 +263,14 @@ pub(super) fn run(args: &[&str]) -> Result<()> {
     };
     require!(
         fs::read_to_string("/etc/infrastructure/role")?.trim() == role
-            && fs::read_dir("/sys/class/net")?
-                .all(|e| e.is_ok_and(|d| d.file_name() == "lo" || d.file_name() == "tailscale0")),
+            && fs::read_dir("/sys/class/net")?.all(|e| e.is_ok_and(|d| d.file_name() == "lo"
+                || d.file_name() == "tailscale0"
+                || (role == "incus"
+                    && (d.file_name() == "br0"
+                        || d.path()
+                            .join("master")
+                            .canonicalize()
+                            .is_ok_and(|p| p.ends_with("br0")))))),
         "unexpected role or network"
     );
     let dir = Path::new(STATE);
@@ -201,7 +316,9 @@ pub(super) fn run(args: &[&str]) -> Result<()> {
     );
     let after = select(&fleet, role, &before)?;
     invoke("nix-store", &["--verify-path", &after])?;
+    let guest = occupant(&fleet)?;
     let trial = Trial {
+        guest: binding(&guest),
         generation: fleet.generation(),
         before,
         after,
@@ -247,6 +364,11 @@ pub(super) fn run(args: &[&str]) -> Result<()> {
         "stale host selection"
     );
     backup::save(&pending, &serde_json::to_value(&trial)?)?;
+    if let Some(g) = &guest {
+        g.plan.check(&g.plan.after, State::Online)?;
+        g.plan.stop()?;
+        g.plan.check(&g.plan.after, State::StoppedOnline)?;
+    }
     invoke("bootctl", &["set-oneshot", &candidate])?;
     println!("armed one-shot host trial");
     if reboot {

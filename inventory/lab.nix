@@ -4,6 +4,7 @@
   project = "test";
   hosts.vm = {
     system = "incus";
+    upgrade = "patch";
     hostname = "lab-virtual";
     install = {
       controlServer = "http://127.0.0.1:8080";

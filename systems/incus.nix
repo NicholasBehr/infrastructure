@@ -22,6 +22,9 @@
   systemd.services.zfs-import-bulk.unitConfig.ConditionPathExists = "/etc/infrastructure/dedicated";
   systemd.services.zfs-sync-bulk.unitConfig.ConditionPathExists = "/etc/infrastructure/dedicated";
   boot.zfs = {
+    # All boot datasets are unencrypted at the ZFS layer. In particular,
+    # never attempt to unlock disposable staging with a previous boot's key.
+    requestEncryptionCredentials = [ ];
     forceImportRoot = false;
     forceImportAll = false;
     extraPools = [ "bulk" ];

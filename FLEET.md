@@ -1,10 +1,9 @@
 # Signed fleet publication
 
 This is a test-domain implementation. The public GitHub repository name in
-the payload is an identity check. The transport accepts only an absolute
-or relative local bare test repository with an
-`infrastructure-test-remote` marker. The native VM reads a networkless
-mirror supplied by the harness. No GitHub token, live signing identity,
+the payload is an identity check. The verifier accepts a marked bare test repository
+or a Git bundle. The native VM pairs once against a staged bundle.
+For rotation it pulls subsequent publications from a loopback forge. No GitHub token, live signing identity,
 Storage Box account or 1Password item is needed.
 
 ## Run the gates
@@ -149,6 +148,24 @@ The controller selects the release and performs the import.
 The test VM keeps its checkpoint under `/var/lib/host-provision/fleet`.
 Only the test reference deployment can be rotated. Legacy selection,
 approval and replay cases remain available to the isolated fault suite.
+
+## Autonomous download in the VM
+
+The test harness starts an HTTP fixture bound to `127.0.0.1:8080` inside
+the networkless VM. Only public test artifacts belong in its directory.
+With `/var/lib/host-provision/fleet/pull` present, the native runner
+fetches a fresh bundle at each authority check. Failure blocks the pass
+even if a prior mirror remains. A checkpoint prevents going backwards.
+Serving the same valid generation indefinitely remains possible.
+
+The selected fingerprint determines the receipt, detached signature
+and two image filenames. The endpoint and builder pin are independent
+of those files. The runner limits the bundle to 16 MiB, the metadata
+and each evidence file to 1 MiB and the root archive to 512 MiB. It
+compares the signed release, signed inspection and image bytes before
+import and rechecks authority before admission. Interrupted work reuses
+the pinned journal. The fixture simulates publication availability and
+does not establish production GitHub freshness or cache retention.
 
 ## Direct delivery rehearsal
 

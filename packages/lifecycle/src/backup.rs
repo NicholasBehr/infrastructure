@@ -553,6 +553,13 @@ pub fn run(args: &[&str]) -> Result<()> {
     } else {
         lock.lock()?;
     }
+    #[cfg(feature = "native-test")]
+    require!(
+        !root()
+            .join("var/lib/infrastructure-lifecycle/trial.json")
+            .try_exists()?,
+        "host trial pending"
+    );
     let pending = journals().join(format!("{id}.pending"));
     if let ["resolve", _, operation] = args {
         let record: Value = serde_json::from_slice(&read(&pending)?)?;

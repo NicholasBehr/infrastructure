@@ -173,9 +173,15 @@ def select_release():
     assert receipt["incusFingerprint"]!=args.image
     guest("/run/current-system/sw/bin/mkdir","-p","/etc/infrastructure/lifecycle")
     from native import deliver_build
-    deliver_build(push,args.check,"1.0.1",args.candidate_revision,args.tree)
+    def publish(source,dest):
+        if args.rotation:
+            if source == "builder.pub":
+                return  # The builder was pinned during initial placement.
+            dest = "/var/lib/lab-forge/"+source
+        push(source,dest)
+    deliver_build(publish,args.check,"1.0.1",args.candidate_revision,args.tree)
     if args.rotation:
-        inbox="/var/lib/host-provision/artifacts/"+receipt["incusFingerprint"]
+        inbox="/var/lib/lab-forge/"+receipt["incusFingerprint"]
         guest("/run/current-system/sw/bin/mkdir","-p",inbox)
         for file in ("metadata.tar.xz","rootfs.tar.xz"):
             push(artifact/file,inbox+"/"+file)

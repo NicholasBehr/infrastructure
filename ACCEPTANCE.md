@@ -5,7 +5,48 @@ machine tests below used the restricted Incus test project, isolated machines
 and synthetic data. Only the explicitly authorized Storage Box exercise used
 hosted backup storage. No production secrets were used.
 
-## Milestone 5 isolated qualification
+## Milestone 5 delivery, host maintenance and migration
+
+The isolated reference VM rejected a damaged bundle and an older signed
+generation. With the publisher offline, the watcher failed closed despite
+the original local mirror. Once the publication returned, it downloaded
+the candidate evidence and image using the original independent builder
+pin. An incorrect metadata part failed before image import. With Borg
+unavailable, the admitted plan remained at PreBackup. A fresh process
+resumed that binding, verified both captures and committed the rotation.
+The first run measured a 42.685-second gap between successful probes.
+
+The first occupied boot exposed an initrd failure importing the system
+pool after the volatile staging key disappeared. The pinned NixOS import
+unit enumerated encrypted descendants, including an unmounted dataset.
+The Incus installer uses no encrypted boot datasets. Its early import now
+requests no keys and the lab creates staging with explicit mounting.
+
+On the rebuilt host a hold blocked staging. After release the worker
+verified the committed reference deployment and its recovery point,
+drained the guest and armed a one-shot boot. With signed state withheld,
+the candidate rebooted to the original default and Incus restarted the
+guest. The same trial succeeded on explicit retry. A subsequent reboot
+preserved the promoted system, installation key, guest credential, both
+payload hashes and volume identities. Reconciliation returned unchanged.
+The prior staging key remained unavailable. The fixture created a fresh
+encrypted spool and a due backup passed with a 2.357-second probe gap.
+The full scenario removed its VM and ISO. This tests one committed guest.
+Host closure transport, boot-time publication and fresh staging allocation
+were supplied by the harness.
+
+The offline Prowlarr scenario created three tags through the application
+API. It encrypted and verified a Borg recovery pair before changing roots.
+The hardened candidate enforced a read-only system with writable persistence.
+The harness removed the source, installed a fresh VM and imported the
+extracted image. Startup without the required mount was blocked. The
+restored application and repeated upgrade preserved all three tags and
+the configuration digest on a different ZFS GUID. SQLite quick checks
+passed and both VMs were removed. This uses a legacy-layout fixture and
+the same upstream Prowlarr version on both sides. It exercises service
+packaging and recovery independently of provider enrollment.
+
+## Earlier Milestone 5 isolated qualification
 
 [Protected test run 52993087301](https://github.com/NicholasBehr/infrastructure/actions/runs/52993087301)
 published the inspected reference image and its two store dependencies
