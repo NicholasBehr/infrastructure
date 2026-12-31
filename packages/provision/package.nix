@@ -27,6 +27,9 @@ rustPlatform.buildRustPackage {
       ]);
   };
   cargoLock.lockFile = ./Cargo.lock;
+  # A concurrent fork can briefly inherit a directory lock until exec,
+  # racing tests that immediately reacquire it with try_lock.
+  dontUseCargoParallelTests = true;
   preCheck = lib.optionalString stdenv.hostPlatform.isLinux ''
     export TEST_SSHD="${openssh}/bin/sshd"
     export TEST_NSS="${nss_wrapper}/lib/libnss_wrapper.so"
