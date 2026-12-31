@@ -4,6 +4,34 @@ This document separates demonstrated behavior from rollout requirements. All
 machine tests below used the restricted Incus test project, isolated machines
 and synthetic data. No hosted backup storage or production secrets were used.
 
+## Milestone 1 qualification
+
+The local driver passed versions, inventory, targets, install, bootstrap,
+admin, lifecycle, fleet, publisher, artifact-incus, artifact-gateway and
+artifact-reference. Rust and Nix formatting, isolated cache verification
+and the reference inspection step from the workflow also passed locally.
+
+At `c46669c`, `infra-test native selection` installed the inspected Incus
+ISO on a single virtual disk and registered both pools. The paired deployment
+kept its UUID, host checkpoint, credential and both payload hashes through
+a reboot. The synthetic SSH Borg provider transferred 289,690,712 bytes
+to the VM and 289,657,264 bytes from it in 18.957 seconds. The readiness
+probe bounded one gap at 2.153 seconds across 140 probes. The measured
+staging peak was 278,597,596 bytes. These observations describe one lab run.
+
+Independent recovery staging verified 2,151,456 bytes for persist and
+8,456,776 for data. The repeat opened no SSH session. The host rejected
+a changed receipt, stale timestamp, wrong signature domain, withdrawn
+release and replay. Withdrawing the paired deployment blocked selection
+and left the guest running with both hashes unchanged. The harness verified
+removal of its VM and ISO on success and on the earlier attempt that lost
+the Incus connection during guest enrollment.
+
+Native selection used two inspected images and synthetic revision labels.
+The standing upgrade grant and locked mutation path ran in the lifecycle
+fixture only. This run did not switch a native root, restore an empty host,
+publish live artifacts or contact a hosted backup provider.
+
 ## Baseline and build selection
 
 The development baseline at `bce09b9` contained 12 commits beyond main.
