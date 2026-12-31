@@ -22,7 +22,7 @@ def run(*args, **kw):
     timeout=kw.pop("timeout",240)
     # Only repeat reads or identical uploads of immutable test inputs.
     # Never replay unknown outcomes of remote commands.
-    repeatable=(args[:3]==("incus","file","push") or args[:2] in (("incus","list"),("incus","project"),("incus","remote"))
+    repeatable=(kw.pop("read_only",False) or args[:3]==("incus","file","push") or args[:2] in (("incus","list"),("incus","project"),("incus","remote"))
               or args[:4]==("incus","storage","volume","list")
               or (args[:2]==("incus","exec") and "--" in args
                   and args[args.index("--")+1]=="/run/current-system/sw/bin/cat"))
@@ -216,7 +216,7 @@ def deliver_fleet(vm, runner, publish, installation, pair=False):
 
 
 def publish_source(vm,inventory,host,admin,runner,receipt,candidate,revision,next_revision):
-    installation=hashlib.sha256(vm.guest("cat /var/lib/host-provision/keys/reader.pub")).hexdigest()
+    installation=hashlib.sha256(vm.guest("cat /var/lib/host-provision/keys/reader.pub",read_only=True)).hexdigest()
     repo=json.loads(Path("source.bindings").read_bytes())["deployments"][0]["repository_id"]
     writer=Path("source.fingerprint").read_text()
     Path("fleet").mkdir()
@@ -312,13 +312,13 @@ def recovery(iso,plan,inventory,host,admin,runner,receipt,wrapper):
                     "provider/deployments/demo/repository",folder/"good",input=secret)
                 (folder/"escrow").write_bytes(secret)
                 restore_guest(vm,admin,image["incusFingerprint"])
-                assert vm.guest(HASH)==hashes
+                assert vm.guest(HASH,read_only=True)==hashes
                 print("reconstructed the witnessed image and both volumes on a fresh host",flush=True)
             contract("bind")
             if vm is source:
                 doc,enroll,publish,original=publish_source(vm,inventory,host,admin,runner,receipt,None,revision,None)
             else:
-                installation=hashlib.sha256(vm.guest("cat /var/lib/host-provision/keys/reader.pub")).hexdigest()
+                installation=hashlib.sha256(vm.guest("cat /var/lib/host-provision/keys/reader.pub",read_only=True)).hexdigest()
                 assert original!=installation
                 writer=Path("target.fingerprint").read_text()
                 with contextlib.chdir("fleet"):
@@ -345,8 +345,8 @@ def recovery(iso,plan,inventory,host,admin,runner,receipt,wrapper):
             vm.guest(INSIDE+"test ! -e /sys/class/net/eth0")
             vm.guest(release)
             vm.wait(INSIDE+"systemctl is-active reference.service")
-            assert vm.guest(HASH)==hashes
-            assert vm.guest(INSIDE+"cat /persist/reference-token")==Path("credential").read_bytes()
+            assert vm.guest(HASH,read_only=True)==hashes
+            assert vm.guest(INSIDE+"cat /persist/reference-token",read_only=True)==Path("credential").read_bytes()
             vm.guest(INSIDE+"test -e /sys/class/net/eth0")
             print("seconds from source teardown through release",round(time.monotonic()-loss,1),flush=True)
             print("verified replacement capture, writer rotation, fenced release and persistent identity",flush=True)
@@ -367,23 +367,23 @@ def qualify(vm, plan, inventory, host, admin, runner, receipt, wrapper, candidat
         assert rejected.returncode and b"unsupported administrative operation" in rejected.stderr
     print("verified direct writer delivery and rejection of legacy operations", flush=True)
     check = "sha256sum /var/lib/host-provision/writers/demo/peer; incus config get local:demo volatile.uuid --project test"
-    before = vm.guest(check)
-    boot = vm.guest("cat /proc/sys/kernel/random/boot_id")
+    before = vm.guest(check,read_only=True)
+    boot = vm.guest("cat /proc/sys/kernel/random/boot_id",read_only=True)
     vm.guest("incus stop local:demo --project test --timeout 90")
     assert vm.inspect() == "Running"
     vm.outer("restart", vm.vm, "--timeout", "120")
     vm.wait("systemctl is-active provision-identity && systemctl is-active host-bootstrap")
-    assert boot != vm.guest("cat /proc/sys/kernel/random/boot_id") and before == vm.guest(check)
+    assert boot != vm.guest("cat /proc/sys/kernel/random/boot_id",read_only=True) and before == vm.guest(check,read_only=True)
     try:
         vm.guest("test ! -e /run/infrastructure-backup/demo.json; incus start local:demo --project test")
     except subprocess.CalledProcessError:
         # The outer agent can lose the final response after a successful start.
         # Inspect the original VM and the exact postcondition without retrying the mutation.
-        assert vm.inspect()=="Running" and vm.guest(check)==before
+        assert vm.inspect()=="Running" and vm.guest(check,read_only=True)==before
         vm.guest('test ! -e /run/infrastructure-backup/demo.json; test "$(incus list local: demo --project test -c s --format csv)" = RUNNING')
     vm.wait(INSIDE+"systemctl is-active reference.service")
     vm.guest(INSIDE+"reference-check verify data", input=Path("credential").read_bytes())
-    assert vm.guest(HASH) == hashes
+    assert vm.guest(HASH,read_only=True) == hashes
     print("verified restart and persistent data", flush=True)
     publication_state=publish_source(vm,inventory,host,admin,runner,receipt,candidate,git("HEAD^"),git("HEAD"))
     capture = capture_guest(vm, runner, wrapper)
@@ -415,7 +415,7 @@ def qualify(vm, plan, inventory, host, admin, runner, receipt, wrapper, candidat
                 print(vm.guest("incus storage volume snapshot list local:fast demo-persist --project test --format json"),flush=True)
                 print(vm.guest("incus list local: demo --project test -c ns --format csv"),flush=True)
                 raise
-            state=json.loads(vm.guest("cat /var/lib/infrastructure-lifecycle/demo/current.json"))
+            state=json.loads(vm.guest("cat /var/lib/infrastructure-lifecycle/demo/current.json",read_only=True))
             assert state["phase"]=="Committed" and state["pre"]!=state["post"]
             assert not {"grant_revision","catalog_generation"}.intersection(state["plan"])
             assert state["plan"]["fleet_generation"]==1 and set(state["snapshots"])=={"data","persist"}
@@ -427,8 +427,8 @@ def qualify(vm, plan, inventory, host, admin, runner, receipt, wrapper, candidat
                 assert record["phase"]=="cleaned" and record["transition"]==state["binding"]
             vm.wait(INSIDE+"systemctl is-active reference.service")
             assert vm.guest(INSIDE+"cat /etc/reference-generation")==b"candidate"
-            assert vm.guest(INSIDE+"cat /persist/reference-token")==Path("credential").read_bytes()
-            assert vm.guest(HASH)==hashes
+            assert vm.guest(INSIDE+"cat /persist/reference-token",read_only=True)==Path("credential").read_bytes()
+            assert vm.guest(HASH,read_only=True)==hashes
             assert b"received from VM 0 0 " in run(*capture)
             print("verified signed rotation, pre/post backups, persistent data and no-op retry",flush=True)
             return
@@ -438,7 +438,7 @@ def qualify(vm, plan, inventory, host, admin, runner, receipt, wrapper, candidat
                                  "reconcile", "demo"], capture_output=True, timeout=45)
         assert denied.returncode and b"inactive deployment" in denied.stderr and not denied.stdout
         print("revoked enrollment blocked selection", flush=True)
-    assert vm.guest(HASH) == hashes
+    assert vm.guest(HASH,read_only=True) == hashes
 
 
 if __name__ == "__main__":

@@ -20,9 +20,25 @@ and their ISO volumes were removed. Source teardown through release took
 143.6 seconds in this run.
 
 This first rehearsal used the administrative fixture's direct-session
-commands with the native runner. No encrypted host grant, renewal job,
-standalone deployment grant or release index was supplied. The older
-entries below record earlier revisions and their historical interfaces.
+commands with the native runner. A repeat with the public admin build
+completed in 143.5 seconds. No encrypted host grant, renewal job,
+standalone deployment grant or release index was supplied.
+
+The public binaries also passed `native selection` and `native rotation`.
+The VM retained its peer and guest identity over reboot. The client
+rejected the retired pairing and approval operations. Withdrawing the
+candidate kept the current version. A mismatched writer required review.
+Revoked enrollment blocked reconciliation. Removing the builder pin
+blocked mutation before journal creation. With the pin restored, a
+generation 1 rotation committed with two distinct verified backups, both
+volume hashes and the original token. A repeat required no Borg traffic.
+The synthetic service probe measured a 39.6 second gap during rotation.
+
+The restricted Incus connection timed out during earlier attempts. Each
+failed VM was cleaned up. Retries cover reads, identical test uploads
+and failed API discovery before command submission. The harness leaves
+ambiguous mutations for inspection. The older entries below record
+earlier revisions and their historical interfaces.
 
 ## Signed replacement after complete host loss
 
