@@ -18,7 +18,7 @@ struct Writer {
     passphrase: String,
 }
 pub(super) struct Repository {
-    _secrets: tempfile::TempDir,
+    _secrets: [File; 2],
     cache: PathBuf,
     address: String,
     password: String,
@@ -134,13 +134,18 @@ impl Repository {
                 && writer.assignment.protected == roles,
             "writer does not cover the enrolled deployment"
         );
-        let home = tempfile::tempdir_in(&dir)?;
-        let key = home.path().join("writer");
-        fs::write(&key, writer.private_key)?;
-        fs::set_permissions(&key, fs::Permissions::from_mode(0o600))?;
-        // Each SSH process must see the bytes covered by this invocation's approval.
-        let known = home.path().join("known_hosts");
-        fs::write(&known, &host.known_hosts)?;
+        // Unlink before writing. SSH reopens each file through the live
+        // runner, so Borg need not inherit descriptors across exec.
+        let anonymous = |bytes: &[u8]| -> Result<File> {
+            let mut file = tempfile::tempfile_in(&dir)?;
+            require!(file.metadata()?.nlink() == 0, "linked SSH credential");
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+            file.write_all(bytes)?;
+            Ok(file)
+        };
+        let key = anonymous(writer.private_key.as_bytes())?;
+        let known = anonymous(&host.known_hosts)?;
+        let path = |f: &File| format!("/proc/{}/fd/{}", std::process::id(), f.as_raw_fd());
         require!(
             name(&host.user) && host.host.split('.').all(name) && host.port != 0,
             "invalid storage endpoint"
@@ -154,7 +159,7 @@ impl Repository {
             "ssh://{}@{}:{}/./{}",
             host.user, host.host, host.port, writer.locator
         );
-        let rsh=format!("{} -F /dev/null -oBatchMode=yes -oIdentitiesOnly=yes -oIdentityAgent=none -oStrictHostKeyChecking=yes -oGlobalKnownHostsFile=/dev/null -oUserKnownHostsFile={} -i {}",env!("SSH"),known.display(),key.display());
+        let rsh=format!("{} -F /dev/null -oBatchMode=yes -oIdentitiesOnly=yes -oIdentityAgent=none -oStrictHostKeyChecking=yes -oGlobalKnownHostsFile=/dev/null -oUserKnownHostsFile={} -i {}",env!("SSH"),path(&known),path(&key));
         #[cfg(feature = "fixture")]
         let (address, rsh) = {
             require!(
@@ -183,7 +188,7 @@ impl Repository {
             .join(&s.repository_id);
         private(&cache)?;
         let repo = Self {
-            _secrets: home,
+            _secrets: [key, known],
             cache,
             address,
             password: writer.passphrase,

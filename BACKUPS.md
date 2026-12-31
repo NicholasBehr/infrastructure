@@ -100,11 +100,17 @@ before shutdown, even if an old file is present. A new pull can refresh the
 lease. No disconnected grace period is enabled.
 
 Only the selected writer crosses the socket. The runner checks it against
-the registered repository, deployment and protected roles. It creates a
-private temporary SSH directory under `/run/infrastructure-backup` on
-tmpfs. A normal return removes the key and pinned server file. An abrupt
-process death may leave temporary files until reboot. The next invocation
-does not reuse them. Reboot requires the persistent installation keys and
+the registered repository, deployment and protected roles. It opens two
+anonymous files under `/run/infrastructure-backup` on tmpfs and verifies
+that each has zero links before writing the SSH key and pinned server
+entry. SSH must be able to reopen the runner's descriptors through
+`/proc/<pid>/fd`. Stop the entire capture process group on interruption.
+The kernel reclaims the files when the last descriptors close, even
+after SIGKILL. This does not revoke an authenticated SSH session or
+remove a separately installed legacy writer file.
+
+Interrupted staging still requires operator inspection before retry.
+Reboot requires the persistent installation keys and
 an unexpired checkpoint or a successful pull. No decrypted writer JSON
 needs to be restored.
 

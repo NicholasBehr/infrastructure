@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -169,6 +170,40 @@ exec {env} LD_PRELOAD={wrapper} NSS_WRAPPER_PASSWD={base}/passwd NSS_WRAPPER_GRO
             receipt = load(journals/f"prod-{name}-{point}/state.json")
             assert receipt["phase"]=="cleaned" and receipt["scope"]["host"]==host
             return point, receipt["manifest_sha256"]
+
+        # Pause SSH before authentication, with both anonymous files open.
+        proxy = west_root/"ssh-pipe"
+        transport = proxy.read_text()
+        ready = west_root/"transport-ready"
+        proxy.write_text(f"#!{shell}\n: > {ready}\nkill -STOP $$\nexit 1\n")
+        with subprocess.Popen([runner, "capture", "home"], start_new_session=True,
+                              env=dict(os.environ, FIXTURE_ROOT=str(west_root)),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            try:
+                deadline = time.monotonic() + 30
+                while not ready.exists():
+                    assert process.poll() is None and time.monotonic() < deadline
+                    time.sleep(0.05)
+                assert not list(volatile.iterdir())
+                files = [fd for fd in Path(f"/proc/{process.pid}/fd").iterdir()
+                         if os.readlink(fd).startswith(str(volatile)+"/")]
+                assert len(files) == 2 and all(fd.stat().st_nlink == 0 for fd in files)
+            finally:
+                if process.poll() is None:
+                    os.killpg(process.pid, signal.SIGKILL)
+                output = b"".join(process.communicate(timeout=10))
+                proxy.write_text(transport)
+            assert process.returncode == -signal.SIGKILL
+        assert not any(fd.exists() for fd in files) and not list(volatile.iterdir())
+        assert b"BEGIN OPENSSH PRIVATE KEY" not in output
+        assert credentials["west"]["passphrase"].encode() not in output
+        assert "incus stop" not in (west_root/"calls").read_text()
+        assert not (west_root/"var/lib/incus-backup/journals/home.latest").exists()
+        capture("west", False, error="unexpected or interrupted backup staging")
+        # Simulate operator inspection. Only an empty staging directory may go.
+        spool, = (west_root/"var/lib/incus-backup/staging/home").iterdir()
+        spool.rmdir()
+        print("killed paired capture left no named credentials and blocked retry", flush=True)
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             first = {host:pool.submit(capture,host,True) for host in deployments}

@@ -161,8 +161,8 @@ recovery time. This is the first end-to-end milestone.
   repeat a real Borg backup after simulated loss of volatile credentials.
 - [x] Reboot a paired test VM, capture with a current lease, inspect logs,
   verify the archived pair and reject replay after grant withdrawal.
-- [ ] Interrupt the writer process and verify credential cleanup and safe
-  retry after abrupt termination.
+- [x] Kill a paired capture during SSH startup in the fleet fixture. Check
+  anonymous credential cleanup and require staging inspection before retry.
 
 **Exit gate** — With the administrative machine offline beyond the old approval
 lifetime, two enrolled test hosts renew independently. An unauthorized publisher

@@ -234,6 +234,21 @@ Generation 2 withdrew the grant at revision 4. Reconciliation reported
 The controller supplied the initial trust pins. Provider revocation,
 abrupt process death and production delivery were outside this drill.
 
+### Paired capture interruption
+
+All four hosted jobs passed on `8a9a560`. The subsequent fleet fixture
+paused the SSH proxy before authentication and checked that the runner
+held two unlinked files with an empty credential directory. SIGKILL
+terminated the isolated capture process group. Both descriptor paths
+disappeared, the directory remained empty, and captured output contained
+neither the synthetic passphrase nor the OpenSSH private key header.
+There was no guest stop or latest receipt. A retry failed on interrupted
+staging. The fixture removed only the inspected empty directory with
+`rmdir` and repeated capture through real SSH and Borg.
+
+This test uses simulated guest and ZFS state. It covers preflight death
+and leaves the separate post-snapshot recovery rules in force.
+
 ## Replacement installation grants
 
 The admin check replaces two writers on one logical host while leaving a
