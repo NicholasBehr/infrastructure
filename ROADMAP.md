@@ -27,6 +27,20 @@ original release and recovery authority until a separately approved cutover.
 - Poll signed state on a timer. Kafka can later wake the same loop. Installation,
   recovery and Kafka's own upgrade must work with Kafka unavailable.
 
+## Consolidated milestones
+
+| Milestone | Acceptance boundary |
+| --- | --- |
+| 1. Trust and distribution contracts | One Git lab declaration, shared Rust verification, standing deployment authority, replay protection, isolated cache trust and a reusable native rehearsal. No live publishing. |
+| 2. Provider qualification | Prove protected GitHub publication, cache substitution, paired grant delivery, escrow and revocation against isolated provider resources. |
+| 3. Guest lifecycle | Exercise the same controller through real root mutation, interruption, recovery and compatible rollback. Retire the standalone offline executor once covered. |
+| 4. Disposable hosts | Rebuild an empty host, restore guests, rotate host identities and prove self-upgrade fallback on VM and physical layouts. |
+| 5. Migration | Qualify each real workload and recovery pair, then cut over individually with operator approval. |
+
+The numbered workstreams below retain the detailed evidence and open
+requirements. They can span several milestones. A passing contract suite
+does not close the corresponding provider or rollout gates.
+
 ## Implementation sequence
 
 ### 0. Establish a reproducible baseline

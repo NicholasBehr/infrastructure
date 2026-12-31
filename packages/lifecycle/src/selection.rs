@@ -78,12 +78,13 @@ pub(super) fn run(dir: &Path, id: &str) -> Result<()> {
     let lock = File::open(dir)?;
     lock.try_lock()?;
     let journal = dir.join("current.json");
-    if journal.try_exists()? {
+    let started = journal.try_exists()?;
+    if started {
         let last: Journal = serde_json::from_slice(&read(&journal)?)?;
         require!(last.phase.resolved(), "unresolved transition");
     }
     let (scope, installed) = backup::installed(id)?;
-    let (index, candidate) = review(dir, &scope, &installed, false)?;
+    let (index, candidate) = review(dir, &scope, &installed, started)?;
     let paused = held(dir)?;
     let selected = candidate.filter(|_| !paused);
     if let Some(release) = &selected {
@@ -155,7 +156,7 @@ pub(super) enum Gate {
     Isolated,
 }
 
-// The parent owns the deployment lock across capture and the locked worker.
+// The transaction holds the deployment lock across capture and mutation.
 // Require the prior checkpoint once the operation has entered its journal.
 pub(super) fn verify(dir: &Path, plan: &Plan, gate: Gate) -> Result<()> {
     let (index, candidate) = review(dir, &plan.scope, &plan.before, true)?;

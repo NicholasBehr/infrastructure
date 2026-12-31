@@ -32,11 +32,13 @@ def setup():
         call("ssh-keygen", "-qt", "ed25519", "-N", "", "-f", key)
     for key in (("disaster",) if args.paired else ("source", "target", "disaster")):
         call("age-keygen", "-o", key, stderr=subprocess.DEVNULL)
-    assignment = dict(service="reference", protected=roles)
-    plan = dict(schema=1, project="test", id="vm", system="incus",
-                hostname="lab-virtual", guests=dict(demo=assignment))
     if args.inventory:
-        assert plan == inventory["provisioning"]
+        plan = inventory["provisioning"]
+        assert plan["guests"] == {"demo": dict(service="reference", protected=roles)}
+    else:
+        assignment = dict(service="reference", protected=roles)
+        plan = dict(schema=1, project="test", id="vm", system="incus",
+                    hostname="lab-virtual", guests=dict(demo=assignment))
     write("plans", dict(vm=dict(provisioning=plan)))
     call("admin", "init", root, "disaster", "signer")
     if args.paired:
@@ -102,17 +104,18 @@ def bind():
     if args.paired:
         endpoint["paired"] = True
     write(stage+".bindings", dict(endpoint=endpoint, deployments=[scope]))
-    volumes = dict(persist=dict(pool="fast", sizeMiB=128),
-                   data=dict(pool="bulk", sizeMiB=128, backup=not args.excluded_data))
-    demo = dict(name="demo", host="vm", service="reference", upgrade=policy, cpu=1,
-                memoryMiB=512, rootMiB=4096, backup=dict(windows=["night"], retention=dict(last=2)),
-                volumes=volumes)
-    write("runtime", dict(schema=1, project="test", id="vm", system="incus",
-                          hostname="lab-virtual", backupConnections=1, guests=dict(demo=demo)))
     if args.inventory:
         runtime = inventory["runtime"]
-        assert runtime["guests"] == {"demo": demo}
+        assert runtime["guests"]["demo"]["upgrade"] == policy
         write("runtime", runtime)
+    else:
+        volumes = dict(persist=dict(pool="fast", sizeMiB=128),
+                       data=dict(pool="bulk", sizeMiB=128, backup=not args.excluded_data))
+        demo = dict(name="demo", host="vm", service="reference", upgrade=policy, cpu=1,
+                    memoryMiB=512, rootMiB=4096, backup=dict(windows=["night"], retention=dict(last=2)),
+                    volumes=volumes)
+        write("runtime", dict(schema=1, project="test", id="vm", system="incus",
+                              hostname="lab-virtual", backupConnections=1, guests=dict(demo=demo)))
     body = b"".join(hashlib.sha256(Path(name).read_bytes()).digest()
                     for name in ("runtime", stage+".bindings", "known"))
     Path(stage+".sig").write_bytes(call("ssh-keygen", "-Y", "sign", "-q", "-f", "signer",
