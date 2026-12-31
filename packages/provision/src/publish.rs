@@ -91,7 +91,8 @@ pub(super) fn run(state: &Path, host: &str, file: &str, key: &str, pins: &[&str]
                     && next.plan.id == host
                     && old.plan.system == next.plan.system
                     && old.plan.hostname == next.plan.hostname
-                    && old.recipient == next.recipient,
+                    && old.recipient == next.recipient
+                    && (old.runtime.is_none() || next.runtime.is_some()),
                 "clock or installation changed"
             );
             check!(
@@ -165,6 +166,7 @@ mod tests {
         }
         initialize(dir)?;
         let mut approval = Approval {
+            runtime:Some(reconcile::fixture()),
             plan: decode(br#"{"schema":1,"project":"test","id":"vm","hostname":"fixture","system":"incus","guests":{"first":{"service":"app","protected":["persist"]}}}"#)?,
             recipient: recipient(&dir.join("keys"))?,
             revision: 1, until: now()? + 86400,
@@ -218,6 +220,18 @@ mod tests {
         sign_file("conflict", &approval)?;
         assert!(publish("conflict").is_err());
         approval.revision = 2;
+        let signed = approval.runtime.take();
+        sign_file("downgrade", &approval)?;
+        assert!(publish("downgrade").is_err());
+        let downgrade = renew(
+            &key("downgrade"),
+            &pin(&key("admin.pub"))?,
+            3,
+            &key("publisher"),
+        )?;
+        fs::write(key("bad"), encode(&downgrade)?)?;
+        assert!(receiver(host.path(), identity, &["receive".into(), key("bad")]).is_err());
+        approval.runtime = signed;
         sign_file("withdraw", &approval)?;
         assert!(run(dir, "vm", &key("withdraw"), &key("other"), &[]).is_err());
         assert_eq!(output(&reader)?.unwrap(), initial);

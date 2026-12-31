@@ -178,6 +178,24 @@ test confinement between storage accounts, termination of active reader
 sessions, a hosted filesystem or a GitHub Actions publishing credential.
 The server must enforce directory isolation and exclusive publisher access.
 
+## Signed inventory publication
+
+All four hosted checks passed at `6e944af`. The next local
+[publisher rehearsal](tests/publisher.py) used the compiled gateway and
+two Incus host fixtures. It signed each runtime alongside the assignments
+and encrypted records, removed the administrator private key and published
+two generations per host. Bundles retained the exact runtime and omitted
+the installation plan and plaintext synthetic writer values. The publisher
+rejected a forged connection limit and a different host's approval without
+changing the reader file. A public inventory with an extra secret field
+failed approval.
+
+The Rust tests rejected a change back to an approval without runtime at
+both publisher and receiver. The gateway reconciled with no local runtime
+file. The SFTP rehearsal transported a signed runtime with a withdrawal.
+The workflow runs this check with disposable credentials. It has no
+persistent publisher state, deployment secrets or hosted delivery access.
+
 ## Replacement installation grants
 
 The admin check replaces two writers on one logical host while leaving a

@@ -29,6 +29,10 @@ jobs:
           for check in versions inventory targets install bootstrap admin lifecycle fleet; do
             nix build --no-update-lock-file --max-jobs 1 --cores 1 --no-link "path:.#checks.x86_64-linux.$check"
           done
+      - name: Rehearse signed inventory publication with disposable keys
+        run: |
+          cd "$RUNNER_TEMP/source"
+          nix build --no-update-lock-file --max-jobs 1 --cores 1 --no-link path:.#checks.x86_64-linux.publisher
       - id: plan
         name: Enumerate build contracts
         run: |

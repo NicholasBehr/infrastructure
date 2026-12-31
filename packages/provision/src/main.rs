@@ -44,7 +44,17 @@ record!(Payload {
     revision: u64,
     grant: Grant
 });
-record!(Approval{plan:Plan,recipient:String,revision:u64,until:u64,records:BTreeMap<String,Option<String>>});
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Approval {
+    plan: Plan,
+    recipient: String,
+    revision: u64,
+    until: u64,
+    records: BTreeMap<String, Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    runtime: Option<serde_json::Value>,
+}
 record!(Index {
     digest: String,
     generation: u64,
@@ -197,9 +207,31 @@ impl Grant {
         Ok(())
     }
 }
+fn input_plan(file: &str) -> Result<(Plan, Option<serde_json::Value>)> {
+    #[derive(Deserialize)]
+    struct Entry {
+        provisioning: Plan,
+        runtime: Option<serde_json::Value>,
+    }
+    let raw = read(file)?;
+    let (plan, runtime) = if let Ok(plan) = decode::<Plan>(&raw) {
+        (plan, None)
+    } else {
+        let entry: Entry = decode(&raw)?;
+        (entry.provisioning, entry.runtime)
+    };
+    plan.validate()?;
+    if let Some(value) = &runtime {
+        reconcile::validate_inventory(value, &plan)?;
+    }
+    Ok((plan, runtime))
+}
 impl Approval {
     fn validate(&self, time: u64) -> Result<()> {
         self.plan.validate()?;
+        if let Some(value) = &self.runtime {
+            reconcile::validate_inventory(value, &self.plan)?;
+        }
         check!(
             self.until > time
                 && self.revision > 0
@@ -216,8 +248,7 @@ fn approve(
     key: &str,
     prior: Option<&str>,
 ) -> Result<Signed> {
-    let plan: Plan = decode(&read(plan)?)?;
-    plan.validate()?;
+    let (plan, runtime) = input_plan(plan)?;
     let grants: BTreeMap<String, Option<Grant>> = decode(&bytes(std::io::stdin())?)?;
     let mut records = BTreeMap::new();
     if let Some(path) = prior {
@@ -225,7 +256,8 @@ fn approve(
         let old: Approval = verify(&decode(&read(path)?)?, APPROVE, &signer)?;
         old.validate(now()?)?;
         check!(
-            old.plan.id == plan.id
+            (old.runtime.is_none() || runtime.is_some())
+                && old.plan.id == plan.id
                 && old.plan.system == plan.system
                 && old.plan.hostname == plan.hostname
                 && old.recipient == recipient
@@ -265,6 +297,7 @@ fn approve(
         records.insert(deployment, record);
     }
     let approval = Approval {
+        runtime,
         plan,
         recipient: recipient.into(),
         revision,
@@ -322,6 +355,7 @@ fn advance(old: &Bundle, new: &Bundle) -> Result<()> {
         old == new
             || (next.generation > previous.generation
                 && next.issued >= previous.issued
+                && (a.runtime.is_none() || b.runtime.is_some())
                 && (b.revision > a.revision || old.approval == new.approval)),
         "rollback or conflicting generation"
     );
@@ -508,8 +542,7 @@ fn main() -> Result<()> {
         ["lab", dir, args @ ..] => return reconcile::executor::dispatch(Path::new(dir), args),
         ["inspect", runtime, observed] => reconcile::inspect(runtime, observed)?,
         ["plan", plan] => {
-            let p: Plan = decode(&read(plan)?)?;
-            p.validate()?;
+            let (p, _) = input_plan(plan)?;
             return {
                 println!("{} ({})", p.id, p.hostname);
                 for (id, g) in p.guests {
@@ -593,6 +626,7 @@ mod tests {
                 )]),
             };
             let a = Approval {
+                runtime: None,
                 plan,
                 recipient,
                 revision: 2,
@@ -678,6 +712,7 @@ mod tests {
             payload,
         )?;
         let mut approval = Approval {
+            runtime: None,
             plan,
             recipient,
             revision: 1,
@@ -740,6 +775,7 @@ mod tests {
         let runtime=br#"{"schema":1,"project":"test","id":"exit","hostname":"edge","system":"gateway","guests":{}}"#;
         fs::write(gw.join("runtime"), runtime)?;
         let gateway_approval = Approval {
+            runtime: Some(decode(runtime)?),
             plan: decode(runtime)?,
             recipient: super::recipient(&gw.join("keys"))?,
             revision: 1,
@@ -751,6 +787,7 @@ mod tests {
         pair[3] = digest(&gw_bundle);
         let edge = "test exit gateway edge -";
         receiver(gw, edge, &pair)?;
+        fs::remove_file(gw.join("runtime"))?;
         reconcile::reconcile(gw, edge, &gw.join("runtime"))?;
         let report: serde_json::Value = decode(&read(gw.join("reconciliation.json"))?)?;
         assert_eq!(report["guests"], serde_json::json!({}));

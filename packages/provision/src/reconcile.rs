@@ -91,6 +91,74 @@ impl Runtime {
     }
 }
 
+pub(super) fn validate_inventory(value: &Value, plan: &Plan) -> Result<()> {
+    // Only the public inventory projection may travel with encrypted grants.
+    fn fields(v: &Value, allowed: &[&str]) -> Result<()> {
+        check!(
+            v.as_object()
+                .is_some_and(|m| m.keys().all(|k| allowed.contains(&k.as_str()))),
+            "unexpected public inventory field"
+        );
+        Ok(())
+    }
+    fields(
+        value,
+        &[
+            "schema",
+            "project",
+            "id",
+            "system",
+            "hostname",
+            "guests",
+            "budget",
+            "backupConnections",
+            "upgrade",
+        ],
+    )?;
+    if !value["budget"].is_null() {
+        fields(&value["budget"], &["cpu", "memoryMiB", "diskMiB"])?;
+        fields(&value["budget"]["diskMiB"], &["fast", "bulk"])?;
+    }
+    for guest in value["guests"]
+        .as_object()
+        .ok_or("missing guests")?
+        .values()
+    {
+        fields(
+            guest,
+            &[
+                "name",
+                "host",
+                "service",
+                "cpu",
+                "memoryMiB",
+                "rootMiB",
+                "volumes",
+                "backup",
+                "upgrade",
+            ],
+        )?;
+        fields(&guest["volumes"], &["persist", "data"])?;
+        fields(&guest["volumes"]["persist"], &["sizeMiB", "pool"])?;
+        if !guest["volumes"]["data"].is_null() {
+            fields(&guest["volumes"]["data"], &["sizeMiB", "pool", "backup"])?;
+        }
+        if !guest["backup"].is_null() {
+            fields(&guest["backup"], &["windows", "retention"])?;
+            fields(
+                &guest["backup"]["retention"],
+                &["last", "daily", "weekly", "monthly", "yearly"],
+            )?;
+        }
+    }
+    let runtime: Runtime = serde_json::from_value(value.clone())?;
+    check!(
+        &runtime.projection()? == plan,
+        "signed runtime differs from assignment"
+    );
+    Ok(())
+}
+
 type Map = BTreeMap<String, String>;
 #[derive(Deserialize)]
 struct Instance {
@@ -243,7 +311,10 @@ fn cycle(
 ) -> Result<()> {
     let cp: Checkpoint = decode(&read(dir.join("checkpoint"))?)?;
     let (a, index) = verified(dir, identity, &cp)?;
-    let raw = read(path)?;
+    let raw = match &a.runtime {
+        Some(value) => encode(value)?,
+        None => read(path)?,
+    };
     let runtime: Runtime = decode(&raw)?;
     check!(
         runtime.projection()? == a.plan,
@@ -277,7 +348,7 @@ fn cycle(
         "approval":index.digest,"runtime":digest(&raw),"guests":guests}),
     )?;
     check!(
-        read(path)? == raw && now()? < index.expires,
+        (a.runtime.is_some() || read(path)? == raw) && now()? < index.expires,
         "runtime changed or lease expired during reconciliation"
     );
     let target = dir.join(REPORT);
@@ -289,7 +360,7 @@ fn cycle(
 }
 
 #[cfg(test)]
-fn fixture() -> Value {
+pub(super) fn fixture() -> Value {
     json!({"schema":1,"project":"test","id":"vm","hostname":"fixture","system":"incus",
         "guests":{"first":{"name":"example","service":"app","host":"vm","cpu":1,
             "memoryMiB":512,"rootMiB":4096,"volumes":{"persist":{"pool":"fast","sizeMiB":128},"data":null}}}})

@@ -222,6 +222,12 @@ pub(crate) fn dispatch(dir: &Path, args: &[&str]) -> Result<()> {
     let (a, index) = verified(dir, &identity, &cp)?;
     let path = Path::new(runtime);
     let raw = read(path)?;
+    if let Some(bound) = &a.runtime {
+        check!(
+            &decode::<Value>(&raw)? == bound,
+            "runtime differs from signed inventory"
+        );
+    }
     let runtime: Runtime = decode(&raw)?;
     check!(
         runtime.projection()? == a.plan && runtime.system == "incus",

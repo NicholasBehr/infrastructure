@@ -71,25 +71,38 @@ with tempfile.TemporaryDirectory() as tmp:
     (archive / "receipt").unlink()
     provision("archive")
     assert host.read_bytes() == original
+    assert approval()["runtime"] == plans["vm"]["runtime"]
     previous = approval()["records"]["archive"]
     plans["vm"]["provisioning"]["guests"]["extra"] = plans["vm"]["provisioning"]["guests"]["archive"]
     Path("plans").write_text(json.dumps(plans))
     run("admin", "extend", root, "plans", "vm", "2", "signer", fail=True)
+    run("admin", "provision", root, "plans", "signer", "events", fail=True)
+    guests = plans["vm"]["runtime"]["guests"]
+    guests["extra"] = dict(guests["archive"],name="docs-extra",memoryMiB=2048)
+    Path("plans").write_text(json.dumps(plans))
     provision("events")
     assert approval()["records"]["extra"] is None
     assert approval()["records"]["archive"] == previous
     assert approval()["revision"] == 3
     run("provision", "renew", host, "signer.pub", "1", "publisher")
     prior = approval()
-    run("admin", "extend", root, "plans", "vm", "3", "publisher", fail=True)
-    run("admin", "extend", root, "plans", "vm", "3", "signer")
+    guests["events"]["rootMiB"] += 512
+    Path("plans").write_text(json.dumps(plans))
+    run("admin","extend",root,"plans","vm","3","signer",fail=True)
+    run("admin","update-runtime",root,"plans","vm","3","publisher",fail=True)
+    run("admin","update-runtime",root,"plans","vm","3","signer")
+    assert approval() == dict(prior,revision=4,runtime=plans["vm"]["runtime"])
+    run("admin","update-runtime",root,"plans","vm","4","signer",fail=True)
+    prior = approval()
+    run("admin", "extend", root, "plans", "vm", "4", "publisher", fail=True)
+    run("admin", "extend", root, "plans", "vm", "4", "signer")
     extended = approval()
-    assert extended == dict(prior, revision=4, until=extended["until"])
+    assert extended == dict(prior, revision=5, until=extended["until"])
     assert 29*86400 < extended["until"] - time.time() <= 30*86400
-    run("admin", "extend", root, "plans", "vm", "3", "signer", fail=True)
+    run("admin", "extend", root, "plans", "vm", "4", "signer", fail=True)
     run("provision", "renew", host, "signer.pub", "2", "publisher")
     retired_commands = exercise(root, {"archive": g, "events": grant("events", "vm")}, run)
-    run("admin", "extend", root, "plans", "vm", "4", "signer", fail=True)
+    run("admin", "extend", root, "plans", "vm", "5", "signer", fail=True)
     assert approval() == extended
     # Host reinstallation must replace both writer keys, never silently
     # grant the withdrawn deployment or revive a previously retired recipient.
@@ -120,7 +133,7 @@ with tempfile.TemporaryDirectory() as tmp:
     run(*args, *ids)
     assert not (root/"replacement").exists()
     assert host.read_text()==json.loads(json.loads(job)["body"])["next"]
-    assert approval()["revision"] == 5 and approval()["records"]["extra"] is None
+    assert approval()["revision"] == 6 and approval()["records"]["extra"] is None
     assert len(retired_commands) == 2
     for command in retired_commands:
         result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=15)

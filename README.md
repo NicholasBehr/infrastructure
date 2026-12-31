@@ -97,6 +97,7 @@ nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.targets
 nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.install
 nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.bootstrap
 nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.admin
+nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.publisher
 nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.lifecycle
 nix build --no-link --max-jobs 1 --cores 1 path:.#checks.x86_64-linux.fleet
 for target in gateway incus reference; do

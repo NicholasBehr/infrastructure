@@ -50,6 +50,7 @@ pub fn run_host(
         let plan = &inv.plans[host].provisioning;
         check!(
             &prior.plan == plan
+                && prior.runtime == inv.plans[host].runtime
                 && !inv.paired.values().any(|a| a.recipient == to)
                 && recipient(&cfg.identity)? == cfg.recipient,
             "unexpected installation or recipient"
@@ -94,7 +95,7 @@ pub fn run_host(
         }
         check!(keys.len() == ids.len(), "unexpected deployment selection");
         let revision = prior.revision.checked_add(1).ok_or("revision overflow")?;
-        let next = approve(plan, to, revision, key, grants, None)?;
+        let next = approve(&inv.plans[host], to, revision, key, grants, None)?;
         let a = approval(next.as_bytes(), cfg)?;
         check!(
             a.plan == *plan && a.recipient == to && a.revision == revision,

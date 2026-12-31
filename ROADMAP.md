@@ -149,6 +149,9 @@ recovery time. This is the first end-to-end milestone.
 - [x] Exercise signed bundle updates over local OpenSSH SFTP with independent
   reader and uploader keys, host pinning, staged readback, missed generations,
   retry after rename and refusal of unexpected remote changes.
+- [x] Include the compiled public runtime in the administrator signature.
+  Rehearse publication and renewal for both host roles with disposable keys.
+  Reject altered allocations, crossed hosts and loss of the runtime binding.
 - [ ] Publish approved ciphertext, runtime inventory and signed indexes atomically
   through a protected GitHub Actions job. Pin SFTP host keys. Verify readback,
   reject replay, handle clock skew, and define outage behavior. A stale lease

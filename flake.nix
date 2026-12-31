@@ -89,6 +89,24 @@
         // {
           fleet = import ./tests/fleet.nix { inherit pkgs admin; };
           lifecycle = import ./tests/lifecycle.nix { inherit pkgs lifecycle admin; };
+          publisher =
+            let
+              plans = import ./tests/deployment-contract { inherit lib; };
+              inventory = pkgs.writeText "publisher-inventory.json" (builtins.toJSON plans);
+            in
+            pkgs.runCommand "publisher-rehearsal"
+              {
+                nativeBuildInputs = [
+                  provision
+                  pkgs.python3
+                  pkgs.openssh
+                  pkgs.age
+                ];
+              }
+              ''
+                python3 ${./tests/publisher.py} ${inventory}
+                touch "$out"
+              '';
           admin = import ./tests/admin.nix { inherit pkgs admin provision; };
           bootstrap = import ./tests/bootstrap.nix { inherit pkgs; };
           install = import ./tests/install.nix { inherit pkgs; };

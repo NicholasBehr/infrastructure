@@ -50,6 +50,28 @@ Changes to existing assignments, removals, owner moves and expired approvals
 require separate reconciliation. The client stops on
 these conditions. Do not clear the ledger to bypass a conflict.
 
+## Review runtime changes
+
+The compiled host entry supplies public runtime inventory and the
+provisioning projection. Pairing and new grants sign both. Review the
+complete host entry whenever adding a deployment. Installation details
+and private writer material must stay outside the public runtime.
+
+For a resource-only change, regenerate the reviewed plans and compare
+them with the current signed runtime. The example assumes revision 3.
+
+```sh
+jq '.body | fromjson | {revision, runtime}' state/hosts/vm.json
+jq '.vm.runtime' plans.json
+admin update-runtime state plans.json vm 3 signer
+```
+
+This advances the revision without changing the deadline, installation
+recipient, encrypted grants or withdrawals. It also allows a legacy
+approval to adopt a signed runtime. A changed assignment needs a separate
+provisioning operation. A deadline extension cannot approve changed
+allocations. Publish the new approval using the existing publisher state.
+
 ## Extend a reviewed installation
 
 Before leaving the test admin offline, review each host in the same

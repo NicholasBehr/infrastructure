@@ -25,7 +25,17 @@ struct $name {$($k:$v),*}
 }}
 record!(Assignment{service:String,protected:Vec<String>});
 record!(Plan{schema:u32,project:String,id:String,system:String,hostname:String,guests:BTreeMap<String,Assignment>});
-record!(Approval{plan:Plan,recipient:String,revision:u64,until:u64,records:BTreeMap<String,Option<String>>});
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Approval {
+    plan: Plan,
+    recipient: String,
+    revision: u64,
+    until: u64,
+    records: BTreeMap<String, Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    runtime: Option<serde_json::Value>,
+}
 record!(Signed {
     body: String,
     signature: String
@@ -135,8 +145,9 @@ mod vault;
 use storage::Policy;
 const SSH_KEYGEN: &str = env!("SSH_KEYGEN");
 const APPROVE: &str = "infrastructure-test-approval-v1";
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Entry {
+    runtime: Option<Value>,
     provisioning: Plan,
 }
 record!(Config{schema:u32,identity:PathBuf,recipient:String,signer:String,vault:Option<String>});
@@ -187,7 +198,7 @@ fn encrypt(dir: &Path, file: &str, to: &str, data: &[u8]) -> Result<()> {
     )
 }
 fn approve(
-    plan: &Plan,
+    plan: &Entry,
     to: &str,
     revision: u64,
     signer: &str,
@@ -251,7 +262,7 @@ impl Inventory {
         for (host, entry) in &plans {
             let p = &entry.provisioning;
             check!(host == &p.id, "host mismatch");
-            fs::write(&path, encode(p)?)?;
+            fs::write(&path, encode(entry)?)?;
             run(Command::new(env!("PROVISION")).arg("plan").arg(&path), b"")?;
             for id in p.guests.keys() {
                 check!(
@@ -347,13 +358,14 @@ impl Inventory {
     }
     // Extend only the reviewed revision. Never mint new deployment material
     // or silently grant a longer lifetime to a changed inventory.
-    fn extend(
+    fn revise(
         &mut self,
         root: &Path,
         cfg: &Config,
         host: &str,
         revision: u64,
         key: &str,
+        update_runtime: bool,
     ) -> Result<()> {
         let a = self.paired.get_mut(host).ok_or("unpaired installation")?;
         check!(
@@ -373,12 +385,20 @@ impl Inventory {
             );
         }
         let time = now()?;
-        let until = time.checked_add(30 * 86400).ok_or("deadline overflow")?;
-        check!(
-            time < a.until && a.until < until,
-            "expired or already extended approval"
-        );
-        a.until = until;
+        check!(time < a.until, "approval expired");
+        let runtime = &self.plans[host].runtime;
+        if update_runtime {
+            check!(
+                runtime.is_some() && runtime != &a.runtime,
+                "missing or unchanged runtime"
+            );
+            a.runtime = runtime.clone();
+        } else {
+            check!(runtime == &a.runtime, "review changed runtime separately");
+            let until = time.checked_add(30 * 86400).ok_or("deadline overflow")?;
+            check!(a.until < until, "already extended approval");
+            a.until = until;
+        }
         a.revision = revision.checked_add(1).ok_or("revision overflow")?;
         let body = serde_json::to_string(a)?;
         let signature = run(
@@ -388,7 +408,7 @@ impl Inventory {
         let data = encode(&Signed { body, signature })?;
         check!(&approval(&data, cfg)? == a, "extension verification failed");
         atomic(&root.join("hosts"), &format!("{host}.json"), &data)?;
-        println!("extended {host} revision {} until {until}", a.revision);
+        println!("approved {host} revision {} until {}", a.revision, a.until);
         Ok(())
     }
     fn pair(&self, root: &Path, cfg: &Config, host: &str, to: &str, key: &str) -> Result<()> {
@@ -410,7 +430,7 @@ impl Inventory {
             .keys()
             .map(|id| (id.clone(), Value::Null))
             .collect();
-        let data = approve(p, to, 1, key, Value::Object(grants), None)?;
+        let data = approve(&self.plans[host], to, 1, key, Value::Object(grants), None)?;
         approval(data.as_bytes(), cfg)?;
         atomic(
             &root.join("hosts"),
@@ -487,7 +507,7 @@ fn provision(root: &Path, cfg: &Config, inventory: &Inventory, key: &str, id: &s
             grants[added] = Value::Null;
         }
         let data = approve(
-            plan,
+            &inventory.plans[host],
             &current.recipient,
             current.revision.checked_add(1).ok_or("revision overflow")?,
             key,
@@ -500,6 +520,7 @@ fn provision(root: &Path, cfg: &Config, inventory: &Inventory, key: &str, id: &s
     let a = approval(&data, cfg)?;
     check!(
         &a.plan == plan
+            && a.runtime == inventory.plans[host].runtime
             && a.recipient == current.recipient
             && (data == base || a.revision > current.revision),
         "stale approval"
@@ -588,8 +609,17 @@ fn main() -> Result<()> {
     let mut inv = Inventory::load(&root, plans, &cfg)?;
     match words.as_slice() {
         ["list", _, _] => Ok(()),
-        ["extend", _, _, host, revision, key] if signer(key)? == cfg.signer => {
-            inv.extend(&root, &cfg, host, revision.parse()?, key)
+        [action @ ("extend" | "update-runtime"), _, _, host, revision, key]
+            if signer(key)? == cfg.signer =>
+        {
+            inv.revise(
+                &root,
+                &cfg,
+                host,
+                revision.parse()?,
+                key,
+                *action == "update-runtime",
+            )
         }
         ["pair", _, _, host, to, key] if signer(key)? == cfg.signer => {
             inv.pair(&root, &cfg, host, to, key)

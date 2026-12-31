@@ -16,8 +16,8 @@ or authorizes a release.
 1. On the trusted test console, run `provision init` as root. Verify the
    deployment ID, role and hostname in `/etc/infrastructure/identity`.
    Transfer only the printed age recipient and SSH public key.
-2. On the administrative checkout, export that host's `provisioning`
-   projection from the reviewed inventory. The example below uses the test
+2. On the administrative checkout, export the compiled host entry from
+   the reviewed inventory. The example below uses the test
    fixture. Work in a private scratch directory outside version control.
    On x86_64 Linux or Apple Silicon macOS build `path:.#provision` and put
    its bin directory on PATH.
@@ -29,7 +29,7 @@ or authorizes a release.
 
 ```sh
 # From the checkout, with scratch pointing outside the repository
-nix eval --json path:.#lib.testPlans.vm.provisioning >"$scratch/plan.json"
+nix eval --json path:.#lib.testPlans.vm >"$scratch/plan.json"
 cd "$scratch"
 provision plan plan.json
 provision approve plan.json "$recipient" 1 admin <grants.json >approval.json
@@ -167,8 +167,9 @@ file may remain when a later generation supersedes it. Ignore pending
 files on the receiver. On unexpected contents or lost state, stop and
 reconcile against trusted evidence. Do not reset the delivery receipt.
 
-This command does not configure GitHub credentials or deliver runtime
-inventory. Hosted provider semantics still need independent qualification.
+The signed inventory and encrypted assignments travel in the same bundle.
+The command does not configure GitHub credentials. Hosted provider
+semantics still need independent qualification.
 
 ## Host distribution
 
@@ -196,34 +197,37 @@ its installation and reports an empty set of guests without calling Incus.
 An Incus host queries its local `test` project. The service permits Unix
 sockets only and uses a fresh Incus client configuration.
 
-### Supply the runtime inventory
+### Signed runtime inventory
 
-Export the matching runtime projection from the reviewed checkout. For
-the synthetic VM use the following command.
+Export the complete compiled host entry for `provision approve` or the
+full compiled inventory for `admin`. The administrator signs the public
+runtime settings alongside the assignment and encrypted records. The
+installation plan stays out of the bundle. Keep secrets out of runtime
+fields. They are readable by anyone with access to the bundle.
+
+The publisher and receiver check that the runtime projects to the same
+test host, role, deployment IDs, services and protected volumes as the
+approval. They reject a later approval that drops an existing runtime.
+The receiver commits both in one checkpoint. The read-only controller
+uses that signed inventory even if a different runtime file exists locally.
+The opt-in lab executor also checks that its explicit runtime input matches
+the signed JSON value before acting. The standalone backup runner still
+has its own signed registry and local runtime input.
+
+To change allocations with the same assignment, see
+[administrative runtime review](ADMIN.md#review-runtime-changes). After
+receiving the next published generation, inspect the observation.
 
 ```sh
-nix eval --json path:.#lib.testPlans.vm.runtime > runtime.json
-```
-
-Transfer this public file through a trusted administrative channel. Install
-it on the paired test host as root. Replace it atomically when allocations
-change. The gateway fixture uses `lib.testPlans.exit.runtime`.
-
-```sh
-install -m 0600 runtime.json /etc/infrastructure/runtime.next
-mv /etc/infrastructure/runtime.next /etc/infrastructure/runtime.json
 systemctl start provision-reconcile.service
 journalctl -u provision-reconcile.service -n 10
 cat /var/lib/host-provision/reconciliation.json
 ```
 
-Each pass takes the same lock as grant receipt. It verifies both signatures,
-the lease, host identity, recipient and decrypted grant bindings before
-comparing inventory. The host, guest IDs, services and protected volume
-sets must match the signed approval exactly. CPU, memory, pool choices and
-instance names come from the trusted local runtime file. The grant signature
-does not authenticate these allocations. Editing the file cannot authorize
-a grant. Assignment changes require a matching new approval.
+Legacy test approvals created from a provisioning projection alone still
+read `/etc/infrastructure/runtime.json` through the trusted local channel.
+These approvals do not authenticate allocations. Upgrade old test receivers
+before introducing the runtime field. Old binaries reject unknown fields.
 
 ### Interpret the report
 
@@ -259,13 +263,13 @@ the host checkpoint or write a report. Keep raw instance JSON private.
 This bootstrap controller is read-only with respect to Incus. Its report
 is diagnostic and cannot authorize lifecycle actions. A running observation
 does not certify application health, volume quotas, writer access, image
-provenance or backup readiness. Host upgrades, guest mutations and automatic
-distribution of the runtime file remain outside this stage.
+provenance or backup readiness. Host upgrades and guest mutations remain outside this stage.
 
 ## Trust and failure boundaries
 
 The offline signature covers the complete test assignment, installation
-recipient, revision, deadline and all encrypted grants. The separate online
+recipient, revision, deadline, included runtime and all encrypted grants.
+The separate online
 signature covers the approval digest, generation and lease. Host checks
 include the installed hostname, role, project, deployment, recipient,
 protected volumes, grant bindings and unique credentials. Public metadata
