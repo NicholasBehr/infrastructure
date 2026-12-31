@@ -146,6 +146,9 @@ recovery time. This is the first end-to-end milestone.
 - [x] Publish signed test bundles locally with a private generation checkpoint
   and atomic reader file. Exercise interrupted delivery, stale grant replay,
   conflicting revisions, key mismatch, clock rollback and a publisher outage.
+- [x] Exercise signed bundle updates over local OpenSSH SFTP with independent
+  reader and uploader keys, host pinning, staged readback, missed generations,
+  retry after rename and refusal of unexpected remote changes.
 - [ ] Publish approved ciphertext, runtime inventory and signed indexes atomically
   through a protected GitHub Actions job. Pin SFTP host keys. Verify readback,
   reject replay, handle clock skew, and define outage behavior. A stale lease

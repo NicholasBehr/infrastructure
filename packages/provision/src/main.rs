@@ -30,6 +30,7 @@ struct $name {$($k:$v),*}
 }}
 mod publish;
 mod reconcile;
+mod sftp;
 record!(Assignment{service:String,protected:Vec<String>});
 record!(Plan{schema:u32,project:String,id:String,system:String,hostname:String,guests:BTreeMap<String,Assignment>});
 record!(Grant {
@@ -439,43 +440,12 @@ fn consume(dir: &Path, identity: &str, cp: &Checkpoint) -> Result<()> {
     Ok(())
 }
 fn fetch(dir: &Path) -> Result<Vec<u8>> {
-    let endpoint = fs::read_to_string("/etc/infrastructure/reader")?;
-    let (user, server) = endpoint
-        .trim()
-        .split_once('@')
-        .ok_or("expected user@hostname")?;
-    check!(
-        name(user)
-            && server.split('.').all(|s| !s.is_empty()
-                && s.len() <= 63
-                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')),
-        "invalid SFTP endpoint"
-    );
-    let tmp = tempfile::tempdir_in(dir)?;
-    run(
-        Command::new(env!("SFTP"))
-            .current_dir(tmp.path())
-            .args([
-                "-q",
-                "-F",
-                "/dev/null",
-                "-S",
-                env!("SSH"),
-                "-b",
-                "-",
-                "-oBatchMode=yes",
-                "-oIdentitiesOnly=yes",
-                "-oStrictHostKeyChecking=yes",
-                "-oGlobalKnownHostsFile=/dev/null",
-                "-oUserKnownHostsFile=/etc/infrastructure/known_hosts",
-                "-oConnectTimeout=15",
-                "-i",
-            ])
-            .arg(dir.join("keys/reader"))
-            .arg(endpoint.trim()),
-        b"get bundle.json received\n",
-    )?;
-    read(tmp.path().join("received"))
+    sftp::Connection::new(
+        Path::new("/etc/infrastructure"),
+        "reader",
+        &dir.join("keys/reader"),
+    )?
+    .fetch(dir)
 }
 fn receiver(dir: &Path, identity: &str, args: &[String]) -> Result<()> {
     let lock = File::open(dir)?;
@@ -547,6 +517,11 @@ fn main() -> Result<()> {
                 }
                 Ok(())
             };
+        }
+        ["deliver", state, host, config] => {
+            let config = Path::new(config);
+            let writer = sftp::Connection::new(config, "writer", &config.join("upload"))?;
+            return publish::upload(Path::new(state), host, &writer);
         }
         ["publish", state, host, approval, key, pins @ ..] => {
             return publish::run(Path::new(state), host, approval, key, pins);

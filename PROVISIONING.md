@@ -125,12 +125,55 @@ publisher history. Never bootstrap over a lost publisher history. The
 low-level `renew` command used by protocol tests accepts arbitrary generation
 numbers and does not enforce publisher history.
 
-This rehearsal publishes to a local directory only. It does not configure
-GitHub credentials, copy runtime inventory or upload to hosted storage.
+## Deliver to a synthetic SFTP server
+
+The local publisher and transport are separate. Use only a disposable
+test server with synthetic keys. The test assumes one publisher per
+installation directory and an OpenSSH server with file sync and atomic
+rename over an existing file. Bind the reader and uploader to the same
+directory with separate permissions. Give the reader read-only access.
+Keep both identities separate from Borg and the signing keys. Restrict
+each account to its own files on the server. A start directory alone
+does not confine an SFTP account.
+
+Seed the remote `bundle.json` during trusted initial pairing. Authenticate
+the bundle digest at the host console. The delivery command only updates
+an existing file. Before issuing another generation, run it once against
+the seeded bundle to record the initial confirmed digest.
+
+In a private publisher configuration directory called `transport`, put
+the destination `user@hostname` in `writer`, the independently verified
+OpenSSH server key entry in `known_hosts` and the private upload key in
+`upload`. The transport uses port 22. Protect these files from changes
+by the distribution account.
+
+```sh
+provision deliver vm-publication vm transport
+```
+
+After each local publication run the same command. Under the publisher
+lock it verifies the current signed checkpoint, host, lease and local
+bundle. It compares the remote file against the last confirmed or pending
+delivery in `vm-publication/delivery`. It records the intended transition,
+uploads to a digest-specific pending file, reads it back and rechecks the
+remote predecessor and lease before renaming. Final readback confirms
+delivery. SFTP does not provide a conditional rename. Never run a second
+publisher with a separate copy of the state.
+
+Retry a failed transfer with the same state. An exact match at the
+destination completes the receipt without another rename. A later valid
+generation can skip missed renewals after an outage. An abandoned pending
+file may remain when a later generation supersedes it. Ignore pending
+files on the receiver. On unexpected contents or lost state, stop and
+reconcile against trusted evidence. Do not reset the delivery receipt.
+
+This command does not configure GitHub credentials or deliver runtime
+inventory. Hosted provider semantics still need independent qualification.
 
 ## Host distribution
 
-For a local rehearsal use `provision receive next-bundle.json`. For automatic
+For a local rehearsal use `provision receive vm-publication/reader/bundle.json`.
+For automatic
 retrieval provision a dedicated read-only SFTP directory for this installation
 and authorize only its reader public key. As root set these two local files:
 

@@ -2,6 +2,10 @@
   rustPlatform,
   lib,
   openssh,
+  nss_wrapper,
+  coreutils,
+  bash,
+  stdenv,
   age,
   referenceFingerprint ? null,
   original ? null,
@@ -23,6 +27,12 @@ rustPlatform.buildRustPackage {
       ]);
   };
   cargoLock.lockFile = ./Cargo.lock;
+  preCheck = lib.optionalString stdenv.hostPlatform.isLinux ''
+    export TEST_SSHD="${openssh}/bin/sshd"
+    export TEST_NSS="${nss_wrapper}/lib/libnss_wrapper.so"
+    export TEST_SHELL="${bash}/bin/bash"
+    export TEST_ENV="${coreutils}/bin/env"
+  '';
   SSH_KEYGEN = "${openssh}/bin/ssh-keygen";
   SFTP = "${openssh}/bin/sftp";
   SSH = "${openssh}/bin/ssh";

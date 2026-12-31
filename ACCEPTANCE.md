@@ -154,6 +154,30 @@ This covers one trusted local filesystem and synthetic keys. A rollback
 of all publisher state or a host missing a withdrawal still requires
 independent evidence. No hosted publisher or SFTP delivery was exercised.
 
+## Synthetic SFTP delivery
+
+All four hosted checks passed at `ec522c6`. The next local Linux check ran
+[the transport](packages/provision/src/sftp.rs) against OpenSSH in inetd
+mode over pipes. It used synthetic credentials without opening a listener.
+The reader downloaded the originally paired bundle. An unrelated client
+key failed, an incorrect host pin blocked both roles and a read-only
+reader could not replace the bundle. The publisher refused an unexpected
+remote predecessor without overwriting it.
+
+A partial pending file left the original reader file intact. The uploader
+replaced the pending bytes with the signed withdrawal, verified readback,
+renamed it and checked the final file. Retrying left its inode unchanged.
+The reader downloaded the exact withdrawal. The transport then delivered
+generation 4 from a confirmed generation 2 while skipping an intermediate
+generation. A rollback to generation 1 blocked another update. Removing
+the reader authorization denied the next connection while the uploader
+could still read the published bytes.
+
+The test used a single synthetic account and per-key commands. It did not
+test confinement between storage accounts, termination of active reader
+sessions, a hosted filesystem or a GitHub Actions publishing credential.
+The server must enforce directory isolation and exclusive publisher access.
+
 ## Replacement installation grants
 
 The admin check replaces two writers on one logical host while leaving a

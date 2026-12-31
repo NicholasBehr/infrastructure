@@ -26,7 +26,7 @@ fn deliver(out: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn run(state: &Path, host: &str, file: &str, key: &str, pins: &[&str]) -> Result<()> {
+fn locked(state: &Path, host: &str) -> Result<File> {
     check!(
         name(host)
             && state.symlink_metadata()?.is_dir()
@@ -40,6 +40,25 @@ pub(super) fn run(state: &Path, host: &str, file: &str, key: &str, pins: &[&str]
         out.symlink_metadata()?.is_dir(),
         "expected reader directory"
     );
+    Ok(lock)
+}
+
+pub(super) fn upload(state: &Path, host: &str, writer: &sftp::Connection) -> Result<()> {
+    let _lock = locked(state, host)?;
+    let saved: Publication = decode(&read(state.join("publication"))?)?;
+    let cp = saved.checkpoint;
+    let (a, index) = checked(&cp.bundle, &cp.admin, &cp.publisher, now()?)?;
+    let data = encode(&cp.bundle)?;
+    check!(
+        a.plan.id == host && output(&state.join("reader"))?.as_deref() == Some(&data),
+        "wrong host or incomplete publication"
+    );
+    writer.replace(state, saved.previous.as_deref(), &data, index.expires)
+}
+
+pub(super) fn run(state: &Path, host: &str, file: &str, key: &str, pins: &[&str]) -> Result<()> {
+    let _lock = locked(state, host)?;
+    let out = state.join("reader");
     let path = state.join("publication");
     let visible = output(&out)?;
     let previous = visible.as_deref().map(digest);
@@ -204,6 +223,8 @@ mod tests {
         assert_eq!(output(&reader)?.unwrap(), initial);
         publish("withdraw")?;
         let removed = output(&reader)?.unwrap();
+        #[cfg(target_os = "linux")]
+        sftp::exercise(dir, host.path(), &initial, &removed)?;
         let state = read(dir.join("publication"))?;
         // Recreate the durable boundary between checkpoint and reader rename.
         atomic(&reader, "bundle.json", &initial)?;
