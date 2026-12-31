@@ -66,6 +66,7 @@ fn decision(fleet: &VerifiedHost, id: &str, observed: &str, rows: &[Value]) -> R
             image: r.build.image.clone().ok_or("image")?,
         };
         if installed.as_ref() == Some(&release) {
+            require!(!withdrawn, "installed release withdrawn");
             matched = true;
         }
         if !withdrawn
@@ -111,7 +112,10 @@ pub(super) fn plan(args: &[&str]) -> Result<()> {
     );
     let mut decisions = BTreeMap::new();
     for (id, state) in fleet.observe(&rows).map_err(|e| e.to_string())? {
-        let d = decision(&fleet, &id, state, &rows).unwrap_or_else(|_| json!({"action":"review"}));
+        let d = decision(&fleet, &id, state, &rows).unwrap_or_else(|error| {
+            eprintln!("{id} ({state}) requires review: {error}");
+            json!({"action":"review"})
+        });
         decisions.insert(id, json!({"observed":state,"plan":d}));
     }
     println!(

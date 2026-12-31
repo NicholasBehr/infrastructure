@@ -170,9 +170,7 @@ def signed_fleet(vm, inventory, host, admin, runner, receipt, candidate, git):
     # Independent pins and a Git mirror. No signer enters the isolated machine.
     installation = hashlib.sha256(vm.guest("cat /var/lib/host-provision/keys/reader.pub")).hexdigest()
     repository = json.loads(Path("source.bindings").read_bytes())["deployments"][0]["repository_id"]
-    public = Path("provider/authorized_keys").read_bytes().splitlines()[-1].split()[-2:]
-    assert public[0] == b"ssh-ed25519"
-    writer = hashlib.sha256(b" ".join(public)).hexdigest()
+    writer = json.loads(Path("provider/deployments/demo/receipt").read_bytes())["writer"]
     here = Path.cwd()
     with tempfile.TemporaryDirectory() as work:
         os.chdir(work)
@@ -200,9 +198,12 @@ def signed_fleet(vm, inventory, host, admin, runner, receipt, candidate, git):
                 Path(candidate).read_bytes())["incusFingerprint"], plan
             doc["catalog"]["reference"]["withdrawn"]=[plan["selected"]["image"]]
             assert deliver()["action"] == "current"
-            doc["enrollments"]["demo"]=enroll("demo","2","revoked")
+            doc["enrollments"]["demo"]=enroll("demo","2",writer_id="0"*64)
+            assert deliver()["action"] == "review"
+            doc["enrollments"]["demo"]=enroll("demo","3","revoked")
             assert deliver()["action"] == "blocked"
-            print("native fleet selection, withdrawal and enrollment revocation passed", flush=True)
+            vm.guest('test -z "$(ls -A /run/infrastructure-backup)"')
+            print("native fleet selection, withdrawal, writer mismatch and revocation passed", flush=True)
         finally:
             os.chdir(here)
 

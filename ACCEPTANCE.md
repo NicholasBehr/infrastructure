@@ -5,6 +5,31 @@ machine tests below used the restricted Incus test project, isolated machines
 and synthetic data. Only the explicitly authorized Storage Box exercise used
 hosted backup storage. No production secrets were used.
 
+## Signed fleet rehearsal
+
+On 2026-12-31 the local publication check raced two administrative
+reservations against a disposable bare Git repository. Exactly one won.
+A fresh process verified the reservation. The synthetic forge merged the
+signed batch before publication. Tests rejected unmerged records, wrong
+pins, changed history, replay and excessive memory. They distinguished
+withdrawn candidates from withdrawn installations and exercised holds,
+resource drift and revocation.
+
+The native selection run installed an Incus host from its ISO in a
+single-disk test VM, registered both pools, rebooted and checked persistent
+guest data. A real ZFS and Borg capture showed a 1.99 second probe gap
+during quiescence. The duplicate pass transferred no archive. With the
+test backup server offline, the installed host read signed Git mirrors,
+selected the inspected patch, stopped selecting the withdrawn candidate,
+required review for a different signed writer fingerprint and blocked
+selection after revocation. Both guest data hashes matched at the end.
+The harness verified removal of the VM and ISO.
+
+This covers advisory selection with synthetic signers and the existing
+paired test credential. It does not qualify live GitHub freshness, external
+escrow, unattended root replacement or provider-side credential revocation
+through the new protocol. See [the cutover gates](FLEET.md#cutover-gates).
+
 ## Milestone 2 hosted recovery and distribution probe
 
 On 2026-12-31 a dedicated Debian VM in the restricted test project checked

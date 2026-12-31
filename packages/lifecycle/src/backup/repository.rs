@@ -93,11 +93,13 @@ fn paired_writer(s: &Scope, host: &Endpoint) -> Result<Writer> {
 
 impl Repository {
     #[cfg(feature = "native-test")]
-    pub(super) fn verify_writer(&self, expected: &str) -> Result<()> {
+    pub(super) fn verify_writer(s: &Scope, host: &Endpoint, expected: &str) -> Result<()> {
+        // Planning checks the local enrollment without contacting Borg.
+        let (_, private_key) = Self::local_writer(s, host)?;
         let key = format!(
             "/proc/{}/fd/{}",
             std::process::id(),
-            self._secrets[0].as_raw_fd()
+            private_key.as_raw_fd()
         );
         let public = provision::run(
             Command::new(env!("SSH_KEYGEN")).args(["-y", "-P", "", "-f", &key]),
@@ -112,7 +114,7 @@ impl Repository {
         Ok(())
     }
 
-    pub fn open(s: &Scope, host: &Endpoint) -> Result<Self> {
+    fn local_writer(s: &Scope, host: &Endpoint) -> Result<(Writer, File)> {
         let dir = root().join("run/infrastructure-backup");
         #[cfg(any(feature = "native-test", feature = "fixture"))]
         let writer = if host.paired {
@@ -144,17 +146,21 @@ impl Repository {
                 && writer.assignment.protected == roles,
             "writer does not cover the enrolled deployment"
         );
-        // Unlink before writing. SSH reopens each file through the live
-        // runner, so Borg need not inherit descriptors across exec.
-        let anonymous = |bytes: &[u8]| -> Result<File> {
-            let mut file = tempfile::tempfile_in(&dir)?;
-            require!(file.metadata()?.nlink() == 0, "linked SSH credential");
-            file.set_permissions(fs::Permissions::from_mode(0o600))?;
-            file.write_all(bytes)?;
-            Ok(file)
-        };
-        let key = anonymous(writer.private_key.as_bytes())?;
-        let known = anonymous(&host.known_hosts)?;
+        let key = Self::anonymous(writer.private_key.as_bytes())?;
+        Ok((writer, key))
+    }
+    // Unlink before writing. SSH reopens each file through the live
+    // runner, so Borg need not inherit descriptors across exec.
+    fn anonymous(bytes: &[u8]) -> Result<File> {
+        let mut file = tempfile::tempfile_in(root().join("run/infrastructure-backup"))?;
+        require!(file.metadata()?.nlink() == 0, "linked SSH credential");
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        file.write_all(bytes)?;
+        Ok(file)
+    }
+    pub fn open(s: &Scope, host: &Endpoint) -> Result<Self> {
+        let (writer, key) = Self::local_writer(s, host)?;
+        let known = Self::anonymous(&host.known_hosts)?;
         let path = |f: &File| format!("/proc/{}/fd/{}", std::process::id(), f.as_raw_fd());
         require!(
             name(&host.user) && host.host.split('.').all(name) && host.port != 0,

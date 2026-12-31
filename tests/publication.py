@@ -33,8 +33,8 @@ def setup(admin, inventory, host, base, candidate, revision, next_revision, repo
     git("update-ref", "refs/heads/main", tip)
     runtime = json.loads(Path(inventory).read_bytes())["vm"]["runtime"]
     write("runtime", runtime)
-    def enroll(subject, gen="1", state="active", signer="admin"):
-        extra = [] if subject == "vm" else [repo, writer]
+    def enroll(subject, gen="1", state="active", signer="admin", writer_id=writer):
+        extra = [] if subject == "vm" else [repo, writer_id]
         return json.loads(call(admin, "fleet", "enroll", "runtime", subject,
                                installation, gen, state, signer, *extra))
     def release(path, version, rev):
@@ -154,6 +154,13 @@ def exercise(admin, runner, inventory):
     doc["catalog"]["reference"]["withdrawn"]=["3"*64]
     publish()
     assert pull()["action"]=="current"
+    # Withdrawing the candidate must also flag machines already running it.
+    running=copy.deepcopy(row)
+    running["expanded_config"].update({"user.infrastructure.version":"1.0.1",
+        "user.service.revision":"5"*64,"volatile.base_image":"3"*64})
+    write("rows",[running])
+    assert pull()["action"]=="review"
+    write("rows",[row])
     doc["catalog"]["reference"]["withdrawn"]=[]
     publish(reject=True)
     doc["catalog"]["reference"]["withdrawn"]=["3"*64]

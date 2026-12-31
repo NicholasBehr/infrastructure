@@ -79,7 +79,14 @@ the chain from the pinned tag through any missed generations. A changed
 object at the accepted generation fails. An accepted installation
 withdrawal advances the floor before refusing the host. A lost checkpoint
 requires explicit re-pairing. Even with the same tag, local Incus state is
-observed again. The resulting plan is advisory. The existing executor
+observed again. For a running guest, the planner checks the locally
+paired writer against the signed public fingerprint without opening a
+Borg connection. A backup separately checks the remote repository ID
+and encryption mode. Withdrawing a candidate removes it from selection.
+A guest already running a withdrawn image requires review. Revoking a
+deployment blocks selection and leaves the instance and data intact.
+
+The resulting plan is advisory. The existing executor
 cannot consume it as a mutation permit.
 
 ## Cutover gates
