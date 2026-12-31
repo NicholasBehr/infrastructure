@@ -200,6 +200,9 @@ bundle cannot re-enable a moved guest. Exercise synthetic storage first.
 - [x] Select the highest eligible version from a signed local service
   history. Track withdrawals and reject replay per deployment. Exercise
   the advisory command with simulated live state and disposable keys.
+- [x] Exercise signed selection of a second inspected reference image
+  on a native test host with an isolated bridge. Reject production
+  namespaces, honor withdrawal and reject replay without changing the guest.
 - [x] Require a current signed release stream alongside dual-signed
   transitions. Recheck selection before fencing and reject withdrawn
   images before rebuild and network release in the simulated executor.

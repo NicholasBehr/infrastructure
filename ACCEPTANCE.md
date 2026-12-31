@@ -943,3 +943,33 @@ rejection passed with the guest running. The VM, ISO and private provider
 directory were removed. This proves the shared freshness checks on an
 isolated scheduled capture. The signed online rotation and re-executed
 worker still require a native drill.
+
+## Native signed selection
+
+All four hosted checks passed on `2a9fa10`. The first lab run gave both
+images the same revision. Selection correctly returned no candidate even
+with an increased version. The offline credential probe also refused to
+run after eth0 attachment. The repeat verified the credential before
+attachment and used a fresh host with a new release history.
+
+The installed 1.0.0 image used revision `2a9fa10`. The inspected lab
+candidate at `3c1e0cc` used test version 1.0.1 and fingerprint
+`ca5a345baf72dab77a95e76e808548fc5e75f2c5d10a2f0ee7ca7c6be5bb8551`.
+The controller independently hashed both compressed files and their
+concatenation. The runner and candidate check derivations evaluated at
+the candidate commit matched the outputs used by the drill.
+
+After pairing and reboot, the scheduled Borg capture took 16.801 seconds.
+The controller sent 289,679,684 bytes and received 289,661,464 bytes.
+Fourteen of 123 readiness probes failed within a 2.037-second interval.
+The sampled staging peak was 278,597,596 bytes. Escrow verification passed
+and a repeat transferred zero SSH bytes.
+
+The networkless VM hosted demo on an otherwise empty unaddressed bridge.
+The native selector rejected production namespaces for both index and
+build signatures made with synthetic keys. It selected the signed test
+candidate twice, returned no candidate after withdrawal and rejected
+replay of generation one. Guest configuration, devices, status and both
+payload hashes stayed unchanged. Both VMs, ISOs and private providers
+were removed. Candidate import, signed execution and root replacement
+remain separate native gates.
