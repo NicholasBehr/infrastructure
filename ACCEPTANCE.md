@@ -2,7 +2,41 @@
 
 This document separates demonstrated behavior from rollout requirements. All
 machine tests below used the restricted Incus test project, isolated machines
-and synthetic data. No hosted backup storage or production secrets were used.
+and synthetic data. Only the explicitly authorized Storage Box exercise used
+hosted backup storage. No production secrets were used.
+
+## Milestone 2 hosted recovery and distribution probe
+
+On 2026-12-31 a dedicated Debian VM in the restricted test project checked
+the port 23 Ed25519 key against [Hetzner's published fingerprint](https://docs.hetzner.com/storage/storage-box/general/).
+The operator authorized this disposable account for 20 GiB occupied and
+100 GiB cumulative transfer. The VM ran Borg 1.4.5 against borg-1.4 1.4.4.
+Each fresh writer used a separate forced command with `restrict`,
+`--append-only` and `--restrict-to-repository` for its exact test path.
+
+- Two writers initialized separate encrypted repositories and
+  concurrently archived 4 MiB each. Both extracted payloads matched.
+  Both cross-repository requests failed with a path denial and both SFTP
+  sessions were denied.
+- After writer A was revoked, a new SSH connection failed and B created
+  another archive. After each revocation the independent maintenance key
+  ran a full data check and extracted that repository's payload byte for byte.
+- The Rust publisher and receiver used the compiled lab inventory. The
+  maintenance client staged and compared encrypted signed bundles over
+  SFTP, renamed them and checked the published bytes. The receiver accepted
+  generations 1, 2 and 3 (grant, renewal, withdrawal), rejected replay of
+  generation 1 and retained the withdrawal.
+- The temporary directory was removed. Both writer keys were rejected again.
+  The original authorization file matched byte for byte with mode 0644.
+  Reported usage went from 128 KiB to an observed 8,576 KiB and back to
+  128 KiB. Combined VM interface counters reached 34,524,011 bytes before
+  shutdown. The operator-installed test login remained in place.
+
+This exercise used fresh SSH connections and synthetic files. It did not
+test revocation of an established session, physical retention after compact,
+the native ZFS controller against hosted Borg, or the Rust SFTP transport
+under independent publisher and read-only subaccounts. Keep the maintenance
+credential out of hosts and CI.
 
 ## Milestone 2 public cache probe
 
