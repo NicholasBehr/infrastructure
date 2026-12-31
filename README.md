@@ -178,18 +178,20 @@ and a policy for rebuilding when an entry is absent or unusable.
 
 ## Public cache qualification
 
-Only a push to the dedicated `cachix-test` branch runs the public probe.
+Only a push to the dedicated `cachix-test` branch publishes the reference fixture.
 The GitHub environment of the same name allows that branch alone. GitHub
 does not enforce a reviewer on this plan. Treat write access to this
 branch as access to the cache. Restrict the environment's
 `CACHIX_AUTH_TOKEN` to the disposable cache and revoke it after testing.
 
-The job checks the exact public text and its one-path closure before the
-upload step receives the token. A second runner independently evaluates
-the path and uses an empty store without builders. It rejects an unrelated
-key, verifies the pinned signature and checks the downloaded bytes.
-The public cache is never configured as a global substituter. No host or
-service artifact is approved for this cache.
+The job checks the split Incus image against its inspection fingerprint
+and requires exactly three Nix paths (image, metadata and root filesystem)
+before the upload step receives the token. A second runner evaluates the
+path independently, rejects an unrelated key, restores without builders
+and verifies the signatures and combined fingerprint in an empty store.
+Only the synthetic reference image and its two dependencies are approved.
+The cache is never a global substituter. Host images, the application
+canary, credentials and fleet records stay outside this publication.
 
 ## CI artifact selection
 

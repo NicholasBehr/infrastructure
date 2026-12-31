@@ -6,13 +6,14 @@ on:
 permissions:
   contents: read
 jobs:
-  publish-probe:
+  publish-reference:
     if: github.event_name == 'push' && github.ref == 'refs/heads/cachix-test'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 35
     environment: cachix-test
     outputs:
-      probe: ${{ steps.build.outputs.probe }}
+      image: ${{ steps.build.outputs.image }}
+      fingerprint: ${{ steps.build.outputs.fingerprint }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         env:
@@ -21,30 +22,32 @@ jobs:
           persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
       - id: build
-        name: Build and inspect the public fixture
+        name: Build and inspect only the synthetic reference image
         run: |
           set -euo pipefail
-          probe=$(nix build --no-update-lock-file --no-link --print-out-paths path:.#cachix-probe)
-          test "$(nix-store -qR "$probe")" = "$probe"
-          test -f "$probe" && test ! -L "$probe" || exit 1
-          printf 'synthetic cache probe v1\n' | cmp - "$probe"
+          check=$(nix build --no-update-lock-file --no-link --print-out-paths path:.#checks.x86_64-linux.artifact-reference)
+          image=$(jq -er 'select(.target=="reference" and .kind=="container") | .artifact' "$check")
+          test "$image" = "$(nix eval --raw --no-update-lock-file path:.#reference-image.outPath)"
+          fingerprint=$(jq -er .incusFingerprint "$check")
+          python3 tests/cache.py --inspect-reference "$image" "$fingerprint"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
           client=$(nix build --no-update-lock-file --no-link --print-out-paths path:.#cachix-client)
           echo "client=$client" >> "$GITHUB_OUTPUT"
-          echo "probe=$probe" >> "$GITHUB_OUTPUT"
       - name: Publish only the inspected fixture
         env:
           CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
           CLIENT: ${{ steps.build.outputs.client }}
-          PROBE: ${{ steps.build.outputs.probe }}
+          IMAGE: ${{ steps.build.outputs.image }}
         run: |
           set -euo pipefail
           test -n "$CACHIX_AUTH_TOKEN"
-          "$CLIENT/bin/cachix" push --omit-deriver nb-infrastructure-test "$PROBE"
+          "$CLIENT/bin/cachix" push --omit-deriver nb-infrastructure-test "$IMAGE"
 
-  restore-probe:
-    needs: publish-probe
+  restore-reference:
+    needs: publish-reference
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         env:
@@ -54,11 +57,12 @@ jobs:
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
       - name: Verify anonymous substitution in an empty store
         env:
-          PROBE: ${{ needs.publish-probe.outputs.probe }}
+          IMAGE: ${{ needs.publish-reference.outputs.image }}
+          FINGERPRINT: ${{ needs.publish-reference.outputs.fingerprint }}
         run: |
           set -euo pipefail
-          test "$PROBE" = "$(nix eval --raw --no-update-lock-file path:.#cachix-probe.outPath)"
-          python3 tests/cache.py --hosted "$PROBE"
+          test "$IMAGE" = "$(nix eval --raw --no-update-lock-file path:.#reference-image.outPath)"
+          python3 tests/cache.py --hosted-reference "$IMAGE" "$FINGERPRINT"
 
   validate:
     if: github.ref != 'refs/heads/cachix-test'

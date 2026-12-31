@@ -1,5 +1,7 @@
-"""Isolated binary cache tests. Hosted mode only reads the public fixture."""
+"""Isolated binary cache tests. Hosted mode reads only synthetic fixtures."""
 from pathlib import Path
+import hashlib
+import re
 import os
 import subprocess
 import sys
@@ -20,7 +22,30 @@ def key(name):
     return secret, public.decode().strip()
 
 
-def consumer(work, url, target, pin, hosted=False):
+def reference_image(store, target, fingerprint):
+    assert re.fullmatch(r"/nix/store/[a-z0-9]{32}-reference-image",target)
+    assert re.fullmatch(r"[0-9a-f]{64}",fingerprint)
+    image=store/target.lstrip("/")
+    expected={target}
+    combined=hashlib.sha256()
+    for name in ("metadata.tar.xz","rootfs.tar.xz"):
+        # The symlinks are absolute. Never read the developer's original
+        # store while qualifying an otherwise empty consumer.
+        link=Path(os.readlink(image/name))
+        assert link.is_absolute() and link.parts[1:3]==("nix","store") and ".." not in link.parts
+        expected.add(str(Path(*link.parts[:4])))
+        path=store/link.relative_to("/")
+        assert path.is_file() and path.resolve().is_relative_to(store.resolve()/"nix/store")
+        with path.open("rb") as data:
+            while chunk:=data.read(1024*1024):
+                combined.update(chunk)
+    assert combined.hexdigest()==fingerprint
+    paths=run("nix-store","--store",str(store),"-qR",target).decode().splitlines() if store!=Path("/") else run("nix-store","-qR",target).decode().splitlines()
+    assert len(expected)==3 and set(paths)==expected
+    print("Verified inspected reference image and both store dependencies")
+
+
+def consumer(work, url, target, pin, hosted=False, fingerprint=None):
     def restore(case, path=target, trusted=pin, reject=True):
         # Each attempt starts with no store database or cached narinfo.
         store = work / case
@@ -37,6 +62,10 @@ def consumer(work, url, target, pin, hosted=False):
             return result
         assert result.decode().strip() == path
         run("nix", "store", "verify", *opts, "--recursive", "--sigs-needed", "1", path, env=env)
+        if fingerprint:
+            reference_image(store,path,fingerprint)
+            print(f"Verified signed reference substitution in {elapsed:.3f}s")
+            return
         if hosted:
             assert (store / path.lstrip("/")).read_bytes() == b"synthetic cache probe v1\n"
             print(f"Verified public substitution in {elapsed:.3f}s")
@@ -48,12 +77,14 @@ def consumer(work, url, target, pin, hosted=False):
     return restore
 
 
-def hosted_probe(work, target):
-    import re
-    assert re.fullmatch(r"/nix/store/[a-z0-9]{32}-infrastructure-cache-probe-v1", target)
+def hosted_probe(work, target, fingerprint=None):
+    if fingerprint:
+        assert re.fullmatch(r"/nix/store/[a-z0-9]{32}-reference-image",target)
+    else:
+        assert re.fullmatch(r"/nix/store/[a-z0-9]{32}-infrastructure-cache-probe-v1", target)
     restore = consumer(work, "https://nb-infrastructure-test.cachix.org", target,
                        "nb-infrastructure-test.cachix.org-1:GS1LtPLkmRF30s0dsuJU2kXN5igosXM6L+IYnMykQjQ=",
-                       hosted=True)
+                       hosted=True,fingerprint=fingerprint)
     assert b"not signed" in restore("wrong", trusted=key("other-1")[1])
     restore("accepted", reject=False)
 
@@ -92,7 +123,11 @@ if __name__ == "__main__":
         raise RuntimeError("cache checks require assertions")
     os.umask(0o077)
     with tempfile.TemporaryDirectory() as directory:
-        if sys.argv[1] == "--hosted":
+        if sys.argv[1]=="--inspect-reference":
+            reference_image(Path("/"),*sys.argv[2:])
+        elif sys.argv[1]=="--hosted-reference":
+            hosted_probe(Path(directory),*sys.argv[2:])
+        elif sys.argv[1] == "--hosted":
             hosted_probe(Path(directory), sys.argv[2])
         else:
             exercise(Path(directory), *sys.argv[1:])
