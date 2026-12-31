@@ -303,12 +303,32 @@ No force, rollback, overwrite or mount operation is used. A successful
 result names the quarantine dataset. Networking remains disabled.
 
 Inspect the **local** `infrastructure:state` property of the manifest dataset.
-Only a complete set advances from `receiving` to `verified`. A failed import
-can occupy space and blocks replay of the same manifest on this host. Keep
-partial datasets isolated for diagnosis. Use a fresh disposable target for
-another attempt. Verification alone grants no permission to attach, start
-or release a guest. The trial does not provide a sandbox for hostile ZFS
-streams or a production recovery workflow.
+Only a complete set advances from `receiving` to `verified`. Ordinary receive
+always requires a new dataset. To continue an inspected, interrupted import
+on the same test VM, use the original immutable staging directory and proof.
+
+```sh
+age -d -i recovery offline.age |
+  admin recovery witness.pub point.json resume-receive recovered vm
+```
+
+Resume works at filesystem boundaries. It verifies the witness, escrow,
+staged image and all streams again. It checks every existing filesystem
+and snapshot before receiving any missing role. A conflicting descendant,
+wrong snapshot GUID, missing fence, inherited state or concurrent operation
+blocks the attempt. A truncated stream that left no dataset can be resent
+in full. If a partial dataset remains without its exact snapshot, preserve
+it for inspection and use a fresh VM. The client never rolls back, deletes
+or overwrites an existing dataset. A verified point rejects further resume.
+
+Verification grants no permission to attach, start or release a guest.
+The trial assumes trusted test streams. It provides no sandbox for hostile
+ZFS inputs. The [native interruption test](tests/native-resume.py) requires
+a fresh offline VM, an empty quarantine root and both protected roles.
+Run it from `/run/source-stage` with the absolute admin executable and
+pinned image fingerprint as arguments, the test proof and escrow in that
+directory, staged files under `good` and the witness pin in `/run/witness.pub`.
+It deliberately leaves evidence in the disposable VM.
 
 ## Reconstruct the offline reference fixture
 
@@ -322,6 +342,14 @@ runs inside the disposable VM. Its local Incus project must be empty.
 age -d -i recovery offline.age |
   admin recovery witness.pub point.json reconstruct-reference recovered vm "$fingerprint"
 ```
+
+If the standalone receive or resume step already completed, substitute
+`reconstruct-verified-reference` for `reconstruct-reference` with the same
+arguments. It requires the exact verified set and checks it again without
+receiving streams. Both paths hold a single VM-local recovery lock through
+Incus reconstruction. The manifest dataset advances to `reconstructing`
+before image import and `reconstructed` only after checking the stopped
+guest. Neither state permits a second attempt.
 
 The rehearsal supports only the reference container named `demo`, deployment
 `demo`, with protected persist on fast and data on bulk. By default both roles

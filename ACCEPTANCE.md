@@ -377,6 +377,36 @@ fence still could not reuse the spent point. No real network release,
 physical power fencing or independent ownership service was tested.
 The witness and administrator were synthetic keys on the same machine.
 
+## Interrupted two-volume receive
+
+All four hosted checks passed on `2ed855e`. The next administrator build
+ran the [partial receive drill](tests/native-resume.py) on a fresh
+networkless VM after deleting the source. The native runner captured
+8 MiB of random data and 2 MiB of random persistence with both roles
+protected. A test witness verified and staged the original Borg point.
+
+The drill constructed an interrupted import by receiving the complete
+data stream and sending only 65,536 bytes of the persist stream to ZFS.
+ZFS rejected the truncated input and left no persist dataset. An ordinary
+receive, premature reconstruction, a concurrent resume and a resume with
+an unexpected child all failed. The extra child was moved aside for
+inspection. Resume retained the data filesystem GUID, imported persist
+and verified both snapshot GUIDs. Both completed receive and completed
+reconstruction rejected replay.
+
+The new guest was stopped with only disk devices and autostart disabled.
+After isolated startup, the original token passed and the two payload
+hashes matched. The marker written after capture was absent. The old
+binding and revoked writer failed. A new signed binding and replacement
+writer produced another independently verified pair. The same-window
+retry transferred zero SSH bytes. Restaging the first point reproduced
+both streams byte for byte. The two VMs, ISO, provider and synthetic keys
+were removed.
+
+This tested a real short ZFS stream and recovery between filesystem
+receives. It did not simulate a power loss during Incus volume population.
+A failed reconstruction still requires inspection and a fresh target.
+
 ## Limits and remaining gates
 
 The drill invoked the scheduling command directly. Inventory installation,

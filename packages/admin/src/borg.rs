@@ -343,9 +343,10 @@ pub fn witnessed(r: &Recovery, key: &str, record: &str, action: &[&str]) -> Resu
         ["plan"] => {}
         ["stage", repo, dest] => stage(r, Path::new(repo), point, &expected, Path::new(dest))?,
         ["verify", dest]
-        | ["receive", dest, _]
-        | ["reconstruct-reference", dest, _, _]
-        | ["reconstruct-reference", dest, _, _, "--empty-data"] => {
+        | ["receive" | "resume-receive", dest, _]
+        | ["reconstruct-reference" | "reconstruct-verified-reference", dest, _, _]
+        | ["reconstruct-reference" | "reconstruct-verified-reference", dest, _, _, "--empty-data"] =>
+        {
             let dir = Path::new(dest);
             check_files(dir, r, &m)?;
             check!(
@@ -353,10 +354,17 @@ pub fn witnessed(r: &Recovery, key: &str, record: &str, action: &[&str]) -> Resu
                     && read(dir.join("recovery.json"))? == raw,
                 "staged receipt mismatch"
             );
-            if let ["receive", _, target] = action {
-                quarantine = Some(receive::quarantine(dir, &m, &expected, target)?);
+            if let [op @ ("receive" | "resume-receive"), _, target] = action {
+                let mode = if *op == "receive" {
+                    receive::Mode::Fresh
+                } else {
+                    receive::Mode::Resume
+                };
+                quarantine = Some(receive::quarantine(dir, &m, &expected, target, mode)?.dataset);
             }
-            if let ["reconstruct-reference", _, target, pin, options @ ..] = action {
+            if let [op @ ("reconstruct-reference" | "reconstruct-verified-reference"), _, target, pin, options @ ..] =
+                action
+            {
                 quarantine = Some(receive::reference::rebuild(
                     dir,
                     &m,
@@ -364,10 +372,15 @@ pub fn witnessed(r: &Recovery, key: &str, record: &str, action: &[&str]) -> Resu
                     target,
                     pin,
                     options == &["--empty-data"],
+                    if *op == "reconstruct-reference" {
+                        receive::Mode::Fresh
+                    } else {
+                        receive::Mode::Verified
+                    },
                 )?);
             }
         }
-        _ => return Err("expected plan, stage, verify, receive or reconstruct-reference".into()),
+        _ => return Err("unsupported recovery action or arguments".into()),
     }
     println!(
         "{}",

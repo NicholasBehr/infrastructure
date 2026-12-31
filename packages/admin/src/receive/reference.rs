@@ -128,6 +128,7 @@ pub fn rebuild(
     target: &str,
     pin: &str,
     empty_data: bool,
+    mode: Mode,
 ) -> Result<String> {
     let scope = &m["scope"];
     check!(
@@ -144,10 +145,15 @@ pub fn rebuild(
             && scope["volumes"]["data"]["pool"] == "bulk",
         "unexpected reference recovery plan"
     );
-    let parent = quarantine(dir, m, digest, target)?;
+    let lease = quarantine(dir, m, digest, target, mode)?;
+    let parent = lease.dataset;
     let point = m["recovery_point"].as_str().ok_or("missing point")?;
     let empty: Vec<Value> = decode(&incus(&["list", "local:", "--format=json"])?)?;
     check!(empty.is_empty(), "test project must be empty");
+    zfs(
+        &["set", "infrastructure:state=reconstructing", &parent],
+        Stdio::null(),
+    )?;
     incus(&[
         "image",
         "import",
@@ -203,5 +209,9 @@ pub fn rebuild(
             && devices["data"]["source"] == "demo-data",
         "reconstructed guest failed isolation check"
     );
+    zfs(
+        &["set", "infrastructure:state=reconstructed", &parent],
+        Stdio::null(),
+    )?;
     Ok(parent)
 }

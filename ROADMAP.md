@@ -102,6 +102,9 @@ not block other deployments. Confirm retention by restoring an older retained pa
   revoke obsolete writer access, establish replacement credentials, verify a
   fresh backup and explicitly release the guest. Preserve newer writes for
   review on point-in-time recovery. Never automatically overwrite live volumes.
+- [x] Resume a partial two-volume receive on an isolated replacement host.
+  Reverify the existing snapshot, reconstruct from the complete set and
+  confirm a new backup with both protected roles.
 - [ ] Stop and resume at every durable boundary. Test corrupted input, missing
   images, partial receive, lost host journals, stale grants, an unreachable prior
   owner and duplicate guest identity. Uncertain ownership blocks network release.

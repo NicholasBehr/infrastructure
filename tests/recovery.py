@@ -117,8 +117,19 @@ def exercise_recovery(run, record):
         error = {"image": "image fingerprint mismatch", "image.root": "image fingerprint mismatch",
                  "persist.zfs": "corrupt volume stream"}.get(file, "staged receipt mismatch")
         assert rejected.returncode and error in rejected.stderr
+        for action in (["resume-receive","recovered","vm"],
+                       ["reconstruct-verified-reference","recovered","vm",plan["release"]["image"]]):
+            rejected = subprocess.run([*proof,*action],input=secret,text=True,capture_output=True)
+            assert rejected.returncode and error in rejected.stderr
         run(*proof, "verify", "recovered", data=secret, fail=True)
         path.write_bytes(saved)
+    for missing in ("image", "image.root", "persist.zfs", "data.zfs"):
+        path = Path("recovered") / missing
+        saved = path.rename("withheld")
+        rejected = subprocess.run([*proof, "resume-receive", "recovered", "vm"],
+                                  input=secret, text=True, capture_output=True)
+        assert rejected.returncode and "incomplete staging directory" in rejected.stderr
+        saved.rename(path)
     extra = Path("recovered/unexpected")
     extra.symlink_to("persist.zfs")
     run(*proof, "verify", "recovered", data=secret, fail=True)
