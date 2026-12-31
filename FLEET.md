@@ -140,9 +140,10 @@ on selected pushes to `decentralized-backups`. The job validates the
 publication contract and inspects the Incus ISO and reference image.
 It uses fresh disposable signers and synthetic enrollments. The tag
 targets a synthetic merge. Its release records carry the checked-out
-GitHub commit. A three-day Actions artifact contains the Git bundle
-only. A separate runner obtains the public pins, tag ID and bundle digest
-from job outputs, verifies the bundle with the Rust reader and compares
+GitHub commit. The publisher passes a Git bundle of at most 64 KiB
+and the public pins, tag ID and digest through Actions job outputs.
+The workflow retains no downloadable artifact. A separate runner verifies
+the bundle with the Rust reader and compares
 the inventory and release revisions to its checkout.
 
 Trust here is scoped to one Actions run. Both disposable signers originate

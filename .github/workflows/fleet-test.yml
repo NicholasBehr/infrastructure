@@ -21,6 +21,7 @@ jobs:
     timeout-minutes: 45
     outputs:
       pins: ${{ steps.sign.outputs.pins }}
+      bundle: ${{ steps.sign.outputs.bundle }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         env:
@@ -43,12 +44,11 @@ jobs:
           nix eval --json --no-update-lock-file "path:$src#lib.labInventory" > "$RUNNER_TEMP/inventory"
           pins=$(python3 -B tests/github-publication.py publish "$RUNNER_TEMP/fleet.bundle" "$admin/bin/infra" "$RUNNER_TEMP/inventory" "$iso" "$image")
           echo "pins=$pins" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: fleet-test-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/fleet.bundle
-          if-no-files-found: error
-          retention-days: 3
+          # Only the small public test records cross jobs. Keep the encoded
+          # value below the runner's per-environment-variable limit.
+          test "$(stat -c %s "$RUNNER_TEMP/fleet.bundle")" -le 65536
+          bundle=$(base64 -w0 "$RUNNER_TEMP/fleet.bundle")
+          printf 'bundle=%s\n' "$bundle" >> "$GITHUB_OUTPUT"
   verify:
     needs: publish
     runs-on: ubuntu-24.04
@@ -60,18 +60,17 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: fleet-test-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}
       - name: Verify independently on a clean runner
         env:
+          FLEET_BUNDLE: ${{ needs.publish.outputs.bundle }}
           FLEET_PINS: ${{ needs.publish.outputs.pins }}
         run: |
           set -euo pipefail
           src="$RUNNER_TEMP/source"
           mkdir "$src"
           git archive HEAD | tar -x -C "$src"
+          printf '%s' "${FLEET_BUNDLE:?missing test bundle}" | base64 --decode > "$RUNNER_TEMP/fleet.bundle"
+          unset FLEET_BUNDLE
           planner=$(nix build --no-update-lock-file --print-out-paths --out-link "$RUNNER_TEMP/planner" "path:$src#lab-planner")
           nix eval --json --no-update-lock-file "path:$src#lib.labInventory" > "$RUNNER_TEMP/inventory"
           python3 -B tests/github-publication.py verify "$RUNNER_TEMP/fleet.bundle" "$planner/bin/infra-host" "$RUNNER_TEMP/inventory"
