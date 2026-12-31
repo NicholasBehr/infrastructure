@@ -151,6 +151,16 @@ in the same job. No cross-run continuity, GitHub artifact attestation,
 protected main publication, release cache upload or host-facing tag is
 implied. Keep repository write permissions disabled for this workflow.
 
+## Native recovery
+
+Rotation and recovery share the Rust verifier for installation identity,
+enrollment, writer, service, resources and release membership. Recovery
+permits a known, available older root even if a newer patch exists. A
+withdrawn or unrecognized root stays isolated. A signed recovery permit
+also binds evidence of the previous owner’s removal and the new backup.
+The native test runner requires the same fleet generation at admission
+and immediately before attaching the isolated network.
+
 ## Cutover gates
 
 - Bind publication to reviewed inventory, merged enrollments and verified

@@ -137,7 +137,7 @@ fn choose(
 }
 
 // Only a verified snapshot can constrain a typed plan. Never consume planner JSON.
-pub(super) fn authorize(plan: &Plan) -> Result<u64> {
+fn verified_scope(plan: &Scope) -> Result<VerifiedHost> {
     #[cfg(feature = "fixture")]
     let dir = root().join("fleet");
     #[cfg(feature = "native-test")]
@@ -188,7 +188,7 @@ pub(super) fn authorize(plan: &Plan) -> Result<u64> {
                     ))?)?,
             "wrong lab installation"
         );
-        backup::verify_writer(&plan.scope, writer)?;
+        backup::verify_writer(plan, writer)?;
     }
     let volumes = g["volumes"].as_object().ok_or("volumes")?;
     require!(
@@ -201,6 +201,20 @@ pub(super) fn authorize(plan: &Plan) -> Result<u64> {
             }),
         "fleet storage mismatch"
     );
+    Ok(fleet)
+}
+
+// Recovery can restore a prior release even when a newer patch exists.
+// An unknown or withdrawn root must remain fenced.
+#[cfg(feature = "native-test")]
+pub(crate) fn recovery(scope: &Scope, restored: &Release) -> Result<u64> {
+    let fleet = verified_scope(scope)?;
+    choose(&fleet, &scope.service, &scope.upgrade, Some(restored))?;
+    Ok(fleet.generation())
+}
+
+pub(super) fn authorize(plan: &Plan) -> Result<u64> {
+    let fleet = verified_scope(&plan.scope)?;
     require!(
         choose(&fleet, &plan.service, &plan.upgrade, Some(&plan.before))?.as_ref()
             == Some(&plan.after),

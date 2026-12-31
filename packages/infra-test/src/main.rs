@@ -105,11 +105,11 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        ["native", scenario @ ("install" | "backup" | "selection" | "rotation")] => {
+        ["native", scenario @ ("install" | "backup" | "selection" | "rotation" | "recovery")] => {
             native(scenario)
         }
         _ => Err(
-            "usage: infra-test local [CHECK ...] | native install|backup|selection|rotation".into(),
+            "usage: infra-test local [CHECK ...] | native install|backup|selection|rotation|recovery".into(),
         ),
     }
 }

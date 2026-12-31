@@ -5,6 +5,31 @@ machine tests below used the restricted Incus test project, isolated machines
 and synthetic data. Only the explicitly authorized Storage Box exercise used
 hosted backup storage. No production secrets were used.
 
+## Signed replacement after complete host loss
+
+On 2026-12-31, `infra-test native recovery` installed two sequential
+networkless Incus VMs from the inspected ISO. The first host captured a
+reference container with 2 MiB of persistent state and 8 MiB of protected
+data over restricted SSH. The test verified both streams, discarded the
+staged copy, then removed the VM and disk. The replacement retrieved the
+witnessed pair from encrypted Borg with synthetic escrow. Its new Incus
+database and ZFS filesystems recovered the original application token and
+both payload hashes. A later marker was absent as expected.
+
+The replacement received a new installation identity and writer, signed
+enrollments and a fresh recovery point. The controller checked removal of
+the source VM, disk and old writer authorization. The Rust runner checked
+the signed fleet and recovery permit before releasing the guest to an
+isolated bridge. The service, token, hashes and NIC passed after release.
+Both disposable installations and ISO volumes were removed.
+
+The first run sampled probe gaps of 2.12 s and 2.50 s during capture,
+respectively. These are synthetic measurements. The controller supplies
+a local Git mirror, mock vault, independent witness and real Borg server
+outside the VMs. It drives initial placement, credential delivery and
+explicit release. This exercise does not qualify unattended production
+enrollment, hosted vault access, live ingress or provider session revocation.
+
 ## Signed rotation and direct provisioning
 
 On 2026-12-31 the restricted native rotation scenario installed a fresh

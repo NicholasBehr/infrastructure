@@ -130,7 +130,11 @@ not block other deployments. Confirm retention by restoring an older retained pa
   Exercise failure after stopping, NIC attachment, start and autostart changes.
 - [x] Verify source VM and disk removal, rejected writer access, replacement
   backup and signed release to a real empty bridge on a networkless test VM.
-- [ ] Run application and persistence checks offline, fence the prior owner,
+- [x] Run the protected reference deployment through signed fleet recovery
+  after deleting the original VM, disk and staged copy. Verify fresh
+  enrollment, escrow retrieval, both volume hashes, a replacement capture
+  and explicit release on an isolated bridge with `infra-test native recovery`.
+- [ ] Run application and persistence checks offline for production workloads, fence the prior owner,
   revoke obsolete writer access, establish replacement credentials, verify a
   fresh backup and explicitly release the guest. Preserve newer writes for
   review on point-in-time recovery. Never automatically overwrite live volumes.

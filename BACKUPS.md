@@ -380,12 +380,11 @@ simulates failure at each step. The native test build limits release to
 guest must be the restored reference container. The runner verifies the
 origin tag and the original synthetic token before stopping the guest.
 
-For the [native drill](tests/native-recovery.py), pass `--release-drill`
-to both hosts' binding and witness steps. Use protected data and the fast
-pool for both VM disks. After deleting the source, reconstruct offline,
-rotate the writer, verify rejection of the old key and witness a fresh
-replacement point. Run `approve-release target` with the same target VM,
-revision, fingerprint and switch from the private controller directory.
+Run the [recovery scenario](#repeatable-native-harness) to coordinate
+both installations. It reconstructs offline, rotates the writer and
+witnesses a fresh replacement point. The runner verifies the restored
+release against the signed fleet before shutdown and rechecks the same
+generation while fenced, immediately before permitting network attachment.
 The controller checks the previous VM name, UUID and root volume are
 absent, checks the SSH policy and verifies both staged points. Only the
 public pins and signed evidence go to the replacement.
@@ -466,6 +465,7 @@ nix run --max-jobs 1 --cores 1 path:.#infra-test -- native install
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native backup
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native selection
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native rotation
+nix run --max-jobs 1 --cores 1 path:.#infra-test -- native recovery
 ```
 
 The Rust driver realizes one target at a time. The disposable fixture checks
@@ -483,3 +483,15 @@ attached disks again before deletion. Cleanup refuses unexpected devices
 or ownership. If interrupted, inspect the printed resource names before
 manual cleanup. The lower-level drills above are available for
 fault diagnosis and recovery qualification.
+
+
+Recovery uses two sequential installs. The first host backs up the reference
+image and both ZFS volumes through restricted SSH to an encrypted Borg
+repository outside the VM. The harness writes a marker after capture,
+discards the staged copy and deletes the source. It reads synthetic escrow
+from the mock vault and retrieves the witnessed pair again. The new host
+must recover the original token and both payloads without the later marker,
+obtain a new writer and installation identity, and complete another backup
+before release onto a bridge with no uplink. The test controller supplies
+the signed Git mirror and paired credentials. No hosted vault or live
+production publication is involved.

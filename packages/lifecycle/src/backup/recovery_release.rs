@@ -87,6 +87,8 @@ pub(super) fn run(scope: &Scope, pending: &Path) -> Result<()> {
     let point: String = serde_json::from_slice(&read(&journals().join(format!("{id}.latest")))?)?;
     let (release, state) = scope.live()?;
     require!(state == State::Isolated, "expected isolated guest");
+    #[cfg(feature = "native-test")]
+    let generation = fleet::recovery(scope, &release)?;
     scope.recovery(&point, &release)?;
     let dir = journals().join(format!("{PROJECT}-{id}-{point}"));
     let raw = read(&dir.join("state.json"))?;
@@ -146,7 +148,13 @@ pub(super) fn run(scope: &Scope, pending: &Path) -> Result<()> {
     scope.check(&release, State::Fenced)?;
     permit.current()?;
     #[cfg(feature = "native-test")]
-    isolated_bridge()?;
+    {
+        isolated_bridge()?;
+        require!(
+            fleet::recovery(scope, &release)? == generation,
+            "fleet changed during recovery"
+        );
+    }
     // Once the NIC might have been attached, require inspection even after
     // acknowledgement. A new attempt needs a new isolated recovery point.
     record["phase"] = json!("releasing");

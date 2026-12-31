@@ -9,9 +9,7 @@ from publication import setup, call, write
 
 
 def publish(out, admin, inventory, iso, image):
-    git, doc, _, emit = setup(admin, inventory, iso, image, image, sha, sha, "6"*64, "7"*64)
-    # Only the inspected reference image exists in this rehearsal.
-    doc["catalog"]["reference"]["releases"].pop()
+    git, _, _, emit = setup(admin, inventory, iso, image, None, sha, None, "6"*64, "7"*64)
     generation, oid = emit().decode().split()
     assert generation == "1" and git("rev-parse", tag).decode() == oid
     git("bundle", "create", str(out), "refs/heads/main", tag)

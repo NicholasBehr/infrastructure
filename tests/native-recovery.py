@@ -43,7 +43,8 @@ def setup():
         plan = dict(schema=1, project="test", id="vm", system="incus",
                     hostname="lab-virtual", guests=dict(demo=assignment))
     write("plans", dict(vm=dict(provisioning=plan)))
-    call("admin", "init", root, "disaster", "signer")
+    vault = ["--test-vault", "v"*26] if args.paired and args.release_drill else []
+    call("admin", "init", root, "disaster", "signer", *vault)
     if args.paired:
         recipient = guest("/run/current-system/sw/bin/provision", "init").splitlines()[0]
         call("ssh-keygen", "-qt", "ed25519", "-N", "", "-f", "publisher")
@@ -72,7 +73,8 @@ def bind():
         if not Path("source-stage/good/VERIFIED").is_file():
             raise ValueError("stage the original point first")
         call("admin", "revoke-writer", root, "signer", "demo")
-        to = call("age-keygen", "-y", "target").decode().strip()
+        to = (guest("/run/current-system/sw/bin/provision", "init").splitlines()[0] if args.paired
+              else call("age-keygen", "-y", "target").decode().strip())
         call("admin", "replace-host", root, "plans", "vm", to, "signer", "demo")
         Path("rotated").touch()
     if args.paired:
@@ -132,11 +134,16 @@ def bind():
         plans = json.loads(Path("plans").read_bytes())
         plans["vm"]["runtime"] = json.loads(Path("runtime").read_bytes())
         write("plans", plans)
-        call("admin", "update-runtime", root, "plans", "vm", "2", "signer")
-        Path("publication/reader").mkdir(parents=True)
-        call("provision", "publish", "publication", "vm", root/"hosts/vm.json",
+        if stage=="source":
+            call("admin", "update-runtime", root, "plans", "vm", "2", "signer")
+        # Installation-specific encrypted credentials cannot cross recipient changes.
+        channel=Path("publication" if stage=="source" else "replacement-publication")
+        (channel/"reader").mkdir(parents=True)
+        writer=json.loads((root/"deployments/demo/receipt").read_bytes())["writer"]
+        Path(stage+".fingerprint").write_text(writer)
+        call("provision", "publish", channel, "vm", root/"hosts/vm.json",
              "publisher", "signer.pub", "publisher.pub")
-        bundle = Path("publication/reader/bundle.json")
+        bundle = channel/"reader/bundle.json"
         push(bundle, "/run/bundle.json")
         push("publisher.pub", "/run/publisher.pub")
         guest("/run/current-system/sw/bin/provision", "pair",
@@ -158,7 +165,11 @@ def witness():
     receipt = inspect(f"test-demo-{point}/state.json")
     assert receipt["phase"] == "cleaned" and receipt["isolated"]
     deployment = root/"deployments/demo"
-    secret = call("age", "-d", "-i", "disaster", deployment/"recovery.age")
+    if args.paired and args.release_drill:
+        from native import vault_record
+        secret = vault_record()
+    else:
+        secret = call("age", "-d", "-i", "disaster", deployment/"recovery.age")
     record = json.loads(secret)
     env = dict(os.environ, BORG_BASE_DIR=str(Path("client").absolute()), BORG_PASSPHRASE_FD="0")
     raw = call("borg", "extract", "--stdout", str(deployment/"repository")+"::"+point,
@@ -343,13 +354,19 @@ def approve_release():
     assert state["scope"]["uuid"] == json.loads(current)["scope"]["uuid"]
     # Verify provider state directly, independent of the guest's receipt.
     policy = (root/"authorized_keys").read_text()
+    keys={hashlib.sha256(" ".join(line.split()[-3:-1]).encode()).hexdigest()
+          for line in policy.splitlines() if line.startswith("restrict,")}
     for side in ("source","target"):
-        writer = json.loads(Path(side+".writer").read_bytes())
-        with tempfile.TemporaryDirectory(dir=".") as home:
-            key = Path(home)/"key"
-            key.write_text(writer["private_key"])
-            public = call("ssh-keygen","-y","-f",key).decode().split()[1]
-        assert (public in policy) == (side=="target")
+        if args.paired:
+            fingerprint=Path(side+".fingerprint").read_text()
+        else:
+            writer = json.loads(Path(side+".writer").read_bytes())
+            with tempfile.TemporaryDirectory(dir=".") as home:
+                key = Path(home)/"key"
+                key.write_text(writer["private_key"])
+                public = call("ssh-keygen","-y","-f",key).decode().split()[:2]
+            fingerprint=hashlib.sha256(" ".join(public).encode()).hexdigest()
+        assert (fingerprint in keys) == (side=="target")
     issued = int(time.time())
     body = json.dumps(dict(prior_uuid=prior["scope"]["uuid"], prior_owner="destroyed",
         writer_revoked=True, prior_manifest_sha256=hashlib.sha256(original["body"].encode()).hexdigest(),
@@ -392,8 +409,12 @@ if __name__ == "__main__":
                 and re.fullmatch(f"[0-9a-f]{{{len(args.candidate_revision)}}}", args.tree or "")):
             parser.error("select requires --selection-drill, --runner, --check, a distinct "
                          "--candidate-revision and its --tree")
-    if args.paired and (args.stage != "source" or args.release_drill or args.action == "approve-release"):
-        parser.error("paired reboot rehearsal requires an independent source VM")
+    if args.paired and args.stage=="target" and not args.release_drill:
+        parser.error("paired replacement requires a recovery drill")
+    if args.paired and args.release_drill:
+        if not (args.inventory and args.selection_drill and Path("op").is_file() and Path("ack").is_file()):
+            parser.error("paired recovery requires inventory and the synthetic vault")
+        os.environ["PATH"]=str(Path.cwd())+":"+os.environ["PATH"]
     if args.selection_drill and (not args.paired or args.excluded_data):
         parser.error("selection requires a paired source with protected data")
     if args.action == "withdraw" and not args.paired:
