@@ -1,4 +1,4 @@
-// Simulated Incus only. Neither native tests nor production expose this command.
+// Test builds only. Native release requires a dedicated isolated bridge.
 use super::*;
 
 #[derive(Deserialize)]
@@ -115,6 +115,19 @@ pub(super) fn run(scope: &Scope, pending: &Path) -> Result<()> {
         !consumed.try_exists()?,
         "recovery release already attempted"
     );
+    #[cfg(feature = "native-test")]
+    {
+        isolated_bridge()?;
+        let row = list(&["list", "local:", "--project", PROJECT, "--format=json"])?;
+        require!(
+            row.len() == 1
+                && row[0]["expanded_config"]["user.infrastructure.recovery"]
+                    == permit.prior_manifest_sha256,
+            "guest was not reconstructed from the approved origin"
+        );
+        health()?;
+    }
+    #[cfg(feature = "fixture")]
     incus(&[
         "exec",
         &format!("local:{id}"),
@@ -132,6 +145,8 @@ pub(super) fn run(scope: &Scope, pending: &Path) -> Result<()> {
     scope.stop()?;
     scope.check(&release, State::Fenced)?;
     permit.current()?;
+    #[cfg(feature = "native-test")]
+    isolated_bridge()?;
     // Once the NIC might have been attached, require inspection even after
     // acknowledgement. A new attempt needs a new isolated recovery point.
     record["phase"] = json!("releasing");
@@ -143,5 +158,69 @@ pub(super) fn run(scope: &Scope, pending: &Path) -> Result<()> {
     save(&consumed, &record)?;
     fs::remove_file(pending)?;
     File::open(journals())?.sync_all()?;
+    Ok(())
+}
+
+#[cfg(feature = "native-test")]
+fn isolated_bridge() -> Result<()> {
+    let networks = list(&[
+        "network",
+        "list",
+        "local:",
+        "--project",
+        PROJECT,
+        "--format=json",
+    ])?;
+    let bridge = networks
+        .iter()
+        .find(|n| n["name"] == "br0")
+        .ok_or("missing isolated bridge")?;
+    let config = &bridge["config"];
+    require!(
+        bridge["managed"] == true
+            && bridge["type"] == "bridge"
+            && bridge["used_by"] == json!([])
+            && config["ipv4.address"] == "none"
+            && config["ipv6.address"] == "none"
+            && config
+                .as_object()
+                .is_some_and(|c| c.keys().all(|k| matches!(
+                    k.as_str(),
+                    "ipv4.address" | "ipv6.address" | "volatile.bridge.hwaddr"
+                )))
+            && fs::read_dir("/sys/class/net/br0/brif")?.next().is_none()
+            && fs::read_dir("/sys/class/net")?
+                .all(|item| item.is_ok_and(|i| i.file_name() == "br0" || i.file_name() == "lo")),
+        "unexpected host interface or bridge configuration"
+    );
+    Ok(())
+}
+
+#[cfg(feature = "native-test")]
+fn health() -> Result<()> {
+    let token = Path::new("/run/native-probe");
+    let meta = token.symlink_metadata()?;
+    require!(
+        meta.is_file() && meta.uid() == 0 && meta.mode() & 0o077 == 0 && meta.len() == 64,
+        "expected private test probe"
+    );
+    let out = tool("incus")
+        .args([
+            "exec",
+            "local:demo",
+            "--project",
+            PROJECT,
+            "-T",
+            "--",
+            "/run/current-system/sw/bin/reference-check",
+            "verify",
+            "data",
+        ])
+        .stdin(File::open(token)?)
+        .output()?;
+    require!(
+        out.status.success() && out.stdout == b"reference-ready\n",
+        "offline reference check failed"
+    );
     Ok(())
 }

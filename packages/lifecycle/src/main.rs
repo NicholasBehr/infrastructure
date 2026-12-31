@@ -312,12 +312,12 @@ fn main() -> Result<()> {
     );
     #[cfg(feature = "native-test")]
     require!(
-        words == ["capture-due"]
+        (words == ["capture-due"] || words == ["release-recovery", "demo"])
             && fs::read_to_string("/etc/infrastructure/identity")?
                 .split_whitespace()
                 .take(3)
                 .eq(["test", "vm", "incus"]),
-        "native test runner requires the isolated test installation and capture-due"
+        "native test runner requires the isolated test installation and an allowed action"
     );
     if Path::new(&env::args_os().next().unwrap())
         .file_name()

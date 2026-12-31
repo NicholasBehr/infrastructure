@@ -481,13 +481,56 @@ provider directory were removed. The drill covered lost command replies
 and a VM power cut between attachments. It did not interrupt the internal
 Incus database transactions or authorize network release.
 
+## Native release on a private bridge
+
+All four hosted checks passed on `758bf27`. A separate native run used
+revision `758bf279ba88af3c4bbeb2d2f501956e25c510ea16a034b1ebdef8a6c20a6cd2`
+and reference image `4e784ec584b663a3b19d4985031f837ff3584f2cdeb95f0ed9a2597eb5557793`.
+After staging both streams and the image, the controller deleted the
+source VM and installed a replacement from the ISO. It verified the
+absence of the former VM name, UUID and root volume in the test project.
+The replacement passed offline enrollment verification, both payload
+comparisons and the absence check for a post-capture marker. SSH rejected
+the retired key before shutdown. The replacement writer completed a
+fresh backup. Repeating the same window transferred zero bytes. Both
+original streams still matched on replay.
+
+| Measurement | Source | Replacement |
+| --- | --- | --- |
+| Manifest SHA-256 | `f350ed35da30b491c26cce9d7ea84d9bcfa22afe3083836debfe5af05b4c66a2` | `216d81bbb0b6dc2c7c2a2a315f3a1ea4d12e99bcc5b8523c398b41d72e96e989` |
+| Persist filesystem GUID | 5525780627211887130 | 6774022893735555389 |
+| Data filesystem GUID | 9634461395928245495 | 3224579873506170423 |
+| SSH bytes from / to VM | 289666036 / 289667844 | 10730582 / 289561854 |
+| Sampled staging peak in bytes | 278597596 | 10610103 |
+| Observed capture readiness gap in seconds | 2.344 | 2.451 |
+
+Total restore time and release downtime were not measured. The 2 MiB
+persist payload hashed to `c37c541dc7c58d09b2beac7ec194035f03114dc784097b770edc327643fda283`
+and the 8 MiB data payload to `f3485ce798f4dd2023aba8ff4d2c21edd38adf2784f8d25463997734c2bb0a9d`
+before backup, after reconstruction and after release.
+
+The [native release drill](BACKUPS.md#rehearse-release-after-recovery)
+rejected a missing bridge and an extra host interface before shutdown.
+Both refusals left the guest running without NICs, autostart disabled
+and no pending incident. With only loopback and an empty bridge present,
+release attached eth0, started the container, enabled autostart and
+recorded `online`. The bridge had one guest port and no uplink. A second
+release was refused. The offline probe rejected the new NIC as designed.
+Direct checks verified the active unit, mounts, readiness markers,
+original token and both payloads. Cleanup removed both VMs, the ISO
+and private scratch directory.
+
+Two keys on one synthetic controller signed the permit. This test cannot
+prove independent custody, physical fencing, termination of active writer
+sessions or replay protection after host loss.
+
 ## Limits and remaining gates
 
 The drill invoked the scheduling command directly. Inventory installation,
 writer materialization and witness signing were test setup. The replacement
 grant still required the administrative ledger. This was a separate test
 repository on the development machine, without hosted storage or a production
-signer. The isolated reference guest remained offline. The protected-data test
+signer. The reference guest had no external connectivity. The protected-data test
 build preceded a retention prefix and diagnostic cleanup. The final local
 contract checks compile the updated build.
 

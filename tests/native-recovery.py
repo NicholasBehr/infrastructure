@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
+import time
 
 
 def call(*args, data=None, **kwargs):
@@ -79,7 +81,7 @@ def bind():
     guids = {r: int(guest("/run/current-system/sw/bin/zfs", "get", "-Hp", "-o", "value",
                          "guid", f"system/incus/{p}/custom/test_demo-{r}"))
              for r,p in (("persist","fast"), ("data","bulk"))}
-    scope = dict(deployment="demo", uuid=uuid, network="none", service_id="a"*32,
+    scope = dict(deployment="demo", uuid=uuid, network="br0" if args.release_drill else "none", service_id="a"*32,
                  repository_id=writer["repository_id"], guids=guids)
     endpoint = dict(user="fixture", host="localhost", port=2222)
     write(stage+".bindings", dict(endpoint=endpoint, deployments=[scope]))
@@ -129,6 +131,7 @@ def witness():
                      "-f", "witness", data=raw)
     out = Path(stage+"-stage")
     out.mkdir()
+    write(out/"machine", identity)
     write(out/"proof", dict(body=raw.decode(), signature=signature.decode()))
     (out/"escrow").write_bytes(secret)
     cmd = ["admin", "recovery", "witness.pub", out/"proof"]
@@ -139,14 +142,73 @@ def witness():
     print("verified", [(p.name,p.stat().st_size) for p in (out/"good").glob("*.zfs")])
 
 
+def approve_release():
+    """Observe source destruction from the outer test project before signing."""
+    if (stage != "target" or not args.release_drill or args.excluded_data
+            or not Path("rotated").is_file()):
+        raise ValueError("requires a replacement with a rotated writer")
+    source = json.loads(Path("source-stage/machine").read_bytes())
+    assert source["name"] == name.removesuffix("target")+"source"
+    # Check the whole restricted project so a rename cannot hide the source.
+    rows = json.loads(call("incus", "list", "lab-test:", "--project", "test", "--format=json"))
+    assert all(row["name"] != source["name"] and
+               row["config"]["volatile.uuid"] != source["uuid"] for row in rows)
+    disks = json.loads(call("incus","storage","volume","list","lab-test:fast",
+                            "--project","test","--format=json"))
+    assert all(disk["name"] != source["name"] for disk in disks)
+    assert json.loads(Path("target-stage/machine").read_bytes()) == identity
+    for side in ("source", "target"):
+        folder = Path(side+"-stage")
+        call("admin","recovery","witness.pub",folder/"proof","verify",folder/"good",
+             data=(folder/"escrow").read_bytes())
+    original = json.loads(Path("source-stage/proof").read_bytes())
+    prior = json.loads(original["body"])
+    current = json.loads(Path("target-stage/proof").read_bytes())["body"].encode()
+    for side, manifest in (("source", prior), ("target", json.loads(current))):
+        binding, = json.loads(Path(side+".bindings").read_bytes())["deployments"]
+        assert binding["network"] == "br0" and binding["uuid"] == manifest["scope"]["uuid"]
+        assert binding["repository_id"] == manifest["scope"]["repository_id"]
+    point = json.loads(current)["recovery_point"]
+    assert re.fullmatch(r"backup-guests-[0-9]+-[0-9]+", point)
+    path = f"/var/lib/incus-backup/journals/test-demo-{point}/state.json"
+    receipt = call("incus","exec",vm,"--project","test","-T","--","/run/current-system/sw/bin/cat",path)
+    state = json.loads(receipt)
+    assert state["manifest_sha256"] == hashlib.sha256(current).hexdigest()
+    assert state["scope"]["network"] == "br0" and state["isolated"] and state["phase"] == "cleaned"
+    assert state["scope"]["uuid"] == json.loads(current)["scope"]["uuid"]
+    # Verify provider state directly, independent of the guest's receipt.
+    policy = (root/"authorized_keys").read_text()
+    for side in ("source","target"):
+        writer = json.loads(Path(side+".writer").read_bytes())
+        with tempfile.TemporaryDirectory(dir=".") as home:
+            key = Path(home)/"key"
+            key.write_text(writer["private_key"])
+            public = call("ssh-keygen","-y","-f",key).decode().split()[1]
+        assert (public in policy) == (side=="target")
+    issued = int(time.time())
+    body = json.dumps(dict(prior_uuid=prior["scope"]["uuid"], prior_owner="destroyed",
+        writer_revoked=True, prior_manifest_sha256=hashlib.sha256(original["body"].encode()).hexdigest(),
+        receipt_sha256=hashlib.sha256(receipt).hexdigest(), issued=issued, expires=issued+300)).encode()
+    files = {"demo.origin":original["body"].encode(), "demo.origin.sig":original["signature"].encode(),
+             "demo.release":body, "fence-witness.pub":Path("witness.pub").read_bytes()}
+    for role,key in (("admin","signer"),("witness","witness")):
+        files[f"demo.release.{role}.sig"] = call("ssh-keygen","-Y","sign","-q","-f",key,
+            "-n",f"infrastructure-test-{role}-recovery-release-v1","-",data=body)
+    for file,content in files.items():
+        Path(file).write_bytes(content)
+        push(file,"/etc/infrastructure/"+file)
+    print("verified previous VM and disk absent, writer replaced and both recovery points intact")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["bind", "witness"])
+    parser.add_argument("action", choices=["bind", "witness", "approve-release"])
     parser.add_argument("stage", choices=["source", "target"])
     parser.add_argument("vm")
     parser.add_argument("revision")
     parser.add_argument("image")
     parser.add_argument("--excluded-data", action="store_true")
+    parser.add_argument("--release-drill", action="store_true")
     args = parser.parse_args()
     stage, vm = args.stage, args.vm
     root = Path("provider").absolute()
@@ -168,8 +230,13 @@ if __name__ == "__main__":
         raise ValueError("unexpected test resource or attached device")
     if not guest("/run/current-system/sw/bin/cat", "/etc/infrastructure/identity").startswith("test vm incus lab-virtual "):
         raise ValueError("unexpected installation")
+    if args.release_drill and machine["expanded_devices"]["root"]["pool"] != "fast":
+        raise ValueError("release drill expects the disposable fast pool")
+    identity = dict(name=name, uuid=machine["config"]["volatile.uuid"])
     roles = ["persist"] if args.excluded_data else ["persist", "data"]
     if args.action == "bind":
         bind()
+    elif args.action == "approve-release":
+        approve_release()
     else:
         witness()

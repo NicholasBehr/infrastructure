@@ -186,10 +186,11 @@ for separate native ZFS trials and the remaining integrated recovery gate.
 
 The separate Linux `lab-backup` output compiles the same runner for the
 `test` project. The project is fixed at build time. The lab executable
-requires root on an installed test Incus VM with ID `vm`, accepts only
-`backup-guests capture-due`, requires an isolated running container and
-restricts the writer endpoint to `fixture@localhost:2222`. It cannot rotate
-roots or release networking. Production packaging does not select this mode.
+requires root on an installed test Incus VM with ID `vm`. Its
+`backup-guests capture-due` command requires an isolated running container
+and restricts the writer endpoint to `fixture@localhost:2222`. Its only
+other command is the [isolated release drill](#rehearse-release-after-recovery).
+Production packaging does not select this mode.
 
 Use two successive disposable installations without NICs. On the first
 create the [reference fixture](ADMIN.md#reconstruct-the-offline-reference-fixture)
@@ -269,10 +270,26 @@ Write a distinct marker after capture to verify the recovery boundary.
 
 ### Rehearse release after recovery
 
-Only the simulated Incus runner exposes `release-recovery INSTANCE`.
-The [fleet test](tests/fleet.py) exercises the decision with synthetic
-signers and a simulated NIC. The production and native lab builds exclude
-this command. No real guest gains network access through this drill.
+Production builds exclude `release-recovery`. The [fleet test](tests/fleet.py)
+simulates failure at each step. The native test build limits release to
+`backup-guests release-recovery demo` on the installed test VM. Its sole
+guest must be the restored reference container. The runner verifies the
+origin tag and the original synthetic token before stopping the guest.
+
+For the [native drill](tests/native-recovery.py), pass `--release-drill`
+to both hosts' binding and witness steps. Use protected data and the fast
+pool for both VM disks. After deleting the source, reconstruct offline,
+rotate the writer, verify rejection of the old key and witness a fresh
+replacement point. Run `approve-release target` with the same target VM,
+revision, fingerprint and switch from the private controller directory.
+The controller checks the previous VM name, UUID and root volume are
+absent, checks the SSH policy and verifies both staged points. Only the
+public pins and signed evidence go to the replacement.
+
+Inside the networkless VM, stop the unused test Tailscale daemon and
+create a managed `br0` with both address families set to `none`. The
+runner requires an empty bridge and only loopback and br0 interfaces
+before shutdown and again before attachment. Never connect an uplink.
 
 The fixture treats destruction of the previous owner and revocation of its
 writer as separate facts. An unreachable machine might still be serving
@@ -298,4 +315,4 @@ any new writes. Never infer that the guest stayed offline from an error.
 The synthetic signers attest destruction and revocation in the test.
 A real deployment still needs independently verifiable fencing evidence,
 a trusted history of current owners and a way to invalidate active
-sessions. The simulated journal cannot prevent replay after disk loss.
+sessions. A host-local journal cannot prevent replay after disk loss.

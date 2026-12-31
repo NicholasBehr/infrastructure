@@ -3,7 +3,7 @@ use super::*;
 use serde_json::{json, Value};
 use std::os::{fd::AsRawFd, unix::process::CommandExt};
 mod policy;
-#[cfg(feature = "fixture")]
+#[cfg(any(feature = "fixture", feature = "native-test"))]
 mod recovery_release;
 mod repository;
 mod retention;
@@ -436,7 +436,7 @@ pub fn run(args: &[&str]) -> Result<()> {
     }
     let id =
         match args {
-            #[cfg(feature = "fixture")]
+            #[cfg(any(feature = "fixture", feature = "native-test"))]
             ["release-recovery", id] => *id,
             ["resolve", id, _]
             | ["capture" | "scheduled" | "rotation-capture" | "retention-plan", id]
@@ -489,7 +489,7 @@ pub fn run(args: &[&str]) -> Result<()> {
         .iter()
         .find(|s| s.instance == id)
         .ok_or("unregistered instance")?;
-    #[cfg(feature = "fixture")]
+    #[cfg(any(feature = "fixture", feature = "native-test"))]
     if args[0] == "release-recovery" {
         return recovery_release::run(scope, &pending);
     }

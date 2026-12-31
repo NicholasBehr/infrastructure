@@ -98,6 +98,8 @@ not block other deployments. Confirm retention by restoring an older retained pa
 - [x] Rehearse explicit release in the fleet simulator with signed origin and
   replacement evidence. Reject uncertain ownership and duplicate identities.
   Exercise failure after stopping, NIC attachment, start and autostart changes.
+- [x] Verify source VM and disk removal, rejected writer access, replacement
+  backup and signed release to a real empty bridge on a networkless test VM.
 - [ ] Run application and persistence checks offline, fence the prior owner,
   revoke obsolete writer access, establish replacement credentials, verify a
   fresh backup and explicitly release the guest. Preserve newer writes for
