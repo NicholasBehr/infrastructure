@@ -20,6 +20,13 @@ def write(path, obj):
     Path(path).write_text(json.dumps(obj))
 
 
+def bundle(destination):
+    # The same immutable bundle is consumed by the CI verifier and native hosts.
+    call("git","--git-dir=remote","bundle","create",str(Path(destination).absolute()),
+         "refs/heads/main","--glob=refs/tags/state/*")
+    assert Path(destination).stat().st_size <= 65536
+
+
 def setup(admin, inventory, host, base, candidate, revision, next_revision, repo, writer, installation="a"*64, owner="vm"):
     for key in ("admin", "publisher", "other"):
         call("ssh-keygen", "-qt", "ed25519", "-N", "", "-f", key)

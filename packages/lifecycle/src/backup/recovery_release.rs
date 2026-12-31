@@ -62,9 +62,7 @@ pub(crate) fn reconcile(id: &str, origin: &str, generation: u64) -> Result<()> {
         "unexpected recovery deployment"
     );
     let dir = root().join("var/lib/infrastructure-lifecycle").join(id);
-    prepare_directory(&dir)?;
-    let deployment = File::open(&dir)?;
-    deployment.try_lock()?;
+    let _deployment = lifecycle_lock(&dir)?;
     require!(!held(&dir)?, "deployment held");
     let instance = instance_lock(id)?;
     instance.try_lock()?;

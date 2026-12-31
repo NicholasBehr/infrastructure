@@ -38,10 +38,24 @@ impl Remote {
     pub(super) fn open(path: &str) -> Result<Self> {
         let db = tempfile::tempdir()?;
         let root = PathBuf::from(path).canonicalize()?;
-        check!(
-            root.join("infrastructure-test-remote").is_file(),
-            "disposable bare remote required"
-        );
+        // Bundles are transport only. Git reads them in our private object
+        // database and the same signed history and checkpoint rules apply.
+        if root.is_file() {
+            check!(
+                root.metadata()?.len() <= 16 * 1024 * 1024,
+                "oversized publication bundle"
+            );
+            command(
+                db.path(),
+                &["bundle", "list-heads", root.to_str().ok_or("bundle path")?],
+                b"",
+            )?;
+        } else {
+            check!(
+                root.join("infrastructure-test-remote").is_file(),
+                "disposable bare remote required"
+            );
+        }
         let origin = root.to_str().ok_or("remote path")?.to_owned();
         let list = command(
             db.path(),

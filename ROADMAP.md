@@ -61,6 +61,21 @@ firmware, live provider freshness, production activation, guest draining on
 occupied hosts and recovery from a pre-userspace boot hang remain rollout
 requirements. Only the test reference workload is eligible for mutation.
 
+## Milestone 5 qualification
+
+1. Use one deployment lock and keep scheduled backups active during upgrade holds.
+2. Verify the signed Git bundle in CI and on the VM. Publish only the inspected
+   reference image to the test cache and substitute on a separate runner.
+3. Prove writer replacement and recovery on the authorized test Storage Box.
+   Keep the vault and tailnet synthetic.
+4. Exercise autonomous reconciliation on a disposable VM. Production polling,
+   durable publication authority and host-facing freshness remain separate gates.
+5. Refuse self-upgrade on an occupied VM and test empty-host fallback.
+   Automatic draining, physical hardware and firmware remain open.
+6. Run `nix run path:.#infra-test -- native canary` for the isolated Prowlarr
+   root replacement. Require paired recovery and a separate approval for
+   each workload before migration. This fixture never enters the release catalog.
+
 ## Signed fleet transition
 
 The new [publication contract](FLEET.md) replaces the proposed hosted

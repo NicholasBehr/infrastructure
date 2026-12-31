@@ -5,6 +5,31 @@ machine tests below used the restricted Incus test project, isolated machines
 and synthetic data. Only the explicitly authorized Storage Box exercise used
 hosted backup storage. No production secrets were used.
 
+## Milestone 5 isolated qualification
+
+The native rotation scenario delivered signed Git bundles to the host.
+With a newer patch eligible and an upgrade hold set, the running guest
+completed a due Borg capture for the installed image. The next pass skipped
+a duplicate. Releasing the hold permitted the patch and post-upgrade backup.
+The foreground watcher respected its singleton lock. The VM was removed.
+
+On test account `u768728`, two fresh restricted append-only Borg writers
+were used in sequence. The first could still list its archive over an
+existing SSH control connection after new authentication was denied.
+After closing that transport, the replacement extracted the first archive
+and created a second. Both writers were denied after cleanup. Independent
+maintenance verified both 1 MiB payloads and ran `borg check --verify-data`.
+The test repository and temporary keys were removed, the original access
+file was restored byte for byte and the enrolled test VM was disconnected
+and stopped. Its pre-existing test login remains. See the
+[writer replacement procedure](BACKUPS.md#replacing-a-hosted-writer).
+
+Observed storage was 6 KiB before, 2,130 KiB during and 6 KiB after the
+exercise. Interface counters recorded 8,918,522 bytes plus 34,524,011
+previously, or 43,442,533 bytes observed. Budget 44,524,011 bytes used
+including rounding up this run. Limits are 1 GiB stored and 4 GiB
+cumulative transfer. No live vault, tailnet or physical installation was used.
+
 ## Milestone 4 disposable host rehearsals
 
 The native rotation gate started with an empty Incus host. A damaged image

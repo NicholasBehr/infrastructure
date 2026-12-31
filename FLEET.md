@@ -89,7 +89,7 @@ deployment blocks selection and leaves the instance and data intact.
 
 ## Reconciliation and execution
 
-After pairing, the isolated host accepts three controller commands.
+After pairing, the isolated host accepts these controller commands.
 
 | Command | Effect |
 | --- | --- |
@@ -97,11 +97,16 @@ After pairing, the isolated host accepts three controller commands.
 | `infra-host reconcile` | Run one host pass and emit a JSON report with an outcome for each deployment. |
 | `infra-host watch` | Hold the controller lock and repeat in the foreground. Wait 15 seconds after success or 30 to 300 seconds after consecutive failures. |
 
+Use `infra-host hold demo`, `held demo` and `unhold demo` to control
+upgrades under the deployment lock. A held healthy guest remains eligible
+for scheduled backup of its installed release even when a patch is available.
+A held missing or fenced guest and a pending transition remain paused.
+
 Each pass reads the signed local mirror and observes Incus again even at the
 same generation. A missing mirror stops the pass. The host accepts no plan
 JSON or deployment selector. Workers share the backup runner's bounded queue
 implementation and respect the signed host connection limit. A failed guest
-does not cancel its siblings. Holds pause the controller. A current guest
+does not cancel its siblings. A current guest
 takes a backup only when its policy window lacks a verified receipt.
 Review, blocked and failed outcomes make the pass fail. Only the pre-backup
 and post-backup phases can resume with a matching journal binding and fleet
@@ -164,8 +169,13 @@ targets a synthetic merge. Its release records carry the checked-out
 GitHub commit. The publisher passes a Git bundle of at most 64 KiB
 and the public pins, tag ID and digest through Actions job outputs.
 The workflow retains no downloadable artifact. A separate runner verifies
-the bundle with the Rust reader and compares
+the bundle directly with the Rust reader and compares
 the inventory and release revisions to its checkout.
+
+Native tests atomically replace the local mirror with the same Git bundle
+format. The Rust reader limits input to 16 MiB and fetches into a private
+object database. Both transports use the same tag, chain and checkpoint
+checks. A bundle alone cannot establish freshness.
 
 Trust here is scoped to one Actions run. Both disposable signers originate
 in the same job. No cross-run continuity, GitHub artifact attestation,

@@ -308,3 +308,14 @@ obtain a new writer and installation identity, and complete another backup
 before release onto a bridge with no uplink. The test controller supplies
 the signed Git mirror and direct session. No hosted vault or live
 production publication is involved.
+
+## Replacing a hosted writer
+
+Fence the old host and stop its backup jobs. Revoke its SSH public key,
+close any existing SSH transports including multiplexed control connections,
+and verify the old identity cannot reconnect. Removal from authorized_keys
+only affects new authentication. Require evidence that the old host cannot
+continue using an existing session before enabling a replacement writer.
+If this cannot be established, keep takeover blocked. Verify the replacement
+against the existing encrypted recovery point and retain independent
+maintenance access.

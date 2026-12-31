@@ -266,10 +266,11 @@ impl Scope {
         if !rotation {
             let fleet = fleet::verified_scope(self)?;
             if let Some(generation) = controller {
+                let next = fleet::choose(&fleet, &self.service, &self.upgrade, Some(&release))?;
                 require!(
                     fleet.generation() == generation
-                        && fleet::choose(&fleet, &self.service, &self.upgrade, Some(&release))?
-                            .is_none(),
+                        && (next.is_none()
+                            || held(lifecycle.parent().ok_or("deployment directory")?)?),
                     "backup decision changed"
                 );
             }
@@ -610,12 +611,18 @@ pub fn run(args: &[&str]) -> Result<()> {
 }
 
 #[cfg(feature = "native-test")]
-pub(super) fn scheduled(id: &str, generation: u64, initial: bool) -> Result<&'static str> {
+pub(super) fn scheduled(
+    id: &str,
+    generation: u64,
+    decision: &fleet::Decision,
+) -> Result<&'static str> {
     let dir = root().join("var/lib/infrastructure-lifecycle").join(id);
-    prepare_directory(&dir)?;
-    let deployment = File::open(&dir)?;
-    deployment.try_lock()?;
-    require!(!held(&dir)?, "deployment held");
+    let _deployment = lifecycle_lock(&dir)?;
+    let hold = held(&dir)?;
+    require!(
+        hold == matches!(decision, fleet::Decision::Held),
+        "hold changed since observation"
+    );
     let (registry, runtime) = supplied()?;
     let scope = registry
         .deployments
@@ -626,7 +633,7 @@ pub(super) fn scheduled(id: &str, generation: u64, initial: bool) -> Result<&'st
     lock.try_lock()?;
     let pending = journals().join(format!("{}.pending", scope.instance));
     require!(!pending.try_exists()?, "unresolved incident");
-    if initial {
+    if matches!(decision, fleet::Decision::Activate) {
         require!(placement::ready(id, generation)?, "no initial release");
         recovery_release::isolated_bridge()?;
         recovery_release::health()?;

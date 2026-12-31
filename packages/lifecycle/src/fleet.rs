@@ -14,6 +14,7 @@ pub(super) enum Decision {
     Activate,
     Blocked,
     Held,
+    Paused,
     Review,
     ReviewResources,
     Current,
@@ -46,9 +47,7 @@ fn decision(fleet: &VerifiedHost, id: &str, observed: &str, rows: &[Value]) -> R
     let service = guest["service"].as_str().ok_or("service")?;
     let policy = guest["upgrade"].as_str().ok_or("policy")?;
     let dir = root().join("var/lib/infrastructure-lifecycle").join(id);
-    if held(&dir)? {
-        return Ok(Decision::Held);
-    }
+    let hold = held(&dir)?;
     let journal = dir.join("current.json");
     if journal.try_exists()? {
         let current: Journal = serde_json::from_slice(&read(&journal)?)?;
@@ -63,10 +62,16 @@ fn decision(fleet: &VerifiedHost, id: &str, observed: &str, rows: &[Value]) -> R
                     && plan.binding()? == current.binding,
                 "unresolved transition"
             );
+            if hold {
+                return Ok(Decision::Paused);
+            }
             return Ok(Decision::Resume {
                 binding: current.binding,
             });
         }
+    }
+    if hold && observed == "missing" {
+        return Ok(Decision::Paused);
     }
     let installed = if observed == "missing" {
         None
@@ -80,6 +85,10 @@ fn decision(fleet: &VerifiedHost, id: &str, observed: &str, rows: &[Value]) -> R
             .find(|r| r["name"] == guest["name"])
             .ok_or("instance")?;
         let c = &row["expanded_config"];
+        #[cfg(feature = "native-test")]
+        if hold && row["expanded_devices"].get("eth0").is_none() {
+            return Ok(Decision::Paused);
+        }
         #[cfg(feature = "native-test")]
         if let Some(origin) = backup::recovery_release::planned(id, row, fleet.generation())? {
             return Ok(Decision::ReleaseRecovery { origin });
@@ -119,6 +128,7 @@ fn decision(fleet: &VerifiedHost, id: &str, observed: &str, rows: &[Value]) -> R
         (None, Some(selected), _) => Decision::PrepareInstall { selected },
         (None, None, _) => Decision::Blocked,
         (_, _, "resource-drift") => Decision::ReviewResources,
+        (Some(_), _, _) if hold => Decision::Held,
         (Some(before), Some(selected), _) => Decision::Upgrade { selected, before },
         _ => Decision::Current,
     })
@@ -364,14 +374,14 @@ fn apply(id: &str, generation: u64, decision: &Decision) -> Result<&'static str>
             Ok("released")
         }
         #[cfg(feature = "native-test")]
-        Decision::Current => backup::scheduled(id, generation, false),
-        #[cfg(feature = "native-test")]
-        Decision::Activate => backup::scheduled(id, generation, true),
+        Decision::Current | Decision::Held | Decision::Activate => {
+            backup::scheduled(id, generation, decision)
+        }
         #[cfg(feature = "fixture")]
         Decision::PrepareInstall { .. } => Ok("deferred"),
         #[cfg(feature = "fixture")]
-        Decision::Current => Ok("unchanged"),
-        Decision::Held => Ok("unchanged"),
+        Decision::Current | Decision::Held => Ok("unchanged"),
+        Decision::Paused => Ok("unchanged"),
         Decision::Blocked | Decision::Review | Decision::ReviewResources => Ok("blocked"),
     }
 }
@@ -417,9 +427,7 @@ pub(super) fn control(words: &[&str]) -> Result<()> {
         return cycle(true);
     }
     let dir = root().join("var/lib/infrastructure-lifecycle");
-    prepare_directory(&dir)?;
-    let lock = File::open(dir)?;
-    lock.try_lock()?;
+    let _lock = lifecycle_lock(&dir)?;
     if words == ["reconcile"] {
         return cycle(false);
     }

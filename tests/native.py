@@ -1,4 +1,5 @@
 """Disposable test fixture shared by all native scenarios. Requires infra-test."""
+import shutil
 import contextlib
 import hashlib
 import tarfile
@@ -202,6 +203,87 @@ INSIDE = "incus exec local:demo --project test -T -- /run/current-system/sw/bin/
 HASH = INSIDE+"sha256sum /persist/kept /data/kept"
 
 
+def canary(vm, check):
+    image = json.loads(Path(check).read_bytes())
+    assert image["target"] == "prowlarr" and image["kind"] == "container"
+    for file in ("metadata.tar.xz", "rootfs.tar.xz"):
+        vm.push(Path(image["artifact"])/file, "/run/"+file)
+    fingerprint = image["incusFingerprint"]
+    assert len(bytes.fromhex(fingerprint)) == 32
+    vm.guest(f"""
+        incus image import /run/metadata.tar.xz /run/rootfs.tar.xz local: --project test
+        incus init local:{fingerprint} local:prowlarr --project test --no-profiles -s fast \
+          -d root,size=4096MiB -c limits.cpu=1 -c limits.memory=1024MiB -c boot.autostart=false
+        incus storage volume create local:fast prowlarr-persist size=256MiB security.shifted=true --project test
+        incus config device add local:prowlarr persist disk pool=fast source=prowlarr-persist path=/persist --project test
+    """)
+    inside = "incus exec local:prowlarr --project test -T -- /run/current-system/sw/bin/"
+    def check_state(volume="persist"):
+        vm.guest("incus start local:prowlarr --project test")
+        vm.wait(inside+"curl -fsS http://127.0.0.1:9696/ping")
+        assert json.loads(vm.guest(inside+"curl -fsS http://127.0.0.1:9696/ping"))["status"] == "OK"
+        vm.guest(inside+"mountpoint -q /persist")
+        assert vm.guest(inside+"ls /sys/class/net").split() == [b"lo"]
+        assert vm.guest(inside+"sqlite3 -readonly /persist/prowlarr/prowlarr.db 'PRAGMA quick_check;'").strip() == b"ok"
+        return vm.guest(inside+"sha256sum /persist/prowlarr/config.xml"), vm.guest(
+            f"zfs get -Hp -o value guid system/incus/fast/custom/test_prowlarr-{volume}")
+    before = check_state()
+    # Keep generated credentials inside the disposable guest.
+    api = inside+"""bash -lc 'set -eu
+        key=$(sed -n "s:.*<ApiKey>\\(.*\\)</ApiKey>.*:\\1:p" /persist/prowlarr/config.xml)
+        test -n "$key"
+        curl -fsS -H "X-Api-Key: $key" -H "Content-Type: application/json" http://127.0.0.1:9696/api/v1/tag """
+    tag = json.loads(vm.guest(api + """--data "{\\"label\\":\\"rehearsal\\"}"'"""))
+    assert tag["label"] == "rehearsal"
+    vm.guest("incus stop local:prowlarr --project test --timeout 90")
+    vm.guest(f"incus rebuild local:{fingerprint} local:prowlarr --project test")
+    assert check_state() == before
+    assert tag in json.loads(vm.guest(api+"'"))
+    print("verified offline Prowlarr API state, SQLite, configuration and volume after root rebuild", flush=True)
+    # Independent encrypted repository on the harness machine. Keep the
+    # application stopped while reading its private volume.
+    vm.guest(inside+"systemctl stop prowlarr")
+    archive = vm.guest(inside+"tar --numeric-owner -C /persist -cf - prowlarr")
+    repo = str(Path("canary.borg").absolute())
+    env = dict(os.environ, BORG_BASE_DIR=str(Path("borg-home").absolute()),
+               BORG_PASSPHRASE=secrets.token_hex(32))
+    def borg(*args, **kw):
+        return run("borg", *args, env=env, timeout=600, **kw)
+    borg("init", "--encryption=repokey-blake2", repo)
+    parts = ["metadata.tar.xz", "rootfs.tar.xz"]
+    for name in parts:
+        shutil.copyfile(Path(image["artifact"])/name, name)
+    borg("create", "--compression=none", repo+"::image", *parts)
+    borg("create", repo+"::persist", "-", input=archive)
+    borg("check", "--verify-data", repo)
+    Path("recovered").mkdir()
+    borg("extract", repo+"::image", cwd="recovered")
+    digest = hashlib.sha256()
+    for name in parts:
+        with (Path("recovered")/name).open("rb") as part:
+            while chunk := part.read(1024*1024):
+                digest.update(chunk)
+    assert digest.hexdigest() == fingerprint
+    restored = borg("extract", "--stdout", repo+"::persist", "stdin")
+    assert restored == archive
+    vm.guest("""
+        incus storage volume create local:fast prowlarr-restored size=256MiB security.shifted=true --project test
+        incus config device add local:prowlarr restored disk pool=fast source=prowlarr-restored path=/restore --project test
+    """)
+    vm.guest(inside+"mountpoint -q /restore")
+    vm.guest(inside+"tar --numeric-owner -C /restore -xf -", input=restored)
+    vm.guest(f"""
+        incus stop local:prowlarr --project test --timeout 90
+        incus config device remove local:prowlarr restored --project test
+        incus config device set local:prowlarr persist source=prowlarr-restored --project test
+        incus rebuild local:{fingerprint} local:prowlarr --project test
+    """)
+    config, guid = check_state("restored")
+    assert config == before[0] and guid != before[1]
+    assert tag in json.loads(vm.guest(api+"'"))
+    print("verified encrypted image and application recovery on independent storage", flush=True)
+
+
 def deliver_build(push, check, version, revision, tree):
     """One disposable builder signs both releases. Only its public evidence leaves."""
     receipt=json.loads(Path(check).read_bytes())
@@ -228,26 +310,28 @@ def deliver_build(push, check, version, revision, tree):
         push(file,"/etc/infrastructure/lifecycle/"+file)
 
 
-def deliver_fleet(vm, runner, publish, installation, pair=False):
-    generation, oid = publish().decode().split()
-    remote = "/run/mirror-"+generation
+def deliver_bundle(vm,publish,pair):
+    generation,oid=publish().decode().split()
+    directory="/var/lib/host-provision/fleet"
     if pair:
-        vm.guest("mkdir -m 700 /var/lib/host-provision/fleet")
+        vm.guest(f"mkdir -m 700 {directory}")
         for key in ("admin.pub","publisher.pub"):
-            vm.push(key,"/run/"+key)
-            vm.push(key,"/var/lib/host-provision/fleet/"+key)
-    with tarfile.open("mirror.tar","w") as archive:
-        archive.add("remote",arcname="remote")
-    vm.push("mirror.tar","/run/mirror.tar")
-    vm.guest(f"mkdir {remote}; tar -C {remote} -xf /run/mirror.tar")
-    cmd = f"{runner}/bin/infra-host fleet {remote}/remote /var/lib/host-provision/fleet"
+            vm.push(key,directory+"/"+key)
+    publication.bundle("fleet.bundle")
+    vm.push("fleet.bundle",directory+"/incoming")
+    vm.guest(f"cd {directory}; mv -T incoming remote")
+    return generation,oid
+
+
+def deliver_fleet(vm,runner,publish,installation,pair=False):
+    generation,oid=deliver_bundle(vm,publish,pair)
+    directory="/var/lib/host-provision/fleet"
+    cmd=f"{runner}/bin/infra-host reconcile --dry-run"
     if pair:
-        cmd += f" vm {installation} /run/admin.pub /run/publisher.pub {generation} {oid}"
-    result = json.loads(vm.guest(cmd))
-    assert result["generation"] == int(generation)
-    if not pair:
-        vm.guest(f"mv /var/lib/host-provision/fleet/remote {remote}/previous")
-    vm.guest(f"mv {remote}/remote /var/lib/host-provision/fleet/remote")
+        cmd=(f"cd {directory}; {runner}/bin/infra-host fleet {directory}/remote {directory}"
+             f" vm {installation} admin.pub publisher.pub {generation} {oid}")
+    result=json.loads(vm.guest(cmd))
+    assert result["generation"]==int(generation)
     return result["guests"]["demo"]["plan"]
 
 
@@ -456,6 +540,25 @@ def qualify(vm, plan, inventory, host, admin, runner, receipt, wrapper, candidat
         signed_fleet(vm,runner,candidate,rotation,publication_state)
         if rotation:
             assert vm.inspect()=="Running"
+            command=f"{runner}/bin/infra-host"
+            assert vm.guest(command+" hold demo").strip()==b"true"
+            assert json.loads(vm.guest(command+" reconcile --dry-run"))["guests"]["demo"]["plan"]["action"]=="held"
+            # Losing the scheduling receipt must trigger a new backup, never
+            # an assumption that the previous window was safely completed.
+            window="/var/lib/incus-backup/journals/demo.window"
+            prior=json.loads(vm.guest(f"cat {window}"))
+            vm.guest(f"mv {window} {window}.previous")
+            subprocess.run(capture,check=True,timeout=300)
+            replacement=json.loads(vm.guest(f"cat {window}"))
+            assert replacement["point"]!=prior["point"] and replacement["scope"]==prior["scope"]
+            current=json.loads(vm.guest("cat /var/lib/incus-backup/journals/test-demo-"+replacement["point"]+"/state.json"))
+            assert current["phase"]=="cleaned" and not current["isolated"] and not current["rotation"]
+            assert current["release"]["image"]==image["incusFingerprint"]
+            vm.guest("test ! -e /var/lib/infrastructure-lifecycle/demo/current.json")
+            assert b"received from VM 0 0 " in run(*capture)
+            print("verified held upgrade, online scheduled capture and repeat suppression",flush=True)
+            assert vm.guest(command+" unhold demo").strip()==b"false"
+            assert json.loads(vm.guest(command+" reconcile --dry-run"))["guests"]["demo"]["plan"]["action"]=="upgrade"
             # Neither a grant nor an old release stream can substitute for build evidence.
             vm.guest("cd /etc/infrastructure/lifecycle; test ! -e demo.grant; "
                      "test ! -e reference.releases; mv builder.pub missing; "
@@ -506,19 +609,6 @@ def qualify(vm, plan, inventory, host, admin, runner, receipt, wrapper, candidat
             assert vm.guest(INSIDE+"cat /persist/reference-token",read_only=True)==Path("credential").read_bytes()
             assert vm.guest(HASH,read_only=True)==hashes
             assert b"received from VM 0 0 " in run(*capture)
-            # Losing the scheduling receipt must trigger a new backup, never
-            # an assumption that the previous window was safely completed.
-            window="/var/lib/incus-backup/journals/demo.window"
-            prior=json.loads(vm.guest(f"cat {window}"))
-            vm.guest(f"mv {window} {window}.previous")
-            subprocess.run(capture,check=True,timeout=300)
-            replacement=json.loads(vm.guest(f"cat {window}"))
-            assert replacement["point"]!=prior["point"] and replacement["scope"]==prior["scope"]
-            current=json.loads(vm.guest("cat /var/lib/incus-backup/journals/test-demo-"+replacement["point"]+"/state.json"))
-            assert current["phase"]=="cleaned" and not current["isolated"] and not current["rotation"]
-            assert current["release"]==state["plan"]["after"]
-            assert b"received from VM 0 0 " in run(*capture)
-            print("verified online scheduled capture and repeat suppression",flush=True)
             # A single foreground controller must re-observe even at the same generation.
             reports=vm.guest(f"""
                 host={runner}/bin/infra-host
@@ -532,12 +622,12 @@ def qualify(vm, plan, inventory, host, admin, runner, receipt, wrapper, candidat
                 done
                 test -s "$work/reports"
                 if "$host" reconcile; then exit 1; fi
-                mkdir /var/lib/infrastructure-lifecycle/demo/hold
+                "$host" hold demo >/dev/null
                 for i in {{1..45}}; do
                     test "$(wc -l < "$work/reports")" -ge 2 && break
                     sleep 1
                 done
-                rmdir /var/lib/infrastructure-lifecycle/demo/hold
+                "$host" unhold demo >/dev/null
                 cat "$work/reports"
             """,timeout=110)
             assert [json.loads(line)["guests"]["demo"]["plan"]["action"]
@@ -571,5 +661,7 @@ if __name__ == "__main__":
         else:
             with VM().create(iso) as vm:
                 vm.install(plan["install"])
-                if scenario != "install":
+                if scenario == "canary":
+                    canary(vm, *tools)
+                elif scenario != "install":
                     qualify(vm, plan, inventory, host, *tools, rotation=scenario=="rotation")

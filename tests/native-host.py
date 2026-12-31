@@ -5,10 +5,9 @@ import json
 import os
 from pathlib import Path
 import sys
-import tarfile
 import tempfile
 
-from native import ROOT, VM, run
+from native import ROOT, VM, run, deliver_bundle
 from publication import setup
 
 STATE = "/var/lib/infrastructure-lifecycle"
@@ -26,17 +25,22 @@ def rehearse(vm, inventory, receipt, admin, runner, patch):
                  for ref in ("HEAD^", "HEAD")]
     _, _, _, publish = setup(admin+"/bin/infra", inventory, receipt, None, patch,
                               *revisions, None, None, installation)
-    generation, oid = publish().decode().split()
-    with tarfile.open("mirror.tar", "w") as archive:
-        archive.add("remote", arcname="remote")
-    vm.guest(f"mkdir -m 700 {FLEET}")
-    for file in ["publisher.pub", "admin.pub", "mirror.tar"]:
-        vm.push(file, "/run/"+file)
+    generation,oid=deliver_bundle(vm,publish,True)
     stage = runner+"/bin/infra-host host-stage"
-    vm.guest(f"tar -C {FLEET} -xf /run/mirror.tar; "
-             f"{stage} pair vm {installation} /run/admin.pub /run/publisher.pub {generation} {oid}")
+    vm.guest(f"cd {FLEET}; {stage} pair vm {installation} admin.pub publisher.pub {generation} {oid}")
     vm.guest(f"mkdir {STATE}/guest; if {stage}; then exit 1; fi; rmdir {STATE}/guest; "
              f"test ! -e {STATE}/trial.json")
+    if json.loads(Path(receipt).read_bytes())["target"] == "incus":
+        # A real stopped instance still owns storage even without a running process.
+        vm.guest(f"""
+            incus init local:occupied --empty --project test --no-profiles -s fast
+            if {stage} 2>/run/occupied-error; then exit 1; fi
+            grep -F 'guests must be drained' /run/occupied-error
+            test ! -e {STATE}/trial.json
+            incus info local:occupied --project test
+            incus delete local:occupied --project test
+        """)
+        print("verified refusal while a stopped guest occupied the test host", flush=True)
     vm.guest(f"{stage}; if {stage}; then exit 1; fi; mv {FLEET}/remote {FLEET}/offline")
     print("armed one-shot trial, intentionally withholding signed mirror", flush=True)
     vm.outer("restart", vm.vm, "--timeout", "120")

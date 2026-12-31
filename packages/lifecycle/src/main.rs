@@ -134,14 +134,20 @@ fn prepare_directory(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+// Keep this guard alive for the whole operation, before taking instance or writer locks.
+fn lifecycle_lock(dir: &Path) -> Result<File> {
+    prepare_directory(dir)?;
+    let lock = File::open(dir)?;
+    lock.try_lock()?;
+    Ok(lock)
+}
+
 fn control(dir: &Path, action: &str) -> Result<()> {
     if action == "held" {
         println!("{}", held(dir)?);
         return Ok(());
     }
-    prepare_directory(dir)?;
-    let lock = File::open(dir)?;
-    lock.try_lock()?;
+    let lock = lifecycle_lock(dir)?;
     let current = held(dir)?;
     match action {
         "hold" if !current => fs::create_dir(dir.join("hold"))?,
@@ -319,7 +325,10 @@ fn main() -> Result<()> {
                 words.as_slice(),
                 ["reconcile"] | ["reconcile", "--dry-run"] | ["watch"]
             )
-            || matches!(words.as_slice(), ["fleet", ..])
+            || matches!(
+                words.as_slice(),
+                ["fleet", ..] | ["hold" | "unhold" | "held", "demo"]
+            )
             || matches!(words.as_slice(), ["verify-capture", "demo", _, _]))
             && fs::read_to_string("/etc/infrastructure/identity")?
                 .split_whitespace()
@@ -382,9 +391,7 @@ fn execute(
 ) -> Result<()> {
     require!(name(id), "invalid deployment name");
     let dir = root().join("var/lib/infrastructure-lifecycle").join(id);
-    prepare_directory(&dir)?;
-    let lock = File::open(&dir)?;
-    lock.try_lock()?;
+    let _lock = lifecycle_lock(&dir)?;
     let path = dir.join("current.json");
     let mut prior: Option<Journal> = if path.try_exists()? {
         Some(serde_json::from_slice(&read(&path)?)?)

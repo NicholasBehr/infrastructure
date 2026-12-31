@@ -85,9 +85,7 @@ pub(super) fn install(id: &str, generation: u64, selected: &Release) -> Result<(
     require!(id == "demo", "unexpected first placement");
     let dir = directory();
     let parent = dir.parent().ok_or("placement path")?;
-    prepare_directory(parent)?;
-    let lock = File::open(parent)?;
-    lock.try_lock()?;
+    let _lock = lifecycle_lock(parent)?;
     let backup_lock = backup::instance_lock(id)?;
     backup_lock.try_lock()?;
     require!(

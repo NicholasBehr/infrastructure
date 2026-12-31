@@ -159,9 +159,7 @@ pub(super) fn run(args: &[&str]) -> Result<()> {
         "unexpected role or network"
     );
     let dir = Path::new(STATE);
-    prepare_directory(dir)?;
-    let lock = File::open(dir)?;
-    lock.try_lock()?;
+    let lock = lifecycle_lock(dir)?;
     let pending = dir.join("trial.json");
     let failed = dir.join("rejected.json");
     if args == ["host-confirm"] {

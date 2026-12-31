@@ -5,14 +5,14 @@ import os
 from pathlib import Path
 import sys
 import tempfile
-from publication import setup, call, write
+from publication import setup, call, write, bundle as export_bundle
 
 
 def publish(out, admin, inventory, iso, image):
     git, _, _, emit = setup(admin, inventory, iso, image, None, sha, None, "6"*64, "7"*64)
     generation, oid = emit().decode().split()
     assert generation == "1" and git("rev-parse", tag).decode() == oid
-    git("bundle", "create", str(out), "refs/heads/main", tag)
+    export_bundle(out)
     pins = dict(oid=oid, sha=sha, bundle=hashlib.sha256(out.read_bytes()).hexdigest())
     for role in ("admin", "publisher"):
         pins[role] = " ".join(Path(role+".pub").read_text().split()[:2])
@@ -34,7 +34,7 @@ def verify(bundle, planner, inventory):
         Path(role+".pub").write_text(pins[role]+"\n")
     os.environ["FIXTURE_ROOT"] = os.getcwd()
     write("rows", [])
-    result = json.loads(call(planner, "fleet", "rows", "mirror", "checkpoint", "vm", "a"*64,
+    result = json.loads(call(planner, "fleet", "rows", str(bundle), "checkpoint", "vm", "a"*64,
                              "admin.pub", "publisher.pub", "1", pins["oid"]))
     assert result["guests"]["demo"]["plan"]["action"] == "prepare-install"
     body = git("cat-file", "tag", tag).split(b"\n\n",1)[1].rsplit(b"-----BEGIN SSH SIGNATURE-----",1)[0]

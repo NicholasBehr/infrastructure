@@ -27,12 +27,13 @@
             ./systems/host-trial.nix
           ];
         });
+        guests.prowlarr = ./systems/prowlarr-lab.nix;
         guests.reference = {
           imports = [ ./systems/reference.nix ];
           environment.etc."reference-generation".text = "candidate";
         };
       };
-      hostTrial =
+      trialCheck =
         name:
         import ./tests/artifact.nix {
           inherit pkgs name labExecutor;
@@ -82,14 +83,10 @@
         lab-executor = labExecutor;
         lab-inspection = lifecycleCheck.inspection;
         lab-candidate = candidate;
-        lab-incus-check = hostTrial "incus";
-        lab-gateway-check = hostTrial "gateway";
-        lab-candidate-check = import ./tests/artifact.nix {
-          inherit pkgs labExecutor;
-          name = "reference";
-          contract = candidateBuilds.contracts.reference;
-          inherit (candidateBuilds) packages;
-        };
+        lab-incus-check = trialCheck "incus";
+        lab-gateway-check = trialCheck "gateway";
+        lab-candidate-check = trialCheck "reference";
+        lab-prowlarr-check = trialCheck "prowlarr";
       };
       lib = {
         labHostInventory = lib.genAttrs [ "incus" "gateway" ] (
