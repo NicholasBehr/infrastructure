@@ -4,6 +4,20 @@ This document separates demonstrated behavior from rollout requirements. All
 machine tests below used the restricted Incus test project, isolated machines
 and synthetic data. No hosted backup storage or production secrets were used.
 
+## Milestone 2 public cache probe
+
+[Run 52950673927](https://github.com/NicholasBehr/infrastructure/actions/runs/52950673927)
+on `05f9b33` published the 25-byte synthetic fixture to
+`nb-infrastructure-test` in a 27-second job. A separate 25-second job
+independently evaluated the path, rejected an unrelated key, substituted
+anonymously with builders disabled and verified the pinned signature and
+exact contents. A third empty store reproduced the result locally.
+These job times include setup. This establishes transport and signature
+verification only. Real artifact publication, cache performance and release
+promotion remain open. The private repository plan rejected mandatory
+reviewers. The test environment restricts deployment to the exact
+`cachix-test` branch.
+
 ## Milestone 1 qualification
 
 The local driver passed versions, inventory, targets, install, bootstrap,
