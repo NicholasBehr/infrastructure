@@ -338,55 +338,50 @@ pub fn witnessed(r: &Recovery, key: &str, record: &str, action: &[&str]) -> Resu
     let raw = signed.body.as_bytes();
     let m = validate(r, point, raw)?;
     let expected = digest(raw);
+    let verified = |dir: &Path| -> Result<()> {
+        check_files(dir, r, &m)?;
+        check!(
+            read(dir.join("VERIFIED"))? == expected.as_bytes()
+                && read(dir.join("recovery.json"))? == raw,
+            "staged receipt mismatch"
+        );
+        Ok(())
+    };
     let mut quarantine = None;
     match action {
         ["plan"] => {}
         ["stage", repo, dest] => stage(r, Path::new(repo), point, &expected, Path::new(dest))?,
-        ["verify", dest]
-        | ["receive" | "resume-receive", dest, _]
-        | ["reconstruct-reference"
-        | "reconstruct-verified-reference"
-        | "resume-reference"
-        | "resume-publication", dest, _, _]
-        | ["reconstruct-reference"
-        | "reconstruct-verified-reference"
-        | "resume-reference"
-        | "resume-publication", dest, _, _, "--empty-data"] => {
+        ["verify", dest] => verified(Path::new(dest))?,
+        [op @ ("receive" | "resume-receive"), dest, target] => {
             let dir = Path::new(dest);
-            check_files(dir, r, &m)?;
-            check!(
-                read(dir.join("VERIFIED"))? == expected.as_bytes()
-                    && read(dir.join("recovery.json"))? == raw,
-                "staged receipt mismatch"
-            );
-            if let [op @ ("receive" | "resume-receive"), _, target] = action {
-                let mode = if *op == "receive" {
-                    receive::Mode::Fresh
-                } else {
-                    receive::Mode::Resume
-                };
-                quarantine = Some(receive::quarantine(dir, &m, &expected, target, mode)?.dataset);
-            }
-            if let [op @ ("reconstruct-reference"
-            | "reconstruct-verified-reference"
-            | "resume-reference"
-            | "resume-publication"), _, target, pin, options @ ..] = action
-            {
-                quarantine = Some(receive::reference::rebuild(
-                    dir,
-                    &m,
-                    &expected,
-                    target,
-                    pin,
-                    options == &["--empty-data"],
-                    match *op {
-                        "reconstruct-reference" => receive::Mode::Fresh,
-                        "resume-reference" => receive::Mode::Populate,
-                        "resume-publication" => receive::Mode::Publish,
-                        _ => receive::Mode::Verified,
-                    },
-                )?);
-            }
+            verified(dir)?;
+            let mode = if *op == "receive" {
+                receive::Mode::Fresh
+            } else {
+                receive::Mode::Resume
+            };
+            quarantine = Some(receive::quarantine(dir, &m, &expected, target, mode)?.dataset);
+        }
+        [op, dest, target, pin, options @ ..] if matches!(options, [] | ["--empty-data"]) => {
+            let mode = match *op {
+                "reconstruct-reference" => receive::Mode::Fresh,
+                "reconstruct-verified-reference" => receive::Mode::Verified,
+                "resume-reference" => receive::Mode::Populate,
+                "resume-publication" => receive::Mode::Publish,
+                "resume-reconstruction" => receive::Mode::Reconstruct,
+                _ => return Err("unsupported reconstruction action".into()),
+            };
+            let dir = Path::new(dest);
+            verified(dir)?;
+            quarantine = Some(receive::reference::rebuild(
+                dir,
+                &m,
+                &expected,
+                target,
+                pin,
+                !options.is_empty(),
+                mode,
+            )?);
         }
         _ => return Err("unsupported recovery action or arguments".into()),
     }

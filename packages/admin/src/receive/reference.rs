@@ -139,7 +139,7 @@ impl CopyIdentity {
         Ok(Self { temporary, guid })
     }
 
-    fn published(&self, role: &str, pool: &str) -> Result<bool> {
+    fn published(&self, role: &str, pool: &str, attached: bool) -> Result<bool> {
         let suffix = self
             .temporary
             .strip_prefix(&format!("recovery-{role}-"))
@@ -164,7 +164,12 @@ impl CopyIdentity {
             matches.next().is_none()
                 && v["project"] == "test"
                 && v["content_type"] == "filesystem"
-                && v["used_by"] == json!([])
+                && v["used_by"]
+                    == if attached {
+                        json!(["/1.0/instances/demo?project=test"])
+                    } else {
+                        json!([])
+                    }
                 && v["config"]["security.shifted"] == "true"
                 && v["config"]["size"] == "128MiB",
             "ambiguous or unsafe recovery volume"
@@ -186,8 +191,8 @@ impl CopyIdentity {
 fn publish(parent: &str, copies: &[CopyIdentity; 2]) -> Result<()> {
     let roles = [("persist", "fast"), ("data", "bulk")];
     let done = [
-        copies[0].published("persist", "fast")?,
-        copies[1].published("data", "bulk")?,
+        copies[0].published("persist", "fast", false)?,
+        copies[1].published("data", "bulk", false)?,
     ];
     check!(
         copies[0].guid != copies[1].guid && (done[0] || !done[1]),
@@ -204,8 +209,19 @@ fn publish(parent: &str, copies: &[CopyIdentity; 2]) -> Result<()> {
                 &format!("demo-{role}"),
             ])?;
         }
-        check!(copy.published(role, pool)?, "incomplete volume rename");
+        check!(
+            copy.published(role, pool, false)?,
+            "incomplete volume rename"
+        );
     }
+    zfs(
+        &[
+            "set",
+            &format!("infrastructure:attempt={}", random()?),
+            parent,
+        ],
+        Stdio::null(),
+    )?;
     zfs(
         &["set", "infrastructure:state=reconstructing", parent],
         Stdio::null(),
@@ -256,22 +272,12 @@ pub fn rebuild(
     let lease = quarantine(dir, m, digest, target, mode)?;
     let parent = lease.dataset;
     let point = m["recovery_point"].as_str().ok_or("missing point")?;
-    let empty: Vec<Value> = decode(&incus(&["list", "local:", "--format=json"])?)?;
-    check!(empty.is_empty(), "test project must be empty");
-    let copies: [CopyIdentity; 2] = if mode == Mode::Publish {
-        let record = zfs(
-            &[
-                "get",
-                "-Hp",
-                "-s",
-                "local",
-                "-o",
-                "value",
-                "infrastructure:publication",
-                &parent,
-            ],
-            Stdio::null(),
-        )?;
+    if mode != Mode::Reconstruct {
+        let empty: Vec<Value> = decode(&incus(&["list", "local:", "--format=json"])?)?;
+        check!(empty.is_empty(), "test project must be empty");
+    }
+    let copies: [CopyIdentity; 2] = if matches!(mode, Mode::Publish | Mode::Reconstruct) {
+        let record = local(&parent, "infrastructure:publication")?;
         decode(record.as_bytes())?
     } else {
         if mode != Mode::Populate {
@@ -305,65 +311,193 @@ pub fn rebuild(
         )?;
         copies
     };
-    publish(&parent, &copies)?;
-    incus(&[
-        "image",
-        "import",
-        dir.join("image").to_str().ok_or("invalid path")?,
-        dir.join("image.root").to_str().ok_or("invalid path")?,
-        "local:",
-    ])?;
-    incus(&[
-        "init",
-        &format!("local:{pin}"),
-        "local:demo",
-        "--no-profiles",
-        "-s",
-        "fast",
-        "-d",
-        "root,size=4096MiB",
-        "-c",
-        "boot.autostart=false",
-        "-c",
-        "limits.cpu=1",
-        "-c",
-        "limits.memory=512MiB",
-        "-c",
-        &format!("user.infrastructure.recovery={digest}"),
-    ])?;
-    attach("persist", "fast")?;
-    attach("data", "bulk")?;
-    let rows: Vec<Value> = decode(&incus(&["list", "local:", "--format=json"])?)?;
-    let [guest] = rows.as_slice() else {
-        return Err("unexpected guest count".into());
-    };
-    let config = &guest["expanded_config"];
-    let devices = &guest["expanded_devices"];
+    if mode != Mode::Reconstruct {
+        publish(&parent, &copies)?;
+    }
+    let attempt = local(&parent, "infrastructure:attempt")?;
     check!(
-        guest["name"] == "demo"
-            && guest["project"] == "test"
-            && guest["status"] == "Stopped"
-            && guest["type"] == "container"
-            && guest["ephemeral"] == false
-            && guest["profiles"] == json!([])
-            && config["boot.autostart"] == "false"
-            && config["volatile.base_image"] == pin
-            && config["user.infrastructure.recovery"] == digest
-            && config["volatile.uuid"]
-                .as_str()
-                .is_some_and(|v| !v.is_empty())
-            && config["volatile.uuid"] != m["instance_id"]
-            && devices.as_object().is_some_and(|d| d.len() == 3)
-            && ["root", "persist", "data"]
-                .iter()
-                .all(|key| devices[*key]["type"] == "disk")
-            && devices["persist"]["source"] == "demo-persist"
-            && devices["data"]["source"] == "demo-data",
-        "reconstructed guest failed isolation check"
+        attempt.len() == 64 && attempt.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid reconstruction attempt"
     );
-    zfs(
-        &["set", "infrastructure:state=reconstructed", &parent],
-        Stdio::null(),
-    )?;
+    Reconstruction {
+        parent: &parent,
+        digest,
+        pin,
+        original: &m["instance_id"],
+        attempt,
+        copies: &copies,
+    }
+    .finish(dir)?;
     Ok(parent)
+}
+
+fn local(parent: &str, key: &str) -> Result<String> {
+    zfs(
+        &["get", "-Hp", "-s", "local", "-o", "value", key, parent],
+        Stdio::null(),
+    )
+}
+
+fn image_present(pin: &str) -> Result<bool> {
+    let rows: Vec<Value> = decode(&incus(&["image", "list", "local:", "--format=json"])?)?;
+    let mut found = false;
+    for row in rows.iter().filter(|i| i["fingerprint"] == pin) {
+        check!(
+            !found && row["type"] == "container" && row["auto_update"] == false,
+            "unexpected recovery image"
+        );
+        found = true;
+    }
+    Ok(found)
+}
+
+struct Reconstruction<'a> {
+    parent: &'a str,
+    digest: &'a str,
+    pin: &'a str,
+    original: &'a Value,
+    attempt: String,
+    copies: &'a [CopyIdentity; 2],
+}
+
+impl Reconstruction<'_> {
+    // Check both the guest view and Incus's reverse references before
+    // adopting any completed step. Only the ordered disk prefix is valid.
+    fn inspect(&self) -> Result<Option<(String, usize)>> {
+        let rows: Vec<Value> = decode(&incus(&["list", "local:", "--format=json"])?)?;
+        let mut guest_state = None;
+        let mut attached = 0;
+        if !rows.is_empty() {
+            let [guest] = rows.as_slice() else {
+                return Err("unexpected guest count".into());
+            };
+            let config = &guest["expanded_config"];
+            let devices = &guest["expanded_devices"];
+            let uuid = config["volatile.uuid"]
+                .as_str()
+                .ok_or("missing guest UUID")?;
+            check!(
+                guest["name"] == "demo"
+                    && guest["project"] == "test"
+                    && guest["status"] == "Stopped"
+                    && guest["type"] == "container"
+                    && guest["ephemeral"] == false
+                    && guest["profiles"] == json!([])
+                    && guest["last_used_at"] == "1970-01-01T00:00:00Z"
+                    && guest
+                        .get("snapshots")
+                        .is_some_and(|v| v.is_null() || v == &json!([]))
+                    && config["boot.autostart"] == "false"
+                    && config["volatile.base_image"] == self.pin
+                    && config["user.infrastructure.recovery"] == self.digest
+                    && config["user.infrastructure.attempt"] == self.attempt
+                    && config["limits.cpu"] == "1"
+                    && config["limits.memory"] == "512MiB"
+                    && !uuid.is_empty()
+                    && self.original != uuid
+                    && guest["devices"] == *devices
+                    && devices["root"]
+                        == json!({"type":"disk","path":"/","pool":"fast","size":"4096MiB"}),
+                "unexpected or previously started recovery guest"
+            );
+            for (role, pool) in [("persist", "fast"), ("data", "bulk")] {
+                if devices.get(role).is_none() {
+                    break;
+                }
+                check!(
+                    devices[role]
+                        == json!({"type":"disk","pool":pool,"source":format!("demo-{role}"),"path":format!("/{role}")}),
+                    "wrong recovery attachment"
+                );
+                attached += 1;
+            }
+            check!(
+                devices.as_object().is_some_and(|d| d.len() == 1 + attached),
+                "unexpected recovery device"
+            );
+            guest_state = Some((uuid.to_owned(), attached));
+        }
+        check!(
+            self.copies[0].guid != self.copies[1].guid
+                && self.copies[0].published("persist", "fast", attached > 0)?
+                && self.copies[1].published("data", "bulk", attached > 1)?,
+            "missing published volume"
+        );
+        Ok(guest_state)
+    }
+
+    fn finish(&self, dir: &Path) -> Result<()> {
+        let mut guest = self.inspect()?;
+        let saved = local(self.parent, "infrastructure:guest")?;
+        if !saved.is_empty() {
+            check!(
+                guest.as_ref().is_some_and(|(uuid, _)| uuid == &saved),
+                "recovery UUID drift"
+            );
+        } else {
+            check!(
+                guest.as_ref().is_none_or(|(_, count)| *count == 0),
+                "unbound recovery attachments"
+            );
+        }
+        if !image_present(self.pin)? {
+            check!(guest.is_none(), "missing image for existing recovery guest");
+            incus(&[
+                "image",
+                "import",
+                dir.join("image").to_str().ok_or("invalid path")?,
+                dir.join("image.root").to_str().ok_or("invalid path")?,
+                "local:",
+            ])?;
+            check!(image_present(self.pin)?, "imported image mismatch");
+        }
+        if guest.is_none() {
+            incus(&[
+                "init",
+                &format!("local:{}", self.pin),
+                "local:demo",
+                "--no-profiles",
+                "-s",
+                "fast",
+                "-d",
+                "root,size=4096MiB",
+                "-c",
+                "boot.autostart=false",
+                "-c",
+                "limits.cpu=1",
+                "-c",
+                "limits.memory=512MiB",
+                "-c",
+                &format!("user.infrastructure.recovery={}", self.digest),
+                "-c",
+                &format!("user.infrastructure.attempt={}", self.attempt),
+            ])?;
+            guest = self.inspect()?;
+        }
+        let (uuid, count) = guest.ok_or("missing initialized guest")?;
+        if saved.is_empty() {
+            check!(count == 0, "unexpected initial attachments");
+            zfs(
+                &["set", &format!("infrastructure:guest={uuid}"), self.parent],
+                Stdio::null(),
+            )?;
+        }
+        for (index, (role, pool)) in [("persist", "fast"), ("data", "bulk")]
+            .into_iter()
+            .enumerate()
+            .skip(count)
+        {
+            attach(role, pool)?;
+            check!(
+                self.inspect()?
+                    .is_some_and(|(id, n)| id == uuid && n == index + 1),
+                "guest changed during attachment"
+            );
+        }
+        zfs(
+            &["set", "infrastructure:state=reconstructed", self.parent],
+            Stdio::null(),
+        )?;
+        Ok(())
+    }
 }

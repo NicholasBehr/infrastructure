@@ -110,6 +110,9 @@ not block other deployments. Confirm retention by restoring an older retained pa
   final volume names.
 - [x] Resume between final volume renames after a forced VM power cut.
   Reject a conflicting record and verify both filesystem GUIDs after reboot.
+- [x] Resume after lost image import and guest creation replies, power loss
+  after persist attachment and interruption after data attachment. Verify
+  the original attempt, stopped guest UUID, both roles and replay refusal.
 - [ ] Stop and resume at every durable boundary. Test corrupted input, missing
   images, partial receive, lost host journals, stale grants, an unreachable prior
   owner and duplicate guest identity. Uncertain ownership blocks network release.

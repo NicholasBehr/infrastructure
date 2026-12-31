@@ -398,18 +398,55 @@ completed renames. It never overwrites a conflicting volume.
 This procedure assumes a trusted, isolated test host. GUIDs identify
 filesystems and cannot prove that a writer left the contents unchanged.
 If identities, attachments or local state are uncertain, preserve the VM
-for inspection. Use a fresh target after an interruption in
-`reconstructing` or after a guest has been created.
+for inspection. Do not rename volumes manually to satisfy the checks.
+
+### Resume reconstruction of a stopped reference guest
+
+When the local state is `reconstructing`, re-supply the original verified
+pair, escrow, witness pin, image fingerprint and data policy. Inspect pending
+Incus operations first. Wait for an active import or device change to finish
+before deciding whether to retry. No other writer may operate on the host.
+
+```sh
+age -d -i recovery offline.age |
+  admin recovery witness.pub point.json resume-reconstruction recovered vm "$fingerprint"
+```
+
+Use `--empty-data` again for an explicitly excluded data volume. Recovery
+rechecks both published GUIDs and attachment references in the local Incus
+database. It imports the pinned image only if missing and there is no
+guest. An existing image must be a container with automatic updates off.
+
+The client records a random attempt ID on the quarantine dataset before
+initializing the guest. Incus receives the attempt ID and manifest digest
+as part of initialization. If the reply is lost, only the expected stopped,
+never-started guest with these tags and no attached custom volumes can
+supply the initial UUID. The client records this UUID before attaching
+persist, then data. A retry checks the guest and each volume's owner and
+continues with the first missing disk. A missing bound guest, changed UUID,
+unexpected device, out-of-order attachment or evidence of a prior start
+blocks reconstruction. A completed point rejects further attempts.
+
+This test procedure trusts the installed host and its local recovery
+properties. A guest already created by an older build without an attempt
+ID cannot be adopted safely. Preserve an ambiguous VM for inspection and
+use a fresh recovery target.
 
 [The power-cut fixture](tests/native-publication.py) runs in the same
 staging layout as the short receive test on a separate, fresh disposable
 VM. It accepts `interrupt` or `resume` before the admin path and image pin.
 The first phase pauses its own administrator during the first rename.
-It creates `/run/rename-held` only after checking the two volume identities.
+It creates `/run/recovery-held` only after checking the two volume identities.
 The external controller must verify that marker and the disposable VM's
 ownership and disk before cutting power. After a new boot, restore the
 volatile inputs and run the second phase. It tests rejection of a changed
 GUID, restores the test record, resumes publication and checks replay refusal.
+
+For a separate reconstruction drill, use `reconstruct` and `finish` as
+the two fixture phases. The fixture interrupts the client after import
+and initialization, pauses during the persist attachment, and signals
+the controller with the same marker. After reboot it tests UUID drift,
+interrupts the client after data attachment and checks finalization.
 
 The rehearsal supports only the reference container named `demo`, deployment
 `demo`, with protected persist on fast and data on bulk. By default both roles

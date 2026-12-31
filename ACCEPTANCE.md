@@ -453,6 +453,34 @@ and synthetic provider were removed. This exercised a VM power cut
 between completed operations. It did not interrupt Incus inside its
 rename transaction or during image import, instance creation or attachment.
 
+## Interrupted image import, guest creation and attachment
+
+All four hosted checks passed at `17f7708`. The next
+[reconstruction drill](tests/native-publication.py) used two networkless
+installations, real Incus, ZFS and a witnessed two-volume Borg point.
+It interrupted the administrator after successful image import and again
+after guest creation, before the client processed each reply.
+
+The initial build rejected the stopped guest because this Incus build
+reports the Unix epoch for a never-started instance. Inspection showed
+only the root disk, autostart off and the expected identity tags. The
+corrected client continued on that same installation. It rejected a
+substituted attempt ID before the first attachment. The controller checked
+the stopped guest with persist attached and cut power to the disposable
+host. The boot ID changed. After restoring the volatile inputs the client
+rejected a changed UUID record before attaching data. The fixture then
+interrupted the administrator after the data attachment. A final retry
+validated both disks, retained the guest UUID and marked the point
+complete. Replay failed.
+
+The guest stayed stopped without a NIC until the separate offline test.
+Its original credential and both payload hashes matched. The later marker
+was absent. The replacement produced another verified backup. The original
+streams replayed byte for byte. Both test VMs, disks, ISO and private
+provider directory were removed. The drill covered lost command replies
+and a VM power cut between attachments. It did not interrupt the internal
+Incus database transactions or authorize network release.
+
 ## Limits and remaining gates
 
 The drill invoked the scheduling command directly. Inventory installation,
