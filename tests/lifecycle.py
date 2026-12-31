@@ -33,6 +33,7 @@ def simulate():
         backup = Path("var/lib/incus-backup/journals")
         backup.mkdir(parents=True, exist_ok=True)
         post = cfg["volatile.base_image"] == plan["after"]["image"]
+        digest = ("b" if post else "a")*64
         if args[0] == "rotation-capture":
             assert args[1:] == ["demo"]
             if post:
@@ -43,9 +44,13 @@ def simulate():
                 journal.with_name("releases.json").unlink()
             if fault == ("post-failure" if post else "backup-failure"):
                 sys.exit(1)
+            if fault!="empty-receipt":
+                print(digest)
+            if fault=="multiple-receipts":
+                print(digest)
             return
         assert args[:4] == ["with-lock","--wait","--require-backup","demo"]
-        assert int(args[4]) > 0 and args[5] == "--"
+        assert int(args[4]) > 0 and args[5] == digest and args[6] == "--"
         if fault == "no-receipt":
             sys.exit(1)
         point = "backup-guests-" + ("2" if post else "1")
@@ -68,7 +73,7 @@ def simulate():
                 fcntl.flock(lock, fcntl.LOCK_EX)
             if not post and fault=="withdraw-locked":
                 replace_stream()
-            child = subprocess.run(args[6:], pass_fds=(lock.fileno(),),
+            child = subprocess.run(args[7:], pass_fds=(lock.fileno(),),
                                    env=dict(os.environ, INCUS_BACKUP_RECOVERY_POINT=point))
             if post and fault=="runner-finalize" and child.returncode==0:
                 sys.exit(1)
@@ -538,6 +543,23 @@ def verify_backup(base,commands,request,borg,apply):
     assert j["phase"]=="Committed" and j["pre"]!=j["post"]
     journals=base/"var/lib/incus-backup/journals"
     assert not (journals/"demo.pending").exists()
+    # Exercise the real runner's locked handoff. The guest is now online,
+    # so even a matching post-upgrade capture cannot authorize another release.
+    def receipt_bytes(phase):
+        return (journals/("prod-demo-"+j[phase])/"state.json").read_bytes()
+    pre,post=(receipt_bytes(phase) for phase in ("pre","post"))
+    assert all(json.loads(raw)["transition"]==j["binding"] for raw in (pre,post))
+    def reject_handoff(raw,binding,message):
+        out=subprocess.run([runner,"with-lock","--wait","--require-backup","demo","1",
+                            hashlib.sha256(raw).hexdigest(),"--",binary,"_release","demo",binding],
+                           env=dict(os.environ,FIXTURE_ROOT=str(base)),timeout=30,capture_output=True,text=True)
+        assert out.returncode and message in out.stderr,out.stderr
+        assert not (journals/"demo.pending").exists()
+    reject_handoff(pre,j["binding"],"capture receipt changed")
+    reject_handoff(post+b" ",j["binding"],"capture receipt changed")
+    reject_handoff(post,"0"*64,"wrong capture binding")
+    reject_handoff(post,j["binding"],"stale or mismatched recovery point")
+    print("locked rotation receipt, transition binding and isolation checks passed",flush=True)
     repo="deployments/demo/repository"
     archives=json.loads(borg("list","--json",repo))["archives"]
     assert len(archives)==9 and any(a["name"]=="probe" for a in archives)
@@ -699,7 +721,7 @@ def trial(fault, inspection=None):
         if fault.startswith("build-") or fault in ("unsigned-stream","superseded"):
             assert not (base/"calls").exists()
             assert not (base/"var/lib/infrastructure-lifecycle/demo/current.json").exists()
-        elif fault in ("withdraw-capture","withdraw-locked","lost-checkpoint"):
+        elif fault in ("withdraw-capture","withdraw-locked","lost-checkpoint","empty-receipt","multiple-receipts"):
             assert status()==row and journal()["phase"]=="PreBackup"
             assert "incus stop" not in (base/"calls").read_text()
             assert ("with-lock" in (base/"calls").read_text())==(fault=="withdraw-locked")
@@ -779,7 +801,7 @@ if len(sys.argv)>2:
     runpy.run_path(sys.argv[2])["exercise"](Path(binary).with_name("backup-guests"),script,plan,approve_inventory)
     sys.exit(0)
 
-for case in ("build-missing","build-publisher","build-overlap","build-foreign","build-revision",
+for case in ("empty-receipt","multiple-receipts","build-missing","build-publisher","build-overlap","build-foreign","build-revision",
              "build-version","build-image","build-path","build-tamper","lost-proof","unsigned-stream","superseded","withdraw-capture","withdraw-locked","lost-checkpoint",
              "withdraw-fenced","withdraw-release","newer-fenced","real-borg","ok","manual","legacy","major","minor-denied","minor-allowed","root-snapshot","tamper","expired","test-scope","downgrade","ephemeral","shared","backup-failure",
              "no-lock","no-receipt","incomplete","crash","unhealthy","newer-snapshot","replaced",

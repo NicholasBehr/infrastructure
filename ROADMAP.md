@@ -60,7 +60,10 @@ rebuilds all affected targets. No production secrets enter pull request jobs.
   from privileged compaction. Preserve the latest complete shutdown set until its
   replacement passes health and post-upgrade backup. Alert on orphaned streams,
   full disks, missing backups, unresolved operations and expiring credentials.
-- [ ] Validate pre-upgrade backup freshness under lock. Retain the verified
+- [x] Bind the locked rotation worker to the exact verified capture receipt
+  and current transition. Reject stale or substituted evidence using the
+  real runner with synthetic Incus and ZFS state.
+- [ ] Qualify locked freshness on native storage. Retain the verified
   offsite requirement before production root replacement. Overlap independent
   checks and uploads across deployments. Measure the isolated post-upgrade
   window before considering a different release gate.

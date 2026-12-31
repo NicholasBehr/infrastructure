@@ -201,6 +201,13 @@ The runner holds an exclusive per-instance flock under
 `/var/lib/incus-backup/journals`. A worker inherits the same lock through exec.
 The runner requires a fresh cleaned receipt for the same scope, live release,
 protected volumes and isolation state before it starts a transition.
+For rotation the completed local receipt includes the signed plan's
+`transition` binding and the verified offsite manifest digest. The
+executor passes the SHA-256 of this exact receipt from capture to the
+locked runner. A different latest point, altered receipt or changed
+binding fails before a worker starts. The digest guards the gap between
+locks on a trusted host. It provides no independent evidence against a
+compromised host. Scheduled output and archived manifests are unchanged.
 
 Inspect `INSTANCE.pending`, the lifecycle journal, current guest state,
 snapshot GUIDs and any published archives after a failure. A failure during

@@ -866,3 +866,20 @@ both input records to agree on an incorrect metadata hash, rootfs hash
 or combined fingerprint failed independent hashing in each case. These
 tests used the original compressed store files. The fixture did not boot
 the guest, upload the image or issue a trusted build signature.
+
+## Rotation capture freshness
+
+All four checks passed on `d26bd1e`. The [hosted reference job](https://github.com/NicholasBehr/infrastructure/actions/runs/52925563813/job/163860796598)
+reported verified fingerprint `4e784ec584b663a3b19d4985031f837ff3584f2cdeb95f0ed9a2597eb5557793`.
+
+The next local lifecycle test completed pre-upgrade and isolated
+post-upgrade capture with the real backup runner and encrypted local
+Borg. Both cleaned receipts contained the operation binding. Under the
+instance lock, the runner rejected the prior point's digest, a digest
+computed with one extra byte, the wrong operation binding and reuse of
+the correct post-upgrade receipt after network release. None created a
+new incident marker. Escrow recovery verified both recovery pairs.
+
+A simulated runner also returned empty and duplicate receipt output.
+Both failures left the original guest online before lock handoff.
+Incus and ZFS were simulated throughout this lifecycle test.

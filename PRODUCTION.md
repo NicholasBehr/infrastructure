@@ -194,9 +194,12 @@ that moves to a different host or loses its state directory.
    anything else. Committed requires a successful start, configuration
    verification and backup runner completion.
 
-The runner must implement `rotation-capture INSTANCE` for both online and
-isolated guests, followed by `with-lock --wait --require-backup INSTANCE
-SINCE_UNIX_NS -- COMMAND ...`. It owns offsite encryption, image retention,
+For both online and isolated guests, `rotation-capture INSTANCE` returns
+one lowercase SHA-256 digest of the completed local receipt on stdout.
+The executor requires successful exit and passes this digest to
+`with-lock --wait --require-backup INSTANCE SINCE_UNIX_NS RECEIPT_SHA256 -- COMMAND ...`.
+Update the runner and executor together. The former interface cannot
+authorize a new rotation. The runner owns offsite encryption, image retention,
 archive verification, freshness, lifecycle markers and receipt finalization.
 It must pass its exclusive flock on `/var/lib/incus-backup/journals/INSTANCE.lock`
 and set `INCUS_BACKUP_RECOVERY_POINT`. The executor checks the corresponding

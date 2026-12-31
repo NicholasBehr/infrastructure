@@ -277,14 +277,19 @@ impl Run {
             .as_nanos()
             .to_string();
         // Independent read-only image verification overlaps the protected capture.
-        std::thread::scope(|scope| -> Result<()> {
+        let receipt = std::thread::scope(|scope| -> Result<String> {
             let images = scope.spawn(|| p.images());
             let backup = tool("backup-guests")
                 .args(["rotation-capture", &p.instance])
-                .status();
+                .stderr(Stdio::inherit())
+                .output();
             images.join().map_err(|_| "image check interrupted")??;
-            require!(backup?.success(), "backup failed");
-            Ok(())
+            let output = backup?;
+            require!(output.status.success(), "backup failed");
+            let raw = std::str::from_utf8(&output.stdout)?;
+            let digest = raw.strip_suffix('\n').unwrap_or(raw);
+            require!(hex(digest, 64), "missing or malformed capture receipt");
+            Ok(digest.to_owned())
         })?;
         selection::verify(
             &self.dir,
@@ -302,6 +307,7 @@ impl Run {
             "--require-backup",
             &p.instance,
             &since,
+            &receipt,
             "--",
         ])
         .arg(env::current_exe()?)

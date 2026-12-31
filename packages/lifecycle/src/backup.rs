@@ -204,7 +204,7 @@ impl Scope {
             .join("var/lib/infrastructure-lifecycle")
             .join(&self.deployment)
             .join("current.json");
-        if rotation {
+        let transition = if rotation {
             let (plan, binding) = authorize(&self.deployment)?;
             let j: Journal = serde_json::from_slice(&read(&lifecycle)?)?;
             let (phase, expected) = if state == State::Online {
@@ -220,10 +220,14 @@ impl Scope {
                     && json!(expected) == json!(release),
                 "wrong rotation request"
             );
-        } else if lifecycle.try_exists()? {
-            let j: Journal = serde_json::from_slice(&read(&lifecycle)?)?;
-            require!(j.phase.resolved(), "lifecycle unresolved");
-        }
+            Some(binding)
+        } else {
+            if lifecycle.try_exists()? {
+                let j: Journal = serde_json::from_slice(&read(&lifecycle)?)?;
+                require!(j.phase.resolved(), "lifecycle unresolved");
+            }
+            None
+        };
         let stage = spool(&self.instance)?;
         let expected: u64 = self
             .volumes
@@ -338,12 +342,21 @@ impl Scope {
         let dir = journals().join(format!("{PROJECT}-{}-{point}", self.instance));
         private(&dir)?;
         record["phase"] = json!("cleaned");
+        // Keep the transition binding local. The archived manifest remains unchanged.
+        if let Some(binding) = transition {
+            record["transition"] = json!(binding);
+        }
         save(&dir.join("state.json"), &record)?;
         save(
             &journals().join(format!("{}.latest", self.instance)),
             &json!(point),
         )?;
-        println!("{} {point}", self.instance);
+        if rotation {
+            // Return the exact bytes committed by save(), before releasing the lock.
+            println!("{:x}", Sha256::digest(serde_json::to_vec(&record)?));
+        } else {
+            println!("{} {point}", self.instance);
+        }
         Ok(())
     }
     fn transition(
@@ -351,6 +364,7 @@ impl Scope {
         lock: &File,
         pending: &Path,
         since: u128,
+        expected: &str,
         exe: &str,
         action: &str,
         id: &str,
@@ -369,7 +383,19 @@ impl Scope {
         let (release, state) = self.live()?;
         self.recovery(&point, &release)?;
         let path = journals().join(format!("{PROJECT}-{}-{point}/state.json", self.instance));
-        let receipt: Value = serde_json::from_slice(&read(&path)?)?;
+        let raw = read(&path)?;
+        require!(
+            expected == format!("{:x}", Sha256::digest(&raw)),
+            "capture receipt changed"
+        );
+        let receipt: Value = serde_json::from_slice(&raw)?;
+        require!(
+            receipt["transition"] == binding
+                && receipt["manifest_sha256"]
+                    .as_str()
+                    .is_some_and(|s| hex(s, 64)),
+            "wrong capture binding"
+        );
         let stamp = receipt["since"]
             .as_str()
             .ok_or("missing capture time")?
@@ -469,7 +495,7 @@ pub fn run(args: &[&str]) -> Result<()> {
             ["release-recovery", id] => *id,
             ["resolve", id, _]
             | ["capture" | "scheduled" | "rotation-capture" | "retention-plan", id]
-            | ["with-lock", "--wait", "--require-backup", id, _, "--", _, _, _, _] => *id,
+            | ["with-lock", "--wait", "--require-backup", id, _, _, "--", _, _, _, _] => *id,
             _ => return Err(
                 "usage: backup-guests capture-all | capture INSTANCE | resolve INSTANCE OPERATION"
                     .into(),
@@ -547,10 +573,11 @@ pub fn run(args: &[&str]) -> Result<()> {
             &lock,
             &pending,
             args[4].parse()?,
-            args[6],
+            args[5],
             args[7],
             args[8],
             args[9],
+            args[10],
         )?;
     }
     fs::remove_file(pending)?;
