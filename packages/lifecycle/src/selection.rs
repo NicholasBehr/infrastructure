@@ -143,7 +143,7 @@ fn review(
     );
     let path = keys.join(format!("{}.releases", scope.service));
     let body = read(&path)?;
-    let domain = if cfg!(feature = "fixture") {
+    let domain = if cfg!(any(feature = "fixture", feature = "native-test")) {
         "test"
     } else {
         "prod"

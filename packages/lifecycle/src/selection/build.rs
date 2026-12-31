@@ -49,7 +49,7 @@ pub(super) fn verify(scope: &Scope, release: &Release) -> Result<()> {
     }
     let file = keys.join(format!("{}.build", release.image));
     let body = read(&file)?;
-    let namespace = if cfg!(feature = "fixture") {
+    let namespace = if cfg!(any(feature = "fixture", feature = "native-test")) {
         "infrastructure-test-build-v1"
     } else {
         "infrastructure-prod-build-v1"

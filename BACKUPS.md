@@ -421,3 +421,38 @@ The synthetic signers attest destruction and revocation in the test.
 A real deployment still needs independently verifiable fencing evidence,
 a trusted history of current owners and a way to invalidate active
 sessions. A host-local journal cannot prevent replay after disk loss.
+
+### Rehearse signed selection on a networkless host
+
+Use a fresh paired source as above with both protected volumes. Pass
+`--selection-drill` alongside `--paired` during binding and witnessing.
+This declares patch policy and network br0. Finish the isolated capture,
+witness verification and same-window repeat before connecting the guest
+to the empty bridge. Verify its credential while it has only loopback. Keep the outer VM free of NICs throughout.
+
+Inside that disposable VM stop the unused Tailscale daemon and stop demo
+gracefully. Confirm only loopback remains. Create a fresh managed br0
+with IPv4 and IPv6 addresses set to none. Verify the bridge has no ports,
+attach a single eth0 with network br0 and name eth0 to demo, enable guest
+autostart and start demo. Check the reference service and both payloads.
+
+Build `path:.#lab-candidate-check` on the controller and set `check` to
+its output path. Supply a distinct candidate Git revision and its tree.
+Run from the private provider directory.
+
+```sh
+python3 "$fixture" select source "lab-test:$prefix-source" "$revision" "$image" \
+  --paired --selection-drill --runner "$vm_runner/bin/lifecycle" \
+  --check "$check" --candidate-revision "$candidate_revision" --tree "$tree"
+```
+
+The controller checks both compressed hashes and the combined fingerprint
+before signing synthetic build evidence. The candidate has an extra
+generation marker and a test version of
+1.0.1. The test generates separate local keys for release publication,
+build inspection and administration. Only public keys, signed evidence
+and the release index go to the VM. It deliberately signs two negative
+cases with disposable keys under production namespaces. Both must fail.
+The test leaves a rejected old index on the disposable VM after proving
+withdrawal. It does not import the candidate, authorize apply or rotate
+a root. Check both live payloads again before removing the test VM.

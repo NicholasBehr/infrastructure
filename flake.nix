@@ -18,15 +18,15 @@
         };
         guests.reference = ./systems/reference.nix;
       };
-      candidate =
-        (import ./lib/builds.nix {
-          inherit nixpkgs pkgs;
-          hosts = { };
-          guests.reference = {
-            imports = [ ./systems/reference.nix ];
-            environment.etc."reference-generation".text = "candidate";
-          };
-        }).packages.reference-image;
+      candidateBuilds = import ./lib/builds.nix {
+        inherit nixpkgs pkgs;
+        hosts = { };
+        guests.reference = {
+          imports = [ ./systems/reference.nix ];
+          environment.etc."reference-generation".text = "candidate";
+        };
+      };
+      candidate = candidateBuilds.packages.reference-image;
       labExecutor = pkgs.callPackage ./packages/provision/package.nix {
         inherit candidate;
         original = builds.packages.reference-image;
@@ -64,6 +64,12 @@
         lab-executor = labExecutor;
         lab-inspection = lifecycleCheck.inspection;
         lab-candidate = candidate;
+        lab-candidate-check = import ./tests/artifact.nix {
+          inherit pkgs labExecutor;
+          name = "reference";
+          contract = candidateBuilds.contracts.reference;
+          inherit (candidateBuilds) packages;
+        };
       };
       lib = {
         testPlans = import ./tests/deployment-contract { inherit lib; };

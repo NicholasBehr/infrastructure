@@ -83,9 +83,10 @@ def bind():
         write(stage+".writer", writer)
         repository_id = writer["repository_id"]
     incus = "/run/current-system/sw/bin/incus"
+    policy = "patch" if args.selection_drill else "manual"
     settings = ["user.service.revision="+args.revision, "user.infrastructure.version=1.0.0",
                 "user.infrastructure.service=reference", "user.infrastructure.host=vm",
-                "user.infrastructure.deployment=demo", "user.infrastructure.upgrade=manual"]
+                "user.infrastructure.deployment=demo", "user.infrastructure.upgrade="+policy]
     if args.excluded_data:
         settings.append("user.service.data-backup=false")
     guest(incus, "config", "set", "local:demo", "--project", "test", *settings)
@@ -93,7 +94,7 @@ def bind():
     guids = {r: int(guest("/run/current-system/sw/bin/zfs", "get", "-Hp", "-o", "value",
                          "guid", f"system/incus/{p}/custom/test_demo-{r}"))
              for r,p in (("persist","fast"), ("data","bulk"))}
-    scope = dict(deployment="demo", uuid=uuid, network="br0" if args.release_drill else "none", service_id="a"*32,
+    scope = dict(deployment="demo", uuid=uuid, network="br0" if args.release_drill or args.selection_drill else "none", service_id="a"*32,
                  repository_id=repository_id, guids=guids)
     endpoint = dict(user="fixture", host="localhost", port=2222)
     if args.paired:
@@ -101,7 +102,7 @@ def bind():
     write(stage+".bindings", dict(endpoint=endpoint, deployments=[scope]))
     volumes = dict(persist=dict(pool="fast", sizeMiB=128),
                    data=dict(pool="bulk", sizeMiB=128, backup=not args.excluded_data))
-    demo = dict(name="demo", host="vm", service="reference", upgrade="manual", cpu=1,
+    demo = dict(name="demo", host="vm", service="reference", upgrade=policy, cpu=1,
                 memoryMiB=512, rootMiB=4096, backup=dict(windows=["night"], retention=dict(last=2)),
                 volumes=volumes)
     write("runtime", dict(schema=1, project="test", id="vm", system="incus",
@@ -169,6 +170,86 @@ def witness():
     assert (out/"good/data.zfs").exists() is not args.excluded_data
     print(point, receipt["manifest_sha256"], manifest["snapshots"])
     print("verified", [(p.name,p.stat().st_size) for p in (out/"good").glob("*.zfs")])
+
+
+def select_release():
+    assert Path("source-stage/good/VERIFIED").is_file()
+    assert json.loads(Path("source-stage/machine").read_bytes()) == identity
+    assert re.fullmatch(r"/nix/store/[a-z0-9]{32}-lifecycle-[0-9.]+/bin/lifecycle", args.runner)
+    assert re.fullmatch(r"/nix/store/[a-z0-9]{32}-check-reference", args.check)
+    receipt = json.loads(Path(args.check).read_bytes())
+    assert receipt["target"] == "reference" and receipt["kind"] == "container"
+    artifact = Path(receipt["artifact"])
+    combined = hashlib.sha256()
+    for part in ("metadata", "rootfs"):
+        digest = hashlib.sha256()
+        with (artifact/(part+".tar.xz")).open("rb") as stream:
+            while chunk := stream.read(1024*1024):
+                digest.update(chunk)
+                combined.update(chunk)
+        assert digest.hexdigest() == receipt[part+"Sha256"]
+    assert combined.hexdigest() == receipt["incusFingerprint"] != args.image
+    repo = "NicholasBehr/infrastructure"
+    receipt.update(check=args.check, repository=repo, revision=args.candidate_revision,
+                   tree=args.tree, version="1.0.1")
+    before = dict(version="1.0.0", revision=args.revision, image=args.image)
+    after = dict(version="1.0.1", revision=args.candidate_revision, image=combined.hexdigest())
+    now = int(time.time())
+    index = dict(schema=1, repository=repo, service="reference", generation=1,
+                 issued=now-1, expires=now+1200, releases=[before, after], withdrawn=[])
+    sw = "/run/current-system/sw/bin/"
+    etc = "/etc/infrastructure/lifecycle/"
+    guest(sw+"mkdir", "-p", etc)
+    for role in ("admin", "builder", "publisher"):
+        key = "selection-"+role
+        if not Path(key).exists():
+            call("ssh-keygen", "-qt", "ed25519", "-N", "", "-f", key)
+        push(key+".pub", etc+role+".pub")
+
+    def publish(name, body, role, namespace):
+        write(name, body)
+        Path(name+".sig").write_bytes(call("ssh-keygen", "-Y", "sign", "-q", "-f",
+            "selection-"+role, "-n", namespace, "-", data=Path(name).read_bytes()))
+        push(name, etc+name)
+        push(name+".sig", etc+name+".sig")
+
+    def select(error=None):
+        result = subprocess.run(["incus", "exec", vm, "--project", "test", "--",
+                                 args.runner, "select", "demo"], capture_output=True, timeout=45)
+        if error:
+            assert result.returncode and error in result.stderr and not result.stdout, result.stderr
+            return
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    def live():
+        return json.loads(guest(sw+"incus", "list", "local:", "--project", "test",
+                               "--format", "json"))[0]
+
+    row = live()
+    assert row["name"] == "demo" and row["status"] == "Running"
+    assert set(row["expanded_devices"]) == {"persist", "data", "root", "eth0"}
+    assert row["expanded_devices"]["eth0"]["network"] == "br0"
+    build = after["image"]+".build"
+    stream = "reference.releases"
+    publish(stream, index, "publisher", "infrastructure-prod-releases-v1")
+    select(b"invalid authorization signature")
+    publish(stream, index, "publisher", "infrastructure-test-releases-v1")
+    publish(build, receipt, "builder", "infrastructure-prod-build-v1")
+    select(b"invalid authorization signature")
+    publish(build, receipt, "builder", "infrastructure-test-build-v1")
+    expected = dict(deployment="demo", service="reference", generation=1, installed=before,
+                    policy="patch", held=False, selected=after)
+    assert select() == expected and select() == expected
+    publish(stream, dict(index, generation=2, withdrawn=[after["image"]]),
+            "publisher", "infrastructure-test-releases-v1")
+    assert select() == dict(expected, generation=2, selected=None)
+    publish(stream, index, "publisher", "infrastructure-test-releases-v1")
+    select(b"release history conflict")
+    current = live()
+    for field in ("name", "status", "config", "expanded_devices", "last_used_at"):
+        assert current[field] == row[field], field
+    print("native patch selection, namespace isolation, withdrawal and replay rejection passed")
 
 
 def withdraw():
@@ -257,17 +338,31 @@ def approve_release():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["bind", "witness", "withdraw", "approve-release"])
+    parser.add_argument("action", choices=["bind", "witness", "withdraw", "approve-release", "select"])
     parser.add_argument("stage", choices=["source", "target"])
     parser.add_argument("vm")
     parser.add_argument("revision")
     parser.add_argument("image")
     parser.add_argument("--excluded-data", action="store_true")
     parser.add_argument("--release-drill", action="store_true")
+    parser.add_argument("--selection-drill", action="store_true")
     parser.add_argument("--paired", action="store_true")
+    parser.add_argument("--runner")
+    parser.add_argument("--check")
+    parser.add_argument("--tree")
+    parser.add_argument("--candidate-revision")
     args = parser.parse_args()
+    if args.action == "select":
+        if not (args.selection_drill and args.runner and args.check
+                and re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", args.candidate_revision or "")
+                and args.candidate_revision != args.revision
+                and re.fullmatch(f"[0-9a-f]{{{len(args.candidate_revision)}}}", args.tree or "")):
+            parser.error("select requires --selection-drill, --runner, --check, a distinct "
+                         "--candidate-revision and its --tree")
     if args.paired and (args.stage != "source" or args.release_drill or args.action == "approve-release"):
         parser.error("paired reboot rehearsal requires an independent source VM")
+    if args.selection_drill and (not args.paired or args.excluded_data):
+        parser.error("selection requires a paired source with protected data")
     if args.action == "withdraw" and not args.paired:
         parser.error("withdraw requires --paired")
     stage, vm = args.stage, args.vm
@@ -296,6 +391,8 @@ if __name__ == "__main__":
     roles = ["persist"] if args.excluded_data else ["persist", "data"]
     if args.action == "bind":
         bind()
+    elif args.action == "select":
+        select_release()
     elif args.action == "withdraw":
         withdraw()
     elif args.action == "approve-release":
