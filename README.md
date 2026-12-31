@@ -112,6 +112,27 @@ The tests cover inventory rejection, placement, adding a second instance,
 resizing, disk changes and separation of installation, runtime and provisioning
 data. CI has read-only repository permissions and no custom artifact cache.
 
+## CI artifact selection
+
+Validation runs the contract suite on every change. Before scheduling
+artifact jobs, the [planner](lib/ci-plan.nix) compares the proposed tree
+with the PR base or previous main commit. It evaluates each target and
+revision separately to bound evaluator memory. A new target, a changed
+closure or distribution artifact, or a changed inspection check schedules
+that target. An empty selection skips the matrix. A missing nonzero base
+commit fails validation.
+
+For a registered production container, a change to its closure or image
+derivation requires a higher service version. A check-only change can run
+inspection without bumping the version. Catalog entries cannot disappear
+or decrease. The reference container is test-only. The production catalog
+currently has no registered container builds.
+
+Every matrix runner still evaluates and realizes its own selected check.
+The planner compares derivations and transfers no build outputs. This
+initial PR adds all three targets relative to main, so all three remain
+selected until the base contains them.
+
 ## Migration gates
 
 1. Qualify host installation and container deployment

@@ -16,6 +16,7 @@ jobs:
         env:
           GIT_DEFAULT_HASH: sha256
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
       - name: Validate contracts without deployment credentials
@@ -34,14 +35,46 @@ jobs:
           cd "$RUNNER_TEMP/source"
           nix build --no-update-lock-file --max-jobs 1 --cores 1 --no-link path:.#checks.x86_64-linux.publisher
       - id: plan
-        name: Enumerate build contracts
+        name: Select changed artifacts and check service versions
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
+          set -euo pipefail
           cd "$RUNNER_TEMP/source"
+          base="$RUNNER_TEMP/base"
+          if [[ -n "$BASE" && ! "$BASE" =~ ^0+$ ]]; then
+            mkdir "$base"
+            git -C "$GITHUB_WORKSPACE" archive "$BASE" | tar -x -C "$base"
+          fi
           targets=$(nix eval --no-update-lock-file --json path:.#lib.contracts --apply builtins.attrNames)
-          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+          names=$(jq -er 'if all(.[]; test("^[a-z][a-z0-9-]*$")) then .[] else error("invalid target") end' <<< "$targets")
+          for side in source base; do
+            export REVISION="$RUNNER_TEMP/$side"
+            out="$RUNNER_TEMP/$side.json"
+            if [[ ! -d "$REVISION" ]]; then
+              echo '{"catalog":{},"targets":{}}' > "$out"
+              continue
+            fi
+            nix eval --no-update-lock-file --json "path:$REVISION#lib.catalog" > "$out.catalog"
+            for target in $names; do
+              TARGET="$target" nix eval --no-update-lock-file --json --impure --expr '
+                let
+                  flake = builtins.getFlake ("path:" + builtins.getEnv "REVISION");
+                  name = builtins.getEnv "TARGET";
+                in { ${name} = (import ./lib/ci-plan.nix).snapshot flake name; }
+              '
+            done | jq -s --slurpfile catalog "$out.catalog" '{catalog:$catalog[0],targets:(add // {})}' > "$out"
+          done
+          changed=$(nix eval --json --impure --expr '
+            let read = side: builtins.fromJSON (builtins.readFile (builtins.getEnv "RUNNER_TEMP" + "/" + side + ".json"));
+            in (import ./lib/ci-plan.nix).plan (read "base") (read "source")
+          ')
+          echo "Changed artifact checks $changed"
+          echo "targets=$changed" >> "$GITHUB_OUTPUT"
 
   artifact:
     needs: validate
+    if: needs.validate.outputs.targets != '[]'
     strategy:
       fail-fast: false
       matrix:
@@ -53,29 +86,15 @@ jobs:
         env:
           GIT_DEFAULT_HASH: sha256
         with:
-          fetch-depth: 0
           persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
       - name: Build and inspect changed artifacts
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
           [[ "$TARGET" =~ ^[a-z][a-z0-9-]*$ ]]
           src="$RUNNER_TEMP/source"
-          base="$RUNNER_TEMP/base"
-          mkdir "$src" "$base"
+          mkdir "$src"
           git archive HEAD | tar -x -C "$src"
-          check="artifact-$TARGET"
-          current=$(nix path-info --no-update-lock-file --derivation "path:$src#checks.x86_64-linux.$check")
-          if git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            git archive "$BASE" | tar -x -C "$base"
-            previous=$(nix eval --no-update-lock-file --raw "path:$base#checks.x86_64-linux" \
-              --apply "checks: checks.$check.drvPath or \"\"")
-            if [[ "$current" == "$previous" ]]; then
-              echo "Unchanged $TARGET at $current"
-              exit 0
-            fi
-          fi
-          nix-store --realise "$current"
+          nix build --no-update-lock-file --no-link "path:$src#checks.x86_64-linux.artifact-$TARGET"

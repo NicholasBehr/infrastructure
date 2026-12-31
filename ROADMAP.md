@@ -173,9 +173,10 @@ bundle cannot re-enable a moved guest. Exercise synthetic storage first.
 
 ### 4. Complete release CI and distribution
 
-- [ ] Keep a single target catalog and shared workflow. Compare derivations,
-  enforce affected service SemVer, build changed closures and artifacts, and
-  reuse identical store paths through a trusted binary cache. Modified test
+- [x] Select changed artifact checks before scheduling matrix jobs in the
+  shared workflow. Require SemVer increases on changed production guest
+  derivations and exercise the policy with synthetic catalog entries.
+- [ ] Reuse identical store paths through a trusted binary cache. Modified test
   configurations are distinct builds. Independent runners do not share a store by
   default. Measure cold and warm builds and an inventory-only change.
 - [ ] Test the exact release artifact in isolated VMs and containers. Keep

@@ -706,3 +706,22 @@ Qualify independent publication, ownership
 fencing, interrupted recovery and network release before rollout. Further
 gates include hosted provider acceptance, physical hardware, release
 signing, real service qualification and explicit cutover approval.
+
+## Artifact matrix selection
+
+All four hosted checks passed on `e14109f`. The next workflow's planning
+step ran locally on archived trees with one Nix evaluator at a time.
+These are single local planning measurements, excluding builds, checkout
+and runner startup.
+
+| Comparison | Selected artifact jobs | Planning time |
+| --- | --- | --- |
+| Bootstrap main `0848a56` to the proposed contracts with a synthetic host budget change | gateway, incus, reference | 15.8 s |
+| `e14109f` to the planner change with a test guest allocation reduced from 4096 to 3840 MiB | none | 31.3 s |
+| `e14109f` to the planner change with a gateway-only file added to its system closure | gateway | 32.0 s |
+
+The allocation edit changed the compiled inventory digest. The version
+check exercised synthetic production image changes with and without a
+bump, a test-only inspection change, missing versions, removal and
+regression. Hosted empty-matrix behavior and cold versus warm cache
+performance remain unmeasured.
