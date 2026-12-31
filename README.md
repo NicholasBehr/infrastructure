@@ -193,6 +193,13 @@ Only the synthetic reference image and its two dependencies are approved.
 The cache is never a global substituter. Host images, the application
 canary, credentials and fleet records stay outside this publication.
 
+The free cache has a 5 GB budget. The [publication check](tests/cache.py)
+pins one reviewed image store path so rebuilds cannot silently accumulate.
+Before changing it, check current account usage, estimate the incremental
+size and confirm the previous image is recoverable from Borg. Keep automatic
+publication on PRs and main disabled. Cache eviction must never remove the
+only copy of a recovery image.
+
 ## CI artifact selection
 
 Pull requests and main pushes run the contract suite. Before scheduling

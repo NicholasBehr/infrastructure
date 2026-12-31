@@ -7,6 +7,33 @@ hosted backup storage. No production secrets were used.
 
 ## Milestone 5 isolated qualification
 
+[Protected test run 52993087301](https://github.com/NicholasBehr/infrastructure/actions/runs/52993087301)
+published the inspected reference image and its two store dependencies
+from `c5c4a5f`. A separate runner rejected the unrelated key and restored
+the signed image in 5.55 seconds. An empty local store independently
+restored it in 4.175 seconds and matched the local inspection fingerprint.
+The three public narinfo FileSize fields total 278,605,131 bytes
+(5.57% of the 5 GB allowance). This excludes unrelated cache contents.
+These timings measure substitution only. Host VMs still consume staged files.
+
+A stopped guest blocked Incus host staging before a trial was armed.
+After the fixture removed that guest, both Incus and gateway VMs rejected
+the candidate with the signed bundle withheld. Both promoted it after
+restoration and explicit retry, retained the new default across reboot
+and preserved their installation identity. Cleanup passed on both roles.
+
+The offline Prowlarr rehearsal installed an Incus VM with both pools and
+ran the application with loopback only. A tag created through the API
+survived a same-image root rebuild on the original ZFS GUID. The harness
+stopped the application, copied its private state to an encrypted Borg
+archive and archived both image parts separately on the test client.
+It verified the repository and extracted image fingerprint, then restored
+the state onto a new GUID. The guest reused the matching local Incus image.
+The tag, configuration digest and SQLite quick check passed after recovery.
+The VM and repository were disposable. This tests synthetic state on one
+version. A populated legacy migration, a distinct candidate release and
+controller-managed recovery of this application remain open.
+
 The native rotation scenario delivered signed Git bundles to the host.
 With a newer patch eligible and an upgrade hold set, the running guest
 completed a due Borg capture for the installed image. The next pass skipped

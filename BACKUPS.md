@@ -276,7 +276,14 @@ nix run --max-jobs 1 --cores 1 path:.#infra-test -- native rotation
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native recovery
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native host-gateway
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native host-incus
+nix run --max-jobs 1 --cores 1 path:.#infra-test -- native canary
 ```
+
+The canary runs an isolated Prowlarr guest, creates a synthetic API tag
+and verifies the tag and configuration through both a root rebuild and
+a restore to a separate volume. It checks the archived image fingerprint
+and SQLite integrity. The harness owns the ephemeral Borg repository and
+passphrase. This scenario requires no hosted account.
 
 The Rust driver realizes one target at a time. The disposable fixture checks
 the restricted lab endpoint, creates a randomly named networkless VM,

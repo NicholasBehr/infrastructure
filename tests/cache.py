@@ -8,6 +8,10 @@ import sys
 import tempfile
 import time
 
+# The public test cache has a 5 GB allowance. Review existing usage and
+# the new three-path closure before rotating this single approved path.
+PUBLIC_REFERENCE = "/nix/store/bvphh2jmsrnf5smvqra02gw6h1gzmasz-reference-image"
+
 
 def run(*args, data=None, reject=False, env=None):
     p = subprocess.run(args, input=data, capture_output=True, timeout=180, env=env)
@@ -45,7 +49,7 @@ def reference_image(store, target, fingerprint):
     print("Verified inspected reference image and both store dependencies")
 
 
-def consumer(work, url, target, pin, hosted=False, fingerprint=None):
+def consumer(work, url, target, pin, fingerprint=None):
     def restore(case, path=target, trusted=pin, reject=True):
         # Each attempt starts with no store database or cached narinfo.
         store = work / case
@@ -66,10 +70,6 @@ def consumer(work, url, target, pin, hosted=False, fingerprint=None):
             reference_image(store,path,fingerprint)
             print(f"Verified signed reference substitution in {elapsed:.3f}s")
             return
-        if hosted:
-            assert (store / path.lstrip("/")).read_bytes() == b"synthetic cache probe v1\n"
-            print(f"Verified public substitution in {elapsed:.3f}s")
-            return
         closure = run("nix-store", "--query", "--requisites", path).splitlines()
         assert sorted(closure) == sorted(run("nix-store", *opts, "--query", "--requisites", path).splitlines())
         print(f"{len(closure)} paths restored in {elapsed:.3f}s and verified")
@@ -77,14 +77,12 @@ def consumer(work, url, target, pin, hosted=False, fingerprint=None):
     return restore
 
 
-def hosted_probe(work, target, fingerprint=None):
-    if fingerprint:
-        assert re.fullmatch(r"/nix/store/[a-z0-9]{32}-reference-image",target)
-    else:
-        assert re.fullmatch(r"/nix/store/[a-z0-9]{32}-infrastructure-cache-probe-v1", target)
+def hosted_reference(work, target, fingerprint):
+    assert target == PUBLIC_REFERENCE
+    assert re.fullmatch(r"[0-9a-f]{64}", fingerprint)
     restore = consumer(work, "https://nb-infrastructure-test.cachix.org", target,
                        "nb-infrastructure-test.cachix.org-1:GS1LtPLkmRF30s0dsuJU2kXN5igosXM6L+IYnMykQjQ=",
-                       hosted=True,fingerprint=fingerprint)
+                       fingerprint=fingerprint)
     assert b"not signed" in restore("wrong", trusted=key("other-1")[1])
     restore("accepted", reject=False)
 
@@ -124,10 +122,9 @@ if __name__ == "__main__":
     os.umask(0o077)
     with tempfile.TemporaryDirectory() as directory:
         if sys.argv[1]=="--inspect-reference":
+            assert sys.argv[2] == PUBLIC_REFERENCE, "review test cache capacity before changing the published image"
             reference_image(Path("/"),*sys.argv[2:])
         elif sys.argv[1]=="--hosted-reference":
-            hosted_probe(Path(directory),*sys.argv[2:])
-        elif sys.argv[1] == "--hosted":
-            hosted_probe(Path(directory), sys.argv[2])
+            hosted_reference(Path(directory), *sys.argv[2:])
         else:
             exercise(Path(directory), *sys.argv[1:])

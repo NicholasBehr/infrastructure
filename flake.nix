@@ -74,9 +74,6 @@
         inherit admin;
         inherit lifecycle;
         cachix-client = pkgs.cachix;
-        cachix-probe = pkgs.runCommand "infrastructure-cache-probe-v1" { } ''
-          printf "synthetic cache probe v1\n" > "$out"
-        '';
         infra-test = pkgs.callPackage ./packages/infra-test/package.nix { };
         lab-planner = pkgs.callPackage ./packages/lifecycle/package.nix { fixture = true; };
         lab-backup = pkgs.callPackage ./packages/lifecycle/package.nix { nativeTest = true; };

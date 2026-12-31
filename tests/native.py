@@ -160,7 +160,7 @@ class VM:
         print("installed and registered both pools", flush=True)
 
     def tools(self, runner):
-        present = set(self.guest("ls -d /nix/store/*").decode().splitlines())
+        present = set(self.guest("ls -d /nix/store/*", read_only=True).decode().splitlines())
         missing = set(run("nix-store", "-qR", runner, sys.executable).decode().splitlines()) - present
         if missing:
             with subprocess.Popen(["nix-store", "--export", *sorted(missing)], stdout=subprocess.PIPE) as export:
