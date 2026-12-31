@@ -2,9 +2,9 @@
 
 The administrative client issues test approvals from a reviewed inventory.
 Run it on demand from a checkout. Hosts and the index publisher have no
-dependency on this executable or on access to the vault. The administrator
-still needs to reauthorize before the existing 24-hour approval expires.
-This rehearsal does not implement long-term unattended renewal.
+dependency on this executable or on access to the vault. Test approvals
+default to 24 hours. An explicit extension permits up to 30 days of
+independent index renewal for an unchanged installation.
 
 ## Local rehearsal
 
@@ -48,6 +48,34 @@ Use the explicit replacement command below after a test host reinstall.
 Changes to existing assignments, removals, owner moves and expired approvals
 require separate reconciliation. The client stops on
 these conditions. Do not clear the ledger to bypass a conflict.
+
+## Extend a reviewed installation
+
+Before leaving the test admin offline, review each host in the same
+ledger, including gateways. One expired approval blocks normal inventory
+operations across the ledger. Run the following for a paired host after
+provisioning its deployments. The example assumes revision 3.
+
+```sh
+admin list state plans.json
+jq '.body | fromjson | {plan, recipient, revision, until}' state/hosts/vm.json
+admin extend state plans.json vm 3 signer
+```
+
+Compare the recipient, inventory and expected revision with the reviewed
+installation. The command signs the next revision with a deadline 30 days
+from now. It preserves all encrypted records and withdrawals. An outdated
+revision, changed provisioning plan, revoked writer, unfinished deployment
+or expired approval blocks extension. If the response was lost, inspect the
+revision and deadline before retrying.
+
+Give the independent publisher the updated signed host file. Continue
+issuing short-lived indexes with increasing generations. Fresh provisioning
+or replacement creates another 24-hour approval. Review again before
+extending it. Extension does not renew a release signature or replace a
+writer. The 30-day window is a test choice. A publisher can withhold a
+newer withdrawal from an offline host, so fence the prior owner and
+revoke its storage access independently.
 
 ## What a successful operation proves
 

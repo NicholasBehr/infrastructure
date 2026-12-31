@@ -76,8 +76,19 @@ provision renew next.json admin.pub 2 publisher >next-bundle.json
 Upload and read back the new bundle, then atomically rename it to
 `bundle.json` in the paired reader's directory. The administrator can go
 offline. The independent publisher can renew the same approval with a higher
-generation until the 24-hour approval expires. Each index lasts at most one
-hour. Schedule renewals well inside that window and keep clocks synchronized.
+generation until the signed approval expires. Direct approvals last 24
+hours. The [admin extension](ADMIN.md#extend-a-reviewed-installation)
+allows a reviewed installation to renew for 30 days. Each index lasts at
+most one hour and ends no later than the administrator's deadline.
+Schedule renewals well inside that window and keep clocks synchronized.
+
+After an outage a host can accept a fresh index using its retained
+checkpoint even if the preceding lease has expired. Once the host has
+observed a withdrawal it rejects older approvals even with a higher
+publisher generation. A host that missed the withdrawal still trusts the
+previous approval until its deadline if the publisher continues renewing
+it. Revoking provider access and fencing the previous owner remain separate
+steps. Losing the checkpoint requires fresh, independent pairing.
 
 ## Host distribution
 

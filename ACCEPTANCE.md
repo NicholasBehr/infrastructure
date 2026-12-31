@@ -110,6 +110,27 @@ succeeded. Replaying each original forced command after replacement failed
 the key fingerprint check. This verifies cooperative draining on the local
 provider. It does not test forced termination or a hosted storage account.
 
+## Renewal with the administrative client offline
+
+All four hosted checks passed on `7abbdeb`. The following local admin
+check extended one host approval from revision 3 to 4 and verified that
+only the revision and deadline changed. It rejected a changed provisioning
+plan, an untrusted signer, a repeated revision and a revoked writer.
+The independent publisher signed the resulting index.
+
+A separate Rust test paired two receiver directories with distinct age
+identities and encrypted grants for two deployments of the reference
+service. It removed the synthetic admin private key and advanced a
+test-only clock. At 48 hours both hosts rejected their expired checkpoints
+and accepted fresh hourly indexes from the publisher. They rejected each
+other's bundles. At 60 seconds before the 30-day deadline the final leases
+lasted only 60 seconds. At the deadline both status and renewal failed.
+
+This test exercises the receiver and real signing and encryption tools on
+local files. It does not exercise SFTP, a hosted publisher, elapsed wall
+time or a malicious publisher withholding a withdrawal. The 30-day window
+is opt-in for synthetic installations. Upgrade approval is unchanged.
+
 ## Replacement installation grants
 
 The admin check replaces two writers on one logical host while leaving a

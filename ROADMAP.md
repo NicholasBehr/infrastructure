@@ -128,10 +128,13 @@ recovery time. This is the first end-to-end milestone.
 
 ### 3. Finish provisioning and trust distribution
 
-- [ ] Define long-lived, revocable administrator grants scoped to an installation,
-  deployment and policy. Replace the current 24-hour test approval and per-upgrade
-  dual signatures for routine eligible releases. Keep short-lived independently
-  signed indexes with monotonic generations and a bootstrap trust pin.
+- [x] Extend unchanged test installations explicitly for 30 days. Verify
+  two receivers renew hourly leases beyond 24 hours without the admin key
+  and reject cross-host bundles and renewals past the signed deadline.
+- [ ] Bind release policy to revocable installation and deployment grants.
+  Replace per-upgrade dual signatures for routine eligible releases.
+  Keep short-lived independently signed indexes with monotonic generations
+  and a bootstrap trust pin. Qualify missed withdrawal and checkpoint loss.
 - [x] Provision unique restricted test writers after escrow and disaster probe
   verification. Replace a test installation under its original logical host ID
   with a new recipient and fresh SSH writers. Verify historical recovery.

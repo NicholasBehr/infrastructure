@@ -345,6 +345,52 @@ impl Inventory {
             policy,
         })
     }
+    // Extend only the reviewed revision. Never mint new deployment material
+    // or silently grant a longer lifetime to a changed inventory.
+    fn extend(
+        &mut self,
+        root: &Path,
+        cfg: &Config,
+        host: &str,
+        revision: u64,
+        key: &str,
+    ) -> Result<()> {
+        let a = self.paired.get_mut(host).ok_or("unpaired installation")?;
+        check!(
+            a.revision == revision && a.plan == self.plans[host].provisioning,
+            "stale revision or changed inventory"
+        );
+        for (id, record) in &a.records {
+            let dir = root.join("deployments").join(id);
+            check!(
+                !self.policy.revoked(id)
+                    && if record.is_some() {
+                        dir.join("receipt").is_file()
+                    } else {
+                        !dir.try_exists()?
+                    },
+                "revoked or incomplete deployment"
+            );
+        }
+        let time = now()?;
+        let until = time.checked_add(30 * 86400).ok_or("deadline overflow")?;
+        check!(
+            time < a.until && a.until < until,
+            "expired or already extended approval"
+        );
+        a.until = until;
+        a.revision = revision.checked_add(1).ok_or("revision overflow")?;
+        let body = serde_json::to_string(a)?;
+        let signature = run(
+            Command::new(SSH_KEYGEN).args(["-Y", "sign", "-n", APPROVE, "-f", key, "-"]),
+            body.as_bytes(),
+        )?;
+        let data = encode(&Signed { body, signature })?;
+        check!(&approval(&data, cfg)? == a, "extension verification failed");
+        atomic(&root.join("hosts"), &format!("{host}.json"), &data)?;
+        println!("extended {host} revision {} until {until}", a.revision);
+        Ok(())
+    }
     fn pair(&self, root: &Path, cfg: &Config, host: &str, to: &str, key: &str) -> Result<()> {
         let p = &self.plans.get(host).ok_or("unknown host")?.provisioning;
         check!(
@@ -539,9 +585,12 @@ fn main() -> Result<()> {
         !root.join("replacement").try_exists()?,
         "resume interrupted host replacement first"
     );
-    let inv = Inventory::load(&root, plans, &cfg)?;
+    let mut inv = Inventory::load(&root, plans, &cfg)?;
     match words.as_slice() {
         ["list", _, _] => Ok(()),
+        ["extend", _, _, host, revision, key] if signer(key)? == cfg.signer => {
+            inv.extend(&root, &cfg, host, revision.parse()?, key)
+        }
         ["pair", _, _, host, to, key] if signer(key)? == cfg.signer => {
             inv.pair(&root, &cfg, host, to, key)
         }

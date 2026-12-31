@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 from writers import exercise
 from recovery import exercise_recovery
 
@@ -73,12 +74,23 @@ with tempfile.TemporaryDirectory() as tmp:
     previous = approval()["records"]["archive"]
     plans["vm"]["provisioning"]["guests"]["extra"] = plans["vm"]["provisioning"]["guests"]["archive"]
     Path("plans").write_text(json.dumps(plans))
+    run("admin", "extend", root, "plans", "vm", "2", "signer", fail=True)
     provision("events")
     assert approval()["records"]["extra"] is None
     assert approval()["records"]["archive"] == previous
     assert approval()["revision"] == 3
     run("provision", "renew", host, "signer.pub", "1", "publisher")
+    prior = approval()
+    run("admin", "extend", root, "plans", "vm", "3", "publisher", fail=True)
+    run("admin", "extend", root, "plans", "vm", "3", "signer")
+    extended = approval()
+    assert extended == dict(prior, revision=4, until=extended["until"])
+    assert 29*86400 < extended["until"] - time.time() <= 30*86400
+    run("admin", "extend", root, "plans", "vm", "3", "signer", fail=True)
+    run("provision", "renew", host, "signer.pub", "2", "publisher")
     retired_commands = exercise(root, {"archive": g, "events": grant("events", "vm")}, run)
+    run("admin", "extend", root, "plans", "vm", "4", "signer", fail=True)
+    assert approval() == extended
     # Host reinstallation must replace both writer keys, never silently
     # grant the withdrawn deployment or revive a previously retired recipient.
     run("age-keygen", "-o", "replacement")
@@ -108,7 +120,7 @@ with tempfile.TemporaryDirectory() as tmp:
     run(*args, *ids)
     assert not (root/"replacement").exists()
     assert host.read_text()==json.loads(json.loads(job)["body"])["next"]
-    assert approval()["revision"] == 4 and approval()["records"]["extra"] is None
+    assert approval()["revision"] == 5 and approval()["records"]["extra"] is None
     assert len(retired_commands) == 2
     for command in retired_commands:
         result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=15)

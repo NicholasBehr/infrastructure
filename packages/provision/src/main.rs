@@ -63,7 +63,15 @@ record!(Checkpoint {
     bundle: Bundle
 });
 
+#[cfg(test)]
+thread_local! {
+    static TEST_TIME: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
 fn now() -> Result<u64> {
+    #[cfg(test)]
+    if let Some(time) = TEST_TIME.get() {
+        return Ok(time);
+    }
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
 fn digest(bytes: &[u8]) -> String {
@@ -554,6 +562,120 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn two_installations_renew_without_admin() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = |id: &str| root.path().join(id).display().to_string();
+        for role in ["admin", "publisher"] {
+            run(
+                Command::new(SSH_KEYGEN).args(["-q", "-t", "ed25519", "-N", "", "-f", &path(role)]),
+                b"",
+            )?;
+        }
+        let admin = pin(&path("admin.pub"))?;
+        let issued = now()?;
+        let deadline = issued + 30 * 86400;
+        let hosts = [("east", "office"), ("west", "home")];
+        for (host, deployment) in hosts {
+            let dir = root.path().join(host);
+            fs::create_dir(&dir)?;
+            initialize(&dir)?;
+            let recipient = recipient(&dir.join("keys"))?;
+            let grant = Grant {
+                repository: format!("test-{host}"),
+                escrow: format!("test-item-{host}"),
+                writer: format!("test-writer-{host}"),
+            };
+            let payload = Payload {
+                host: host.into(),
+                deployment: deployment.into(),
+                revision: 1,
+                grant,
+            };
+            let cipher = run(
+                Command::new(env!("AGE")).args(["-a", "-r", &recipient]),
+                &encode(&payload)?,
+            )?;
+            let plan = Plan {
+                schema: 1,
+                project: "test".into(),
+                id: host.into(),
+                system: "incus".into(),
+                hostname: host.into(),
+                guests: BTreeMap::from([(
+                    deployment.into(),
+                    Assignment {
+                        service: "reference".into(),
+                        protected: vec!["persist".into()],
+                    },
+                )]),
+            };
+            let a = Approval {
+                plan,
+                recipient,
+                revision: 2,
+                until: deadline,
+                records: BTreeMap::from([(deployment.into(), Some(cipher))]),
+            };
+            fs::write(
+                dir.join("approved"),
+                encode(&sign(&path("admin"), APPROVE, &a)?)?,
+            )?;
+            let initial = encode(&renew(
+                &path(&format!("{host}/approved")),
+                &admin,
+                1,
+                &path("publisher"),
+            )?)?;
+            fs::write(dir.join("initial"), &initial)?;
+            receiver(
+                &dir,
+                &format!("test {host} incus {host} -"),
+                &[
+                    "pair".into(),
+                    path("admin.pub"),
+                    path("publisher.pub"),
+                    digest(&initial),
+                    path(&format!("{host}/initial")),
+                ],
+            )?;
+        }
+        fs::remove_file(path("admin"))?;
+        for time in [issued + 2 * 86400, deadline - 60, deadline] {
+            TEST_TIME.set(Some(time));
+            for (host, _) in hosts {
+                let dir = root.path().join(host);
+                let identity = format!("test {host} incus {host} -");
+                assert!(receiver(&dir, &identity, &["status".into()]).is_err());
+                let result = renew(
+                    &path(&format!("{host}/approved")),
+                    &admin,
+                    time,
+                    &path("publisher"),
+                );
+                if time == deadline {
+                    assert!(result.is_err());
+                    continue;
+                }
+                let bundle = result?;
+                let index: Index = decode(bundle.index.body.as_bytes())?;
+                assert_eq!(index.expires, deadline.min(time + 3600));
+                let file = path("bundle");
+                fs::write(&file, encode(&bundle)?)?;
+                receiver(&dir, &identity, &["receive".into(), file.clone()])?;
+                let other = if host == "east" { "west" } else { "east" };
+                assert!(receiver(
+                    &root.path().join(other),
+                    &format!("test {other} incus {other} -"),
+                    &["receive".into(), file]
+                )
+                .is_err());
+                receiver(&dir, &identity, &["status".into()])?;
+            }
+        }
+        TEST_TIME.set(None);
+        Ok(())
+    }
     #[test]
     fn offline_pairing_and_renewal() -> Result<()> {
         let root = tempfile::tempdir()?;
