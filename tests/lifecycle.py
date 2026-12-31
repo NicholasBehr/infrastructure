@@ -453,7 +453,7 @@ def verify_backup(base,commands,request,borg,apply):
     runtime=registry.with_name("runtime.json")
     guest=dict(name="demo",host="metal",service="reference",upgrade="patch",cpu=1,memoryMiB=512,rootMiB=4096,
         volumes=dict(persist=dict(pool="fast",sizeMiB=128),data=dict(pool="bulk",sizeMiB=256,backup=False)),
-        backup=dict(windows=["night"],retention=dict(last=3)))
+        backup=dict(windows=["night"],retention=dict(last=1)))
     inventory=dict(schema=1,project="prod",id="metal",system="incus",hostname="host",backupConnections=1,guests=dict(demo=guest))
     runtime.write_text(json.dumps(inventory))
     (runtime.parent/"backup_known_hosts").write_text("# local fixture only\n")
@@ -543,6 +543,24 @@ def verify_backup(base,commands,request,borg,apply):
     assert j["phase"]=="Committed" and j["pre"]!=j["post"]
     journals=base/"var/lib/incus-backup/journals"
     assert not (journals/"demo.pending").exists()
+    # The rotation points are newer than the completed scheduled window.
+    # Even last=1 must keep the journal that capture-due still depends on.
+    def retention_plan():
+        return json.loads(subprocess.check_output([runner,"retention-plan","demo"],
+                          env=dict(os.environ,FIXTURE_ROOT=str(base))))
+    scheduled=json.loads((journals/"demo.window").read_bytes())["point"]
+    retained=retention_plan()
+    assert set(retained["keep"])=={scheduled,j["pre"],j["post"]} and not retained["review"]
+    assert set(retained["images"])=={request["before"]["image"],request["after"]["image"]}
+    journal=journals/("prod-demo-"+scheduled)/"state.json"
+    saved=journal.read_bytes()
+    journal.write_bytes(saved+b" ")
+    denied=subprocess.run([runner,"retention-plan","demo"],capture_output=True,
+                          env=dict(os.environ,FIXTURE_ROOT=str(base)))
+    assert denied.returncode and not denied.stdout and b"capture receipt changed" in denied.stderr
+    journal.write_bytes(saved)
+    assert retention_plan()==retained
+    print("active window retained across rotation and damaged receipt rejected",flush=True)
     # Exercise the real runner's locked handoff. The guest is now online,
     # so even a matching post-upgrade capture cannot authorize another release.
     def receipt_bytes(phase):
@@ -601,8 +619,8 @@ def verify_backup(base,commands,request,borg,apply):
     manifest=json.loads(borg("extract","--stdout",repo+"::"+point,"recovery.json"))
     assert sorted(manifest["sha256"])==["data.zfs","persist.zfs"]
     assert borg("extract","--stdout",repo+"::"+manifest["archive"],"data.zfs")==b"synthetic stream data\n"
-    retention=json.loads(subprocess.check_output([runner,"retention-plan","demo"],env=dict(os.environ,FIXTURE_ROOT=str(base))))
-    assert retention["advisory"] and len(retention["review"])==1 and len(retention["images"])==2
+    retention=retention_plan()
+    assert retention["advisory"] and retention["review"]==[scheduled] and len(retention["images"])==2
     assert {j["pre"],j["post"],point}==set(retention["keep"])
     row["status"]="Running"
     state.write_text(json.dumps(row))

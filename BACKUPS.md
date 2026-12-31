@@ -144,7 +144,12 @@ remains a separate approval. Provisioning does not activate a backup timer.
   Empty schedules have no automatic capture. No timer is enabled yet.
 * `backup-guests retention-plan INSTANCE` groups completed local receipts by
   last count and UTC days, Monday-based weeks, months and years. It protects
-  all rotation receipts and the newest complete point. The report is advisory.
+  all rotation receipts, the newest complete point and the scheduled
+  point used to skip the current window. The same instance lock and
+  receipt validation apply to scheduling and retention. A damaged active
+  receipt blocks the report. After the window expires or the deployment
+  scope changes, ordinary retention rules apply to that scheduled point.
+  The report is advisory.
   A lost host may have older archives unknown to local journals. Never use a
   local report alone as authorization to delete offsite data.
 * The executor uses `rotation-capture` and `with-lock` internally. Only the

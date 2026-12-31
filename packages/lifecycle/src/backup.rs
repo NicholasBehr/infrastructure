@@ -396,13 +396,18 @@ impl Scope {
         );
         Ok(receipt)
     }
-    fn completed_window(&self, done: &Value, slot: u64) -> Result<bool> {
+    fn completed_window(&self, slot: u64) -> Result<Option<String>> {
+        let path = journals().join(format!("{}.window", self.instance));
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        let done: Value = serde_json::from_slice(&read(&path)?)?;
         if done["scope"] != json!(self) {
-            return Ok(false);
+            return Ok(None);
         }
         let saved = done["slot"].as_u64().ok_or("bad window receipt")?;
         if saved < slot {
-            return Ok(false);
+            return Ok(None);
         }
         require!(saved <= now()? / 21600, "future backup window");
         let point = done["point"].as_str().ok_or("missing scheduled point")?;
@@ -412,7 +417,7 @@ impl Scope {
             receipt["rotation"] == false && receipt["scheduled_slot"] == saved,
             "wrong scheduled receipt"
         );
-        Ok(true)
+        Ok(Some(point.to_owned()))
     }
     fn transition(
         &self,
@@ -594,25 +599,21 @@ pub fn run(args: &[&str]) -> Result<()> {
             let Some(slot) = runtime.policy(scope)?.due(now()?) else {
                 return Ok(());
             };
-            let path = journals().join(format!("{id}.window"));
-            if path.try_exists()? {
-                let done: Value = serde_json::from_slice(&read(&path)?)?;
-                if scope.completed_window(&done, slot)? {
-                    return Ok(());
-                }
+            if scope.completed_window(slot)?.is_some() {
+                return Ok(());
             }
-            window = Some((path, slot));
+            window = Some(slot);
         }
         let _slot = runtime.slot()?;
         let (point, digest) = scope.capture(
             &registry.endpoint,
             &pending,
             args[0] == "rotation-capture",
-            window.as_ref().map(|(_, slot)| *slot),
+            window,
         )?;
-        if let Some((path, slot)) = window {
+        if let Some(slot) = window {
             save(
-                &path,
+                &journals().join(format!("{id}.window")),
                 &json!({"scope":scope,"slot":slot,"point":point,"sha256":digest}),
             )?;
         }

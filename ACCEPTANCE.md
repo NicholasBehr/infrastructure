@@ -905,3 +905,17 @@ with no pending incident or writer left behind. Restoring the original
 bytes allowed another zero-transfer repeat. The VM, ISO and private
 provider directory were removed. This drill covered scheduled capture.
 The online rotation handoff still needs native qualification.
+
+## Retention across scheduled and rotation captures
+
+All four hosted checks passed on `575da59`. The next local lifecycle
+test used encrypted local Borg with simulated Incus and ZFS. With
+`last = 1`, a scheduled capture followed by a complete rotation kept
+the scheduled point, both rotation points and both referenced images.
+A one-byte change to the scheduled journal blocked the advisory report
+without emitting a partial plan. Restoring the bytes reproduced the plan.
+
+After the fixture expanded the protected set and captured the stopped
+guest, only the earlier scheduled point entered review. Both rotation
+points and the new two-volume point remained protected. No archive was
+deleted or compacted.

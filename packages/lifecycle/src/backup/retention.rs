@@ -21,6 +21,12 @@ fn bucket(kind: &str, seconds: i64) -> Result<i64> {
     })
 }
 pub fn report(scope: &Scope, p: &policy::Policy) -> Result<()> {
+    // A later manual or rotation capture can displace the point still
+    // needed to prove this window complete, even with last = 1.
+    let scheduled = match p.due(now()?) {
+        Some(slot) => scope.completed_window(slot)?,
+        None => None,
+    };
     let prefix = format!("{PROJECT}-{}-backup-guests-", scope.instance);
     let mut records = vec![];
     for entry in fs::read_dir(journals())? {
@@ -59,7 +65,7 @@ pub fn report(scope: &Scope, p: &policy::Policy) -> Result<()> {
     let mut review = BTreeSet::new();
     let mut images = BTreeSet::new();
     for (i, (stamp, point, image, rotation)) in records.into_iter().enumerate() {
-        let mut retain = i == 0 || rotation;
+        let mut retain = i == 0 || rotation || scheduled.as_ref() == Some(&point);
         for (kind, count) in &p.retention {
             if kind == "last" {
                 retain |= i < *count as usize;
