@@ -75,7 +75,7 @@ fn native(scenario: &str) -> Result<()> {
         .arg(&plan)
         .arg(check("artifact-incus")?);
     if scenario != "install" {
-        for package in ["admin", "provision", "lab-backup"] {
+        for package in ["admin", "lab-backup"] {
             cmd.arg(build(package)?);
         }
         cmd.arg(check("artifact-reference")?).arg(env!("NSS"));

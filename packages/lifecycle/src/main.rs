@@ -308,7 +308,6 @@ fn main() -> Result<()> {
     require!(
         (words == ["capture-due"]
             || words == ["release-recovery", "demo"]
-            || words == ["select", "demo"]
             || words == ["reconcile", "demo"]
             || matches!(words.as_slice(), ["fleet", ..])
             || matches!(words.as_slice(), ["verify-capture", "demo", _, _]))
@@ -325,10 +324,6 @@ fn main() -> Result<()> {
     if let ["backup", tail @ ..] = words.as_slice() {
         return backup::run(tail);
     }
-    #[cfg(not(any(feature = "fixture", feature = "native-test")))]
-    if let ["enrollment", ..] = words.as_slice() {
-        return provision::host(&args[1..]).map_err(|e| e.to_string().into());
-    }
     if Path::new(&env::args_os().next().unwrap())
         .file_name()
         .is_some_and(|n| n == "backup-guests")
@@ -336,11 +331,12 @@ fn main() -> Result<()> {
         return backup::run(&words);
     }
     let (action, id) = match words.as_slice() {
-        #[cfg(any(feature = "fixture",feature="native-test"))]
+        #[cfg(any(feature = "fixture", feature = "native-test"))]
         ["reconcile", id] => ("apply", *id),
-        ["select" | "apply" | "status" | "hold" | "unhold" | "held", id]
-        | ["cancel-prebackup", id, _] => (words[0], *id),
-        _ => return Err("usage: lifecycle select|apply|status|hold|unhold|held DEPLOYMENT | cancel-prebackup DEPLOYMENT BINDING".into()),
+        ["status" | "hold" | "unhold" | "held", id] => (words[0], *id),
+        #[cfg(feature = "fixture")]
+        ["select" | "apply", id] | ["cancel-prebackup", id, _] => (words[0], *id),
+        _ => return Err("expected a supported host action and deployment".into()),
     };
     require!(name(id), "invalid deployment name");
     let dir = root().join("var/lib/infrastructure-lifecycle").join(id);
@@ -352,6 +348,7 @@ fn main() -> Result<()> {
     if matches!(action, "hold" | "unhold" | "held") {
         return control(&dir, action);
     }
+    #[cfg(feature = "fixture")]
     if action == "select" {
         return selection::run(&dir, id);
     }
@@ -371,6 +368,7 @@ fn main() -> Result<()> {
         automatic || !root().join("fleet").try_exists()? || action == "cancel-prebackup",
         "fleet reconciliation required"
     );
+    #[cfg(feature = "fixture")]
     let grant = grant(id)?;
     if let Some(j) = prior.as_mut().filter(|j| !j.phase.resolved()) {
         let plan = j
@@ -379,9 +377,13 @@ fn main() -> Result<()> {
             .ok_or("legacy transaction requires inspection")?;
         require!(
             plan.deployment == id
-                && plan.grant_revision == grant.revision
                 && plan.generation == j.generation
-                && plan.binding()? == j.binding
+                && plan.binding()? == j.binding,
+            "transaction changed"
+        );
+        #[cfg(feature = "fixture")]
+        require!(
+            plan.grant_revision == grant.revision
                 && serde_json::to_value(&grant.scope)? == serde_json::to_value(&plan.scope)?,
             "transaction changed"
         );
@@ -398,6 +400,7 @@ fn main() -> Result<()> {
             automatic == run.plan.fleet_generation.is_some(),
             "reconciliation mode changed"
         );
+        #[cfg(feature = "fixture")]
         grant.current()?;
         match j.phase {
             Phase::PreBackup => {
@@ -413,32 +416,47 @@ fn main() -> Result<()> {
         action == "apply" && !held(&dir)?,
         "deployment held or no cancellable transaction"
     );
-    grant.current()?;
-    let Some(plan) = selection::admit(&dir, grant, prior.as_ref())? else {
+    #[cfg(feature = "fixture")]
+    let plan = {
+        grant.current()?;
+        let Some(plan) = selection::admit(&dir, grant, prior.as_ref())? else {
+            println!("already current");
+            return Ok(());
+        };
+        #[cfg(any(feature = "fixture", feature = "native-test"))]
+        let plan = if automatic {
+            let generation = fleet::authorize(&plan)?;
+            Plan {
+                fleet_generation: Some(generation),
+                ..plan
+            }
+        } else {
+            plan
+        };
+        plan
+    };
+    #[cfg(feature = "native-test")]
+    let Some(plan) = fleet::admit(&dir, id, prior.as_ref())?
+    else {
         println!("already current");
         return Ok(());
     };
+    #[cfg(not(any(feature = "fixture", feature = "native-test")))]
+    return Err("production activation disabled".into());
     #[cfg(any(feature = "fixture", feature = "native-test"))]
-    let plan = if automatic {
-        let generation = fleet::authorize(&plan)?;
-        Plan {
-            fleet_generation: Some(generation),
-            ..plan
-        }
-    } else {
-        plan
-    };
-    let binding = plan.binding()?;
-    let mut j = Journal {
-        generation: plan.generation,
-        binding: binding.clone(),
-        plan: Some(plan.clone()),
-        phase: Phase::PreBackup,
-        pre: None,
-        post: None,
-        snapshots: BTreeMap::new(),
-    };
-    let run = Run { plan, binding, dir };
-    run.persist(&mut j, Phase::PreBackup)?;
-    run.apply(Phase::PreBackup)
+    {
+        let binding = plan.binding()?;
+        let mut j = Journal {
+            generation: plan.generation,
+            binding: binding.clone(),
+            plan: Some(plan.clone()),
+            phase: Phase::PreBackup,
+            pre: None,
+            post: None,
+            snapshots: BTreeMap::new(),
+        };
+        let run = Run { plan, binding, dir };
+        run.persist(&mut j, Phase::PreBackup)?;
+        run.apply(Phase::PreBackup)
+    }
 }

@@ -35,16 +35,24 @@ fn store_name(path: &str) -> Option<&str> {
     .then_some(name)
 }
 
-pub(super) fn verify(scope: &Scope, release: &Release) -> Result<()> {
+pub(crate) fn verify(scope: &Scope, release: &Release) -> Result<()> {
     release.validated_version()?;
     let etc = root().join("etc/infrastructure");
     let keys = etc.join("lifecycle");
     let builder = pin(&keys.join("builder.pub"))?;
-    for other in [
+    #[cfg(feature = "native-test")]
+    let keys_to_check = [
+        root().join("run/admin.pub"),
+        root().join("run/publisher.pub"),
+        etc.join("backup-admin.pub"),
+    ];
+    #[cfg(not(feature = "native-test"))]
+    let keys_to_check = [
         keys.join("admin.pub"),
         keys.join("publisher.pub"),
         etc.join("backup-admin.pub"),
-    ] {
+    ];
+    for other in keys_to_check {
         require!(builder != pin(&other)?, "independent builder required");
     }
     let file = keys.join(format!("{}.build", release.image));

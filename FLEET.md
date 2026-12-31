@@ -81,7 +81,7 @@ object at the accepted generation fails. An accepted installation
 withdrawal advances the floor before refusing the host. A lost checkpoint
 requires explicit re-pairing. Even with the same tag, local Incus state is
 observed again. For a running guest, the planner checks the locally
-paired writer against the signed public fingerprint without opening a
+host-generated writer against the signed public fingerprint without opening a
 Borg connection. A backup separately checks the remote repository ID
 and encryption mode. Withdrawing a candidate removes it from selection.
 A guest already running a withdrawn image requires review. Revoking a
@@ -89,49 +89,27 @@ deployment blocks selection and leaves the instance and data intact.
 
 ## Reconciliation and execution
 
-The printed plan remains advisory. The fixture and native test binaries
-accept `infra-host reconcile demo`. The operation runs synchronously once.
-Under the deployment lock it recomputes the choice from a verified Git
-checkpoint, compares both complete releases, policy, assigned storage,
-writer and resources with the independently approved transaction, then
-binds the accepted fleet generation into its journal and backup receipts.
-An unresolved operation cannot switch admission modes on retry. The
-transaction checks the publication again after capture, before fencing,
-before rebuilding and before network release. A changed generation stops
-the operation even for unrelated changes. Inspect the journal before
-recovery. No timer or production command is enabled.
+A printed plan is advisory. The native `infra-host reconcile demo` command
+locks the deployment and recomputes the highest compatible release from
+the signed fleet. It verifies the active installation, writer fingerprint,
+Borg repository, resource declarations, live scope and independent build
+receipt. The journal and both backup receipts bind the chosen generation.
+A changed generation or missing enrollment blocks further mutation. The host
+rechecks before fencing, rebuild and network release. No additional grant,
+release index or lease renewal is required.
 
-The native runner accepts only the test VM and its reference deployment.
-It requires the existing signed grant, build receipt, release index and
-paired backup scope as independent checks. Its Git mirror is local to the
-VM and cannot prove provider freshness. An isolated bridge and the
-reference application's private data probe guard network release.
+The test VM keeps its checkpoint under `/var/lib/host-provision/fleet`.
+Only the test reference deployment can be rotated. Legacy selection,
+approval and replay cases remain available to the isolated fault suite.
 
 ## Direct delivery rehearsal
 
-The optional administrative client has a separate local test transport.
-Use a fresh provider initialized with `--test-vault` and a private host
-directory. The test harness supplies a simulated op executable. Do not
-point the rehearsal at a real vault or use a production identity.
-
-1. `infra direct-init DIR HOST ID ADMIN.pub` creates a per-deployment key
-   in the receiving directory and prints a digest of the public pairing.
-   Pin this value through the trusted test harness.
-2. `infra direct ROOT PLANS KEY HOST ID DIR PIN` initializes local Borg
-   with the public writer, escrows the recovery record and verifies the
-   exported key against a copy of the repository. An ambiguous vault
-   response can be retried against the same provider. A missing or changed
-   item blocks delivery.
-3. A private subprocess pipe carries the signed credential to the receiver.
-   It verifies the administrator, persists one immutable binding and signs
-   the receipt using its own writer. Only then can the provider enable
-   that public key. A revoked key stays revoked.
-
-The key remains on the receiving side. The simulator shares a filesystem
-and OS principal across both roles. This models a private channel without
-proving remote isolation. The provider still holds an encrypted recovery
-copy and operation markers. The native backup runner still uses the older
-paired credential while the direct transport is being qualified.
+The [private session](ADMIN.md#direct-provisioning) carries one signed
+binding over the restricted Incus connection. The actual writer key stays
+on the VM. The controller simulates the provider and vault. Git contains
+public fingerprints and signed assignments. Scheduled captures verify the
+assignment and writer before starting Borg. A release withdrawal can block
+an upgrade while an active deployment remains eligible for backup.
 
 ## GitHub test publication
 
@@ -172,8 +150,7 @@ and immediately before attaching the isolated network.
   the freshest publication. A previously unseen withdrawal can be concealed
   by a stale provider. Never infer freshness from a local mirror in service.
   Stop admitting new mutations when freshness cannot be established.
-- Replace test grant delivery with direct host provisioning and verified
-  external escrow. Preserve provider-side writer revocation.
+- Qualify direct delivery with a real isolated escrow provider. Preserve provider-side writer revocation.
 - Revalidate each pinned operation before disruptive changes and network
   release. Rehearse recovery, offline backup policy and key rotation before
-  retiring legacy approvals, timers or signatures.
+  enabling production execution.

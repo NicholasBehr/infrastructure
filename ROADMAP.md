@@ -32,7 +32,7 @@ original release and recovery authority until a separately approved cutover.
 | Milestone | Acceptance boundary |
 | --- | --- |
 | 1. Trust and distribution contracts | One Git lab declaration, shared Rust verification, standing deployment authority, replay protection, isolated cache trust and a reusable native rehearsal. No live publishing. |
-| 2. Provider qualification | Prove protected GitHub publication, cache substitution, paired grant delivery, escrow and revocation against isolated provider resources. |
+| 2. Provider qualification | Prove protected GitHub publication, cache substitution, direct credential delivery, escrow and revocation against isolated provider resources. |
 | 3. Guest lifecycle | Exercise the same controller through real root mutation, interruption, recovery and compatible rollback. Retire the standalone offline executor once covered. |
 | 4. Disposable hosts | Rebuild an empty host, restore guests, rotate host identities and prove self-upgrade fallback on VM and physical layouts. |
 | 5. Migration | Qualify each real workload and recovery pair, then cut over individually with operator approval. |
@@ -70,7 +70,7 @@ rebuilds all affected targets. No production secrets enter pull request jobs.
 
 - [x] Allow manual-upgrade deployments to back up. Derive the registry and
   protected volumes from installed inventory plus enrollment bindings.
-- [ ] Connect authenticated inventory delivery and grant installation.
+- [ ] Qualify protected inventory distribution and direct writer installation.
 - [x] Exercise concurrent captures, revocation and historical recovery over
   restricted SSH for two host fixtures running the same service.
 - [ ] Honor backup windows, missed executions, retention and host connection
@@ -162,48 +162,22 @@ recovery time. This is the first end-to-end milestone.
 
 ### 3. Finish provisioning and trust distribution
 
-- [x] Extend unchanged test installations explicitly for 30 days. Verify
-  two receivers renew hourly leases beyond 24 hours without the admin key
-  and reject cross-host bundles and renewals past the signed deadline.
-- [ ] Bind release policy to revocable installation and deployment grants.
-  Distribute and revoke standing authority through the paired host channel.
-  Keep short-lived independently signed indexes with monotonic generations
-  and a bootstrap trust pin.
-- [x] Test a missed withdrawal across lease expiry and renewal. Refuse
-  initial bundle replay after receiver checkpoint loss with retained keys.
-- [x] Provision unique restricted test writers after escrow and disaster probe
-  verification. Replace a test installation under its original logical host ID
-  with a new recipient and fresh SSH writers. Verify historical recovery.
-- [x] Reject new commands on an authenticated SSH connection and block
-  replacement while an old Borg command holds the local deployment lock.
-- [ ] Qualify withdrawal, hosted session revocation, host moves and recovery
-  after loss of the administrative client. Separate distribution readers, Borg
-  writers and maintenance credentials.
-- [x] Publish signed test bundles locally with a private generation checkpoint
-  and atomic reader file. Exercise interrupted delivery, stale grant replay,
-  conflicting revisions, key mismatch, clock rollback and a publisher outage.
-- [x] Exercise signed bundle updates over local OpenSSH SFTP with independent
-  reader and uploader keys, host pinning, staged readback, missed generations,
-  retry after rename and refusal of unexpected remote changes.
-- [x] Include the compiled public runtime in the administrator signature.
-  Rehearse publication and renewal for both host roles with disposable keys.
-  Reject altered allocations, crossed hosts and loss of the runtime binding.
-- [ ] Publish approved ciphertext, runtime inventory and signed indexes atomically
-  through a protected GitHub Actions job. Pin SFTP host keys. Verify readback,
-  reject replay, handle clock skew, and define outage behavior. A stale lease
-  blocks new changes. Preserve running guests. Define a bounded policy for
-  continuing existing backups through a publisher outage.
-- [x] Request a writer at capture time from a signed test checkpoint and
-  repeat a real Borg backup after simulated loss of volatile credentials.
-- [x] Reboot a paired test VM, capture with a current lease, inspect logs,
-  verify the archived pair and reject replay after grant withdrawal.
-- [x] Kill a paired capture during SSH startup in the fleet fixture. Check
-  anonymous credential cleanup and require staging inspection before retry.
+- [x] Retire host SFTP polling, approval renewal and the separate signed
+  deployment grant and release index from the native workflow. Keep
+  historical failure cases in explicit fixtures.
+- [x] Use direct delivery with a per-deployment key created on the receiving
+  host. Require independent escrow and a signed acknowledgement. Restrict
+  the writer to the assigned append-only repository.
+- [x] Check the active signed fleet against the current installation, writer,
+  local registry and release before native rotation or recovery release.
+- [ ] Qualify hosted session revocation, owner moves, external escrow and
+  recovery after loss of the administrative client.
+- [ ] Prove the protected GitHub freshness contract. Define a bounded backup
+  policy during a provider outage. Preserve running workloads on uncertainty.
 
-**Exit gate** — With the administrative machine offline beyond the old approval
-lifetime, two enrolled test hosts renew independently. An unauthorized publisher
-cannot add a deployment. Revoked readers and writers lose access. A replayed
-bundle cannot re-enable a moved guest. Exercise synthetic storage first.
+**Exit gate** — Two enrolled hosts work independently with the administrative
+machine offline. A publisher cannot create a deployment. Revoked writers
+lose access and replay cannot re-enable a moved guest.
 
 ### 4. Complete release CI and distribution
 

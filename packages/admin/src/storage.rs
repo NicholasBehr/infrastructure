@@ -99,6 +99,12 @@ impl Policy {
         );
         Ok(())
     }
+    pub fn active(&self, id: &str) -> Option<&str> {
+        self.0
+            .get(id)
+            .filter(|w| !w.revoked)
+            .map(|w| w.public.as_str())
+    }
     pub fn revoked(&self, id: &str) -> bool {
         self.0.get(id).is_some_and(|w| w.revoked)
     }

@@ -137,11 +137,11 @@ fn choose(
 }
 
 // Only a verified snapshot can constrain a typed plan. Never consume planner JSON.
-fn verified_scope(plan: &Scope) -> Result<VerifiedHost> {
+pub(super) fn verified_scope(plan: &Scope) -> Result<VerifiedHost> {
     #[cfg(feature = "fixture")]
     let dir = root().join("fleet");
     #[cfg(feature = "native-test")]
-    let dir = root().join("run/fleet-checkpoint");
+    let dir = root().join("var/lib/host-provision/fleet");
     let remote = dir.join("remote");
     let fleet = provision::fleet::pull(&[
         remote.to_str().ok_or("remote")?,
@@ -221,4 +221,41 @@ pub(super) fn authorize(plan: &Plan) -> Result<u64> {
         "fleet selection mismatch"
     );
     Ok(fleet.generation())
+}
+
+#[cfg(feature = "native-test")]
+pub(super) fn admit(dir: &Path, id: &str, prior: Option<&Journal>) -> Result<Option<Plan>> {
+    let (scope, before) = backup::installed(id)?;
+    let fleet = verified_scope(&scope)?;
+    let Some(after) = choose(&fleet, &scope.service, &scope.upgrade, Some(&before))? else {
+        return Ok(None);
+    };
+    let generation = match prior {
+        None => 1,
+        Some(j) => {
+            let old = j.plan.as_ref().ok_or("missing pinned transition")?;
+            require!(
+                old.fleet_generation.is_some()
+                    && j.binding == old.binding()?
+                    && old.deployment == id
+                    && j.phase == Phase::Committed
+                    && old.after == before,
+                "inconsistent prior transaction"
+            );
+            j.generation.checked_add(1).ok_or("generation overflow")?
+        }
+    };
+    let plan = Plan {
+        scope,
+        before,
+        after,
+        generation,
+        fleet_generation: Some(fleet.generation()),
+    };
+    plan.validate(
+        id,
+        &fs::read_to_string(root().join("etc/infrastructure/identity"))?,
+    )?;
+    selection::verify(dir, &plan, Gate::BeforeFence)?;
+    Ok(Some(plan))
 }

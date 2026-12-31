@@ -35,6 +35,19 @@ mod reconcile;
 mod sftp;
 record!(pub Assignment{service:String,protected:Vec<String>});
 record!(pub Plan{schema:u32,project:String,id:String,system:String,hostname:String,guests:BTreeMap<String,Assignment>});
+record!(pub Peer {
+    host: String,
+    deployment: String,
+    admin: String,
+    writer: String
+});
+record!(pub Delivery {
+    peer: Peer,
+    repository: String,
+    locator: String,
+    passphrase: String,
+    assignment: Assignment
+});
 record!(Grant {
     repository: String,
     escrow: String,
@@ -387,6 +400,42 @@ fn recipient(dir: &Path) -> Result<String> {
     .trim()
     .to_owned())
 }
+fn reader_key(dir: &Path) -> Result<()> {
+    run(
+        Command::new(SSH_KEYGEN)
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(dir.join("reader")),
+        b"",
+    )?;
+    Ok(())
+}
+
+pub fn identity() -> Result<()> {
+    let dir = Path::new(STATE);
+    let lock = File::open(dir)?;
+    lock.try_lock()?;
+    let keys = dir.join("keys");
+    if !keys.try_exists()? {
+        check!(
+            !dir.join("checkpoint").try_exists()? && !dir.join("writers").try_exists()?,
+            "installation keys lost"
+        );
+        let tmp = tempfile::tempdir_in(dir)?;
+        reader_key(tmp.path())?;
+        fs::rename(tmp.path(), &keys)?;
+        lock.sync_all()?;
+    }
+    let key = public(&fs::read_to_string(keys.join("reader.pub"))?)?;
+    let derived = run(
+        Command::new(SSH_KEYGEN)
+            .args(["-y", "-P", "", "-f"])
+            .arg(keys.join("reader")),
+        b"",
+    )?;
+    check!(public(&derived)? == key, "installation key mismatch");
+    println!("{key}");
+    Ok(())
+}
 fn initialize(dir: &Path) -> Result<()> {
     let keys = dir.join("keys");
     if !keys.try_exists()? {
@@ -401,12 +450,7 @@ fn initialize(dir: &Path) -> Result<()> {
                 .arg(t.path().join("age")),
             b"",
         )?;
-        run(
-            Command::new(SSH_KEYGEN)
-                .args(["-q", "-t", "ed25519", "-N", "", "-f"])
-                .arg(t.path().join("reader")),
-            b"",
-        )?;
+        reader_key(t.path())?;
         // Only fresh installation keys authorize a first pairing. Never
         // recreate this marker on reboot or after checkpoint loss.
         atomic(t.path(), "unpaired", b"")?;

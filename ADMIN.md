@@ -1,129 +1,39 @@
 # Administrative provisioning and escrow
 
-The administrative client issues test approvals from a reviewed inventory.
-Run it on demand from a checkout. Hosts and the index publisher have no
-dependency on this executable or on access to the vault. Test approvals
-default to 24 hours. An explicit extension permits up to 30 days of
-independent index renewal for an unchanged installation.
+Use `path:.#admin` for the test-domain `infra` client. The [signed fleet
+protocol](FLEET.md) covers reservation, enrollment and publication.
+`infra-test native recovery` demonstrates the private session with a mock vault.
+No real vault or hosted repository is required.
 
-## Local rehearsal
+## Direct provisioning
 
-Use disposable keys and a private scratch directory outside version control.
-Build on x86_64 Linux or evaluate the Apple Silicon macOS package. Have
-`age-keygen` and `ssh-keygen` on PATH. In a real pairing, obtain the recipient
-from the enrolled installation over an authenticated channel. The following
-example simulates that console with a separate key.
+`infra list ROOT PLANS` reports each deployment's writer as unprovisioned,
+incomplete, authorized or revoked. This reflects the provider policy.
+Confirm placement and current enrollment against the signed fleet separately.
 
-```sh
-umask 077
-scratch=$(mktemp -d)
-export PATH="$(nix build --no-link --print-out-paths path:.#admin)/bin:$(nix build --no-link --print-out-paths path:.#provision)/bin:$PATH"
-nix eval --json path:.#lib.testPlans > "$scratch/plans.json"
-cd "$scratch"
-age-keygen -o recovery
-age-keygen -o vm
-ssh-keygen -q -t ed25519 -N '' -f signer
-ssh-keygen -q -t ed25519 -N '' -f publisher
-admin init state recovery signer
-admin list state plans.json
-admin pair state plans.json vm "$(age-keygen -y vm)" signer
-admin provision state plans.json signer
-# Enter archive at the prompt. An explicit ID also works.
-admin provision state plans.json signer events
-mkdir -m 700 vm-publication vm-publication/reader
-provision publish vm-publication vm state/hosts/vm.json publisher signer.pub publisher.pub
-```
+`direct-init DIR HOST ID ADMIN.pub` runs on the receiving machine. The
+administrator receives only the public peer record and checks the pairing
+digest through a trusted channel. The local `direct` rehearsal uses a
+subprocess. The native harness uses `direct-session ROOT PLANS SIGNER HOST
+ID PUBLIC_DIR PIN` over private pipes. Its first output line contains
+a secret. Never send it to a terminal, log or command argument.
 
-`admin pair` records an installation recipient and signs an initial approval
-with all assignments withdrawn. It does not pair the receiver remotely.
-Give the index publisher only the current signed approval and the admin
-public key. Follow [receiver pairing and distribution](PROVISIONING.md)
-for the initial bundle and subsequent generations. Keep the two signers
-separate. Never distribute the state directory or commit it to Git.
-
-`admin list` reports local status. It does not query the vault or inspect
-running instances. Select a deployment ID, even when several assignments
-refer to the same service. Provisioning one newly added assignment leaves
-other additions withdrawn and carries forward existing ciphertext unchanged.
-Use the explicit replacement command below after a test host reinstall.
-Changes to existing assignments, removals, owner moves and expired approvals
-require separate reconciliation. The client stops on
-these conditions. Do not clear the ledger to bypass a conflict.
+Pass the message on stdin to `direct-accept DIR/ID` on the verified host.
+Return its signed acknowledgement to the sender on stdin and close the
+pipe. The sender verifies the exact binding and writer before enabling
+access. Only the final public receipt belongs in enrollment tooling.
+The host retains its private key and immutable binding under a private
+deployment directory. Preserve the separate disaster record.
 
 ## Review runtime changes
 
-The compiled host entry supplies public runtime inventory and the
-provisioning projection. Pairing and new grants sign both. Review the
-complete host entry whenever adding a deployment. Installation details
-and private writer material must stay outside the public runtime.
-
-For a resource-only change, regenerate the reviewed plans and compare
-them with the current signed runtime. The example assumes revision 3.
-
-```sh
-jq '.body | fromjson | {revision, runtime}' state/hosts/vm.json
-jq '.vm.runtime' plans.json
-admin update-runtime state plans.json vm 3 signer
-```
-
-This advances the revision without changing the deadline, installation
-recipient, encrypted grants or withdrawals. It also allows a legacy
-approval to adopt a signed runtime. A changed assignment needs a separate
-provisioning operation. A deadline extension cannot approve changed
-allocations. Publish the new approval using the existing publisher state.
+Review changes in Git and refresh enrollment for the updated runtime.
+The signed registry must match the installation's observed resources.
 
 ## Extend a reviewed installation
 
-Before leaving the test admin offline, review each host in the same
-ledger, including gateways. One expired approval blocks normal inventory
-operations across the ledger. Run the following for a paired host after
-provisioning its deployments. The example assumes revision 3.
-
-```sh
-admin list state plans.json
-jq '.body | fromjson | {plan, recipient, revision, until}' state/hosts/vm.json
-admin extend state plans.json vm 3 signer
-```
-
-Compare the recipient, inventory and expected revision with the reviewed
-installation. The command signs the next revision with a deadline 30 days
-from now. It preserves all encrypted records and withdrawals. An outdated
-revision, changed provisioning plan, revoked writer, unfinished deployment
-or expired approval blocks extension. If the response was lost, inspect the
-revision and deadline before retrying.
-
-Give the independent publisher the updated signed host file. Continue
-issuing short-lived indexes with increasing generations. Fresh provisioning
-or replacement creates another 24-hour approval. Review again before
-extending it. Extension does not renew a release signature or replace a
-writer. The 30-day window is a test choice. A publisher can withhold a
-newer withdrawal from an offline host, so fence the prior owner and
-revoke its storage access independently.
-
-## What a successful operation proves
-
-1. The client validates the test inventory and offline signer, locks one
-   private local ledger and binds the operation to its predecessor approval.
-   Use one authoritative ledger. The lock does not coordinate multiple Macs.
-2. Each deployment gets a local append-only Borg 1.x repository using
-   `repokey-blake2`, a random passphrase, a new Ed25519 writer key and a
-   synthetic probe archive. Pending writer material is age-encrypted.
-   Repository initialization and disaster recovery use local filesystem
-   access. Backup writers use the restricted SSH policy below.
-3. The client reads back the encrypted recovery record and, when configured,
-   the independent 1Password copy. It copies the disposable repository to a
-   fresh directory, strips its embedded key, imports the exported key, checks
-   the repository ID and extracts the exact probe. This requires space for a
-   full copy and is intended only for the small test fixture.
-4. Only then does it sign the revised host approval. The host receives the
-   repository identifier, escrow reference and encrypted writer payload
-   containing the private key, relative locator, Borg passphrase and the
-   original project, host, deployment, repository ID and assignment. The
-   passphrase permits decryption. Append-only protection on a remote server
-   would require independent enforcement there.
-5. A retry after interruption resumes the same operation. A pending sibling
-   on that host must finish first. Once complete, repeating the ID verifies
-   escrow and recovery without rotating keys or increasing the revision.
+There is no periodic extension. Publish a new signed enrollment on change.
+A missing or revoked assignment blocks new work.
 
 ## Restricted storage provider
 
@@ -134,12 +44,10 @@ original absolute path. Use only letters, digits, slash, dot, dash, plus and
 underscore in the path because OpenSSH passes the forced command to a shell.
 The provider never edits a user's login keys or starts a listening service.
 
-After escrow verification the client stages the new signed approval privately.
-It then atomically installs and reads back the writer policy before replacing
-the current host approval. An interrupted operation can leave an authorized
-key with a staged approval. Resume the same deployment or revoke the writer.
-The deployment receipt pins the public key digest. Missing authorizations,
-duplicate keys and unexpected policy syntax block normal provisioning.
+The sender enables a writer after receiving a valid acknowledgement.
+A missing acknowledgement leaves the previous policy unchanged. A retry
+must use the same peer and escrow record. Unexpected policy syntax or a
+duplicate writer aborts provisioning.
 
 Every active entry uses OpenSSH `restrict` and forces the local Rust
 `serve-writer` command with the deployment ID and writer fingerprint.
@@ -152,7 +60,7 @@ and changed executable paths. Start with a fresh disposable fixture.
 Keep deployment directories stable and on a local filesystem with working
 advisory locks. Do not rename or recreate them while serving writers.
 
-The host grant carries a relative locator beneath
+The host binding carries a relative locator beneath
 the provider root. Each deployment has a different repository, even when
 two hosts run the same service. Uploads to different repositories can run
 concurrently. Borg's own repository lock still applies within one repository.
@@ -164,92 +72,26 @@ changes before compaction. This policy provides no quota or retention service.
 
 ### Emergency revocation
 
-```sh
-admin revoke-writer state signer archive
-admin list state plans.json
-```
-
-Revocation requires the pinned administrative signer and the local policy.
-It works without the inventory, current approval, recovery key, vault or
-mounted repository. It atomically replaces the entry with a disabled comment
-and preserves sibling access. Repeating the command is safe. Provisioning a
-revoked ID stops. A replacement installation requires a separate approval.
-
-The disabled policy blocks new logins and new commands on existing
-multiplexed connections. Borg commands already admitted may finish.
-If the exclusive lock check fails, the command exits unsuccessfully with
-`writer disabled but sessions not drained`. Leave the key disabled, fence
-the former owner, end or wait for its active commands and repeat revocation.
-Replacement checks for outstanding commands before preparing grants and
-again when resuming a pending replacement. It never kills a transfer.
-A stuck command can block replacement indefinitely.
-
-Revoke grants separately. The old host may still know the passphrase.
-The local lock does not cover direct repository access or hosted providers.
-The test ledger and policy share a trust boundary. Restoring an old policy can restore access.
+`infra revoke-writer ROOT SIGNER ID` disables new commands immediately.
+A busy deployment returns an error after the policy change. Leave the
+key disabled and wait for admitted commands to drain. Revoke the fleet
+assignment separately. The former host may retain the passphrase.
 
 ### Replace a lost test installation
 
-Use the same logical host ID, private ledger, unchanged inventory and valid
-approval. Fence the old installation and end outstanding sessions before
-authorizing its successor. Verify the new installation recipient independently.
-This local example assumes both deployments in the example above should resume.
-
-```sh
-admin revoke-writer state signer archive
-admin revoke-writer state signer events
-age-keygen -o replacement
-admin replace-host state plans.json vm "$(age-keygen -y replacement)" signer archive events
-admin list state plans.json
-```
-
-Name every currently granted deployment exactly once. Each listed deployment
-gets a new restricted SSH key. Previously withdrawn assignments stay withdrawn.
-If any old grant should remain disabled, stop and reconcile ownership first.
-The client refuses an active old writer, a pending deployment, a reused or
-retired recipient and any assignment drift. It verifies each escrow and Borg
-probe before signing the next host revision. Deliver that approval to the
-index publisher and pair the replacement receiver with a fresh trust pin.
-
-A signed journal holds the proposed encrypted grants and public key changes.
-The client updates receipts and the host approval before enabling all new keys
-in one provider policy replacement. Publish only after successful completion.
-While an operation is pending, normal administration stops. To authorize
-completion, repeat the exact command with the same inventory bytes before
-expiry. Emergency revocation remains available. A retry preserves a revocation
-of a new key already installed. If authorization is in doubt, do not resume.
-Inspect the ledger and provider separately. The procedure requires the ledger
-and cannot recover an expired approval.
-
-The original disaster record remains byte-identical. Its writer public key
-describes initial enrollment. The current writer fingerprint is in the
-deployment receipt. The repository, Borg key and passphrase remain unchanged.
-This procedure cannot recall decryption material from a compromised host.
-New repository lineage and independent incident response are required if that
-material was exposed. Keep witness pins independent of all writer keys.
-
-### Acceptance test
-
-The Linux `admin` check runs OpenSSH over pipes with a synthetic user, a
-pinned server key and no network listener. Two clients decrypt their grants
-and concurrently create archives. The check verifies repository IDs,
-append-only transaction logs, cross-repository denials using the correct
-target passphrase, policy drift, emergency revocation, continued sibling
-access and offline recovery after revocation.
-
-This is a local provider contract. No hosted storage account is configured.
-A hosted adapter would need its own authorization management, server identity
-pinning and an acceptance test for the provider's actual restrictions.
-Never copy these local Nix paths or the admin ledger to a hosted account.
+After fencing and revoking the old writer, use a fresh host peer and
+append `--replace-revoked OLD_WRITER_DIGEST` to the private session.
+Replacement checks the disabled fingerprint and the deployment lock.
+It preserves the original vault item and repository. A lost final response
+can be retried with the same pairing. A retired public key cannot be reused.
+The [recovery runner](BACKUPS.md#rehearse-release-after-recovery) checks
+ownership, a fresh backup and independent evidence before network release.
 
 ## Escrow contract
 
-By default the only record is `state/deployments/ID/recovery.age`. Keep an
-independent copy and protect the recovery identity separately. This default
-tests recovery locally and provides no off-site durability.
-
-The optional `admin init state recovery signer --test-vault VAULT_ID` mode
-also requires 1Password readback. It invokes the trusted `op` on PATH under
+The provider retains an encrypted `state/deployments/ID/recovery.age`
+record. Direct delivery requires initialization with
+`infra init state recovery signer --test-vault VAULT_ID`. This mode also requires 1Password readback. It invokes the trusted `op` on PATH under
 the administrator's current account. Use only an explicitly authorized,
 isolated synthetic vault. The flag selects a vault by immutable ID and
 cannot determine whether that vault is safe to use. CI substitutes a fake

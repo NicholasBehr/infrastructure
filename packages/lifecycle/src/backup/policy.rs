@@ -66,7 +66,7 @@ impl Runtime {
         let runtime: Self = serde_json::from_slice(&inventory)?;
         let mut enrollment: Enrollment = serde_json::from_slice(&bindings)?;
         enrollment.endpoint.known_hosts = known;
-        #[cfg(any(feature = "native-test", feature = "fixture"))]
+        #[cfg(feature = "fixture")]
         if enrollment.endpoint.paired {
             let value: Value = serde_json::from_slice(&inventory)?;
             // The simulated runner exercises prod inventory against test-only grants.

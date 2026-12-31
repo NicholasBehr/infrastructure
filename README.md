@@ -9,8 +9,9 @@ See the [delivery plan](ROADMAP.md) and [acceptance evidence](ACCEPTANCE.md) for
 
 ## Operating model
 
-The [signed fleet rehearsal](FLEET.md) exercises the replacement publication
-protocol in isolation. The installed bootstrap still uses the paired test protocol.
+The [signed fleet](FLEET.md) drives the isolated native test runner.
+The installed host initializes its own identity. Provisioning, reconciliation
+and recovery run explicitly in the restricted test harness.
 
 Git owns non-secret desired state. [The lab inventory](inventory/lab.nix)
 is compiled once into installation, runtime and provisioning views.
@@ -24,12 +25,12 @@ The Rust workspace under `packages/` builds three operator entry points.
 | Entry point | Responsibility |
 | --- | --- |
 | `infra` | Pair, provision, escrow, revoke and recover |
-| `infra-host` | Enrollment, reconcile, select, apply, hold and backup |
+| `infra-host` | Verify fleet state, reconcile, hold and back up within each build's allowed actions |
 | `infra-test` | Run the local contract suite or a disposable native scenario |
 
-The original command names remain compatible for existing test tooling.
-The installed bootstrap role exposes enrollment and observation only.
-Building the host executor gives it no deployment authority.
+The installed `provision` command accepts only `init`. Legacy grants,
+renewals and standalone upgrade approvals are confined to regression tests.
+The production build has no upgrade activation command.
 
 ## Release identity
 
@@ -78,15 +79,10 @@ Both roles use zram plus encrypted disk swap.
 The [first boot and enrollment guide](INSTALL.md#first-boot-and-enrollment)
 covers machine-local identity, optional DHCP, Tailscale and automatic Incus
 pool registration.
-The optional [administrative client](ADMIN.md) provisions individual test
-deployments and verifies independent Borg recovery before signing a grant.
-Its [local storage provider](ADMIN.md#restricted-storage-provider) restricts
-each SSH writer to one append-only repository and supports revocation.
-See the [test provisioning guide](PROVISIONING.md) for pairing, encrypted
-grants, independent renewal and read-only SFTP polling. Both host roles
-[reconcile approved assignments](PROVISIONING.md#autonomous-host-reconciliation)
-against a reviewed runtime inventory every five minutes. The controller
-reports drift without activating deployments.
+The [administrative client](ADMIN.md) verifies independent Borg recovery
+and escrow before direct delivery. The [provider](ADMIN.md#restricted-storage-provider)
+restricts each host-generated SSH writer to one append-only repository.
+See [provisioning](PROVISIONING.md) for installation, withdrawal and replacement.
 
 The reference image exposes `metadata.tar.xz` and `rootfs.tar.xz` as symlinks.
 Dereference both when exporting. Import metadata first, then the root filesystem.

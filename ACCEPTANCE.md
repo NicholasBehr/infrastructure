@@ -5,6 +5,25 @@ machine tests below used the restricted Incus test project, isolated machines
 and synthetic data. Only the explicitly authorized Storage Box exercise used
 hosted backup storage. No production secrets were used.
 
+## Direct enrollment and signed fleet recovery
+
+On 2026-12-31 the native recovery harness completed a two-installation
+rehearsal with the identity-only ISO and native runner. The source created
+its own writer, accepted a signed binding over the private Incus channel
+and captured the reference guest. The harness removed the source and
+staged copy. The replacement restored both protected ZFS streams and the
+application identity from the witnessed pair using mock vault escrow.
+The provider revoked the original writer. A different host-generated
+writer completed a fresh backup. Release failed with the mirror removed,
+then succeeded on an isolated bridge with the mirror restored. Both VMs
+and their ISO volumes were removed. Source teardown through release took
+143.6 seconds in this run.
+
+This first rehearsal used the administrative fixture's direct-session
+commands with the native runner. No encrypted host grant, renewal job,
+standalone deployment grant or release index was supplied. The older
+entries below record earlier revisions and their historical interfaces.
+
 ## Signed replacement after complete host loss
 
 On 2026-12-31, `infra-test native recovery` installed two sequential
@@ -386,7 +405,7 @@ signed withdrawal. Each blocked
 capture before the guest stop. The test uses simulated Incus, mount tables
 and ZFS. It constructs the checkpoint from a signed bundle in the fixture.
 All four hosted jobs passed on `938098c`. A separate
-[native rehearsal](BACKUPS.md#rehearse-paired-capture-after-reboot) booted
+[native rehearsal](BACKUPS.md#repeatable-native-harness) booted
 a single-disk Incus installation without a NIC. It paired generation 1
 with the installed recipient. After reboot the boot ID changed, the
 checkpoint digest and container UUID matched, and the volatile writer

@@ -7,6 +7,7 @@
   bash,
   stdenv,
   age,
+  identityOnly ? false,
   referenceFingerprint ? null,
   original ? null,
   candidate ? null,
@@ -35,7 +36,8 @@ rustPlatform.buildRustPackage (
     SSH = "${openssh}/bin/ssh";
     AGE = "${age}/bin/age";
     AGE_KEYGEN = "${age}/bin/age-keygen";
-    buildFeatures = if referenceFingerprint == null then [ ] else [ "lab" ];
+    buildFeatures =
+      lib.optional identityOnly "identity" ++ lib.optional (referenceFingerprint != null) "lab";
     REFERENCE_FINGERPRINT = if referenceFingerprint == null then "" else referenceFingerprint;
     ORIGINAL = original;
     CANDIDATE = candidate;

@@ -35,7 +35,9 @@ pub struct Volume {
 pub struct Plan {
     #[serde(flatten)]
     pub scope: Scope,
+    #[cfg(feature = "fixture")]
     pub grant_revision: u64,
+    #[cfg(feature = "fixture")]
     pub catalog_generation: u64,
     #[cfg(any(feature = "fixture", feature = "native-test"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -80,6 +82,7 @@ impl Release {
     }
 }
 
+#[cfg(any(feature = "native-test", feature = "fixture"))]
 pub fn eligible(before: &Release, after: &Release, policy: &str) -> Result<bool> {
     let old = before.validated_version()?;
     let next = after.validated_version()?;
@@ -95,13 +98,21 @@ impl Plan {
         Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(self)?)))
     }
     pub fn valid_time(&self) -> Result<()> {
-        let grant = grant(&self.deployment)?;
+        #[cfg(feature = "native-test")]
         require!(
-            grant.revision == self.grant_revision
-                && serde_json::to_value(&grant.scope)? == serde_json::to_value(&self.scope)?,
-            "changed or revoked deployment grant"
+            Some(fleet::authorize(self)?) == self.fleet_generation,
+            "fleet changed during transition"
         );
-        grant.current()?;
+        #[cfg(feature = "fixture")]
+        {
+            let grant = grant(&self.deployment)?;
+            require!(
+                grant.revision == self.grant_revision
+                    && serde_json::to_value(&grant.scope)? == serde_json::to_value(&self.scope)?,
+                "changed or revoked deployment grant"
+            );
+            grant.current()?;
+        }
         #[cfg(feature = "fixture")]
         if root().join("mock-capture").exists() {
             return Ok(());
@@ -113,6 +124,7 @@ impl Plan {
         );
         Ok(())
     }
+    #[cfg(any(feature = "native-test", feature = "fixture"))]
     pub fn validate(&self, id: &str, identity: &str) -> Result<()> {
         self.scope.validate(id, identity)?;
         require!(self.generation > 0, "invalid generation");
@@ -191,6 +203,7 @@ pub(super) fn pin(path: &Path) -> Result<String> {
 }
 // The administrator authorizes one deployment and its maximum upgrade
 // policy. Only the independent release publisher can introduce a version.
+#[cfg(feature = "fixture")]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Grant {
@@ -200,6 +213,7 @@ pub struct Grant {
     expires: u64,
     enabled: bool,
 }
+#[cfg(feature = "fixture")]
 impl Grant {
     pub fn current(&self) -> Result<()> {
         let time = now()?;
@@ -213,6 +227,7 @@ impl Grant {
         Ok(())
     }
 }
+#[cfg(feature = "fixture")]
 pub fn grant(id: &str) -> Result<Grant> {
     let etc = root().join("etc/infrastructure");
     let dir = etc.join("lifecycle");

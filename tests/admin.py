@@ -1,4 +1,5 @@
 """Exercise the administrative contract with local Borg and a synthetic op CLI."""
+import fcntl
 import hashlib
 import json
 import os
@@ -208,6 +209,10 @@ with tempfile.TemporaryDirectory() as tmp:
     run("admin","init","direct-provider","recovery","signer","--test-vault","v"*26)
     args=["admin","direct","direct-provider","plans","signer","vm","archive","direct-host"]
     policy=Path("direct-provider/authorized_keys")
+    def writer_status():
+        rows=json.loads(run("admin","provider-status","direct-provider","plans"))
+        return next(row["writer"] for row in rows if row["deployment"]=="archive")
+    assert writer_status()=="unprovisioned"
     original=policy.read_bytes()
     peer=Path("direct-host/archive")
     provider=Path("direct-provider/deployments/archive")
@@ -215,6 +220,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not provider.exists()
     run(*args,pin,fail=True)
     assert Path("vault.json").exists() and not (peer/"binding").exists()
+    assert writer_status()=="incomplete"
     Path("bad").touch()
     run(*args,pin,fail=True)
     assert policy.read_bytes()==original and not (peer/"binding").exists()
@@ -230,7 +236,44 @@ with tempfile.TemporaryDirectory() as tmp:
     run("admin","recover-json",provider/"repository",data=json.dumps(record))
     run("admin","revoke-writer","direct-provider","signer","archive")
     run(*args,pin,fail=True)
-    print("direct delivery, escrow recovery, acknowledgement retry and revocation passed")
+    old=json.loads(receipt)["writer"]
+    Path("new-host").mkdir(mode=0o700)
+    fresh=run("admin","direct-init","new-host","vm","archive","signer.pub")
+    replace=["admin","direct-session","direct-provider","plans","signer","vm","archive",
+             "new-host",fresh,"--replace-revoked",old]
+    disabled=policy.read_bytes()
+    fd=os.open(provider,os.O_RDONLY)
+    try:
+        fcntl.flock(fd,fcntl.LOCK_SH)
+        assert not run(*replace,fail=True)
+    finally:
+        os.close(fd)
+    assert not run(*replace[:-1],"0"*64,fail=True)
+    assert policy.read_bytes()==disabled
+    def exchange(lost=False):
+        with subprocess.Popen(replace,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL,text=True) as sender:
+            message=sender.stdout.readline()
+            assert message
+            ack=run("admin","direct-accept","new-host/archive",data=message)
+            output,_=sender.communicate("" if lost else ack,timeout=45)
+            if lost:
+                assert sender.returncode and not output
+                return
+            assert sender.returncode==0
+            return json.loads(output)
+    exchange(lost=True)
+    assert policy.read_bytes()==disabled
+    replacement=exchange()
+    assert replacement==exchange() and replacement["writer"]!=old
+    assert writer_status()=="authorized"
+    assert replacement["repository"]==record["repository"]
+    assert policy.read_bytes()!=disabled
+    run("admin","revoke-writer","direct-provider","signer","archive")
+    assert writer_status()=="revoked"
+    assert not run(*replace,fail=True)
+    assert not run(*replace[:7],"direct-host",pin,"--replace-revoked",replacement["writer"],fail=True)
+    print("direct escrow, draining, lost receipts, replacement and retired writer rejection passed")
     plans["vm"]["provisioning"]["project"] = "prod"
     Path("plans").write_text(json.dumps(plans))
     run("admin", "list", root, "plans", fail=True)

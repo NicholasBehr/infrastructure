@@ -8,6 +8,7 @@
       inherit (nixpkgs) lib;
       pkgs = nixpkgs.legacyPackages.x86_64-linux;
       provision = pkgs.callPackage ./packages/provision/package.nix { };
+      legacyAdmin = pkgs.callPackage ./packages/admin/package.nix { legacyFixture = true; };
       lifecycle = pkgs.callPackage ./packages/lifecycle/package.nix { };
       admin = pkgs.callPackage ./packages/admin/package.nix { };
       builds = import ./lib/builds.nix {
@@ -39,7 +40,10 @@
               cat "$image/metadata.tar.xz" "$image/rootfs.tar.xz" | sha256sum | cut -d' ' -f1 > "$out"
             '';
       };
-      lifecycleCheck = import ./tests/lifecycle.nix { inherit pkgs lifecycle admin; };
+      lifecycleCheck = import ./tests/lifecycle.nix {
+        inherit pkgs lifecycle;
+        admin = legacyAdmin;
+      };
       release = import ./lib/release.nix;
       catalog = lib.mapAttrs (
         name: kind:
@@ -49,14 +53,12 @@
     in
     {
       inherit (builds) nixosConfigurations;
-      packages.aarch64-darwin.provision =
-        nixpkgs.legacyPackages.aarch64-darwin.callPackage ./packages/provision/package.nix
-          { };
       packages.aarch64-darwin.admin =
         nixpkgs.legacyPackages.aarch64-darwin.callPackage ./packages/admin/package.nix
           { };
       packages.x86_64-linux = builds.packages // {
-        inherit provision admin;
+        provision = pkgs.callPackage ./packages/provision/package.nix { identityOnly = true; };
+        inherit admin;
         inherit lifecycle;
         cachix-client = pkgs.cachix;
         cachix-probe = pkgs.runCommand "infrastructure-cache-probe-v1" { } ''
@@ -110,7 +112,10 @@
           )
         ) builds.contracts
         // {
-          fleet = import ./tests/fleet.nix { inherit pkgs admin provision; };
+          fleet = import ./tests/fleet.nix {
+            inherit pkgs provision;
+            admin = legacyAdmin;
+          };
           publication = import ./tests/publication.nix {
             inherit pkgs admin;
             inventory = self.lib.labInventory;
@@ -134,7 +139,10 @@
                 python3 ${./tests/publisher.py} ${inventory}
                 touch "$out"
               '';
-          admin = import ./tests/admin.nix { inherit pkgs admin provision; };
+          admin = import ./tests/admin.nix {
+            inherit pkgs provision;
+            admin = legacyAdmin;
+          };
           bootstrap = import ./tests/bootstrap.nix { inherit pkgs; };
           install = import ./tests/install.nix { inherit pkgs; };
           targets = import ./tests/targets.nix {

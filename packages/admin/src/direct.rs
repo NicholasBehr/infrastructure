@@ -3,19 +3,7 @@
 use super::*;
 const DELIVERY: &str = "infrastructure-test-direct-v1";
 const ACK: &str = "infrastructure-test-direct-ack-v1";
-record!(Peer {
-    host: String,
-    deployment: String,
-    admin: String,
-    writer: String
-});
-record!(Delivery {
-    peer: Peer,
-    repository: String,
-    locator: String,
-    passphrase: String,
-    assignment: Assignment
-});
+use provision::{Delivery, Peer};
 fn proof(key: &Path, domain: &str, data: &impl Serialize) -> Result<Signed> {
     let body = serde_json::to_string(data)?;
     let signature = run(
@@ -94,30 +82,7 @@ pub fn accept(dir: &Path) -> Result<()> {
     );
     Ok(())
 }
-pub fn send(
-    root: &Path,
-    cfg: &Config,
-    plans: &str,
-    key: &str,
-    host: &str,
-    id: &str,
-    dir: &Path,
-    pin: &str,
-) -> Result<()> {
-    check!(
-        cfg.vault.is_some()
-            && name(id)
-            && name(host)
-            && signer(key)? == cfg.signer
-            && recipient(&cfg.identity)? == cfg.recipient,
-        "pinned test vault and signer required"
-    );
-    check!(
-        !Policy::load(root)?.revoked(id)
-            && !root.join("replacement").try_exists()?
-            && fs::read_dir(root.join("hosts"))?.next().is_none(),
-        "revoked or mixed delivery"
-    );
+fn inventory(plans: &str) -> Result<BTreeMap<String, Entry>> {
     let entries: BTreeMap<String, Entry> = decode(&read(plans)?)?;
     let mut owners = BTreeSet::new();
     for (k, v) in &entries {
@@ -130,6 +95,77 @@ pub fn send(
             "ambiguous owner"
         );
     }
+    Ok(entries)
+}
+
+// Report provider access only. The signed fleet owns enrollment and placement.
+pub fn list(root: &Path, cfg: &Config, plans: &str) -> Result<()> {
+    let policy = Policy::load(root)?;
+    policy.validate_paths(root)?;
+    check!(
+        fs::read_dir(root.join("hosts"))?.next().is_none(),
+        "legacy provider"
+    );
+    let mut rows = Vec::new();
+    for (host, entry) in inventory(plans)? {
+        for (id, assignment) in entry.provisioning.guests {
+            let path = root.join("deployments").join(&id);
+            let state = if policy.revoked(&id) {
+                "revoked"
+            } else if let Some(writer) = policy.active(&id) {
+                let peer = Peer {
+                    host: host.clone(),
+                    deployment: id.clone(),
+                    admin: cfg.signer.clone(),
+                    writer: writer.into(),
+                };
+                check!(
+                    read(path.join("pin"))? == digest(&encode(&peer)?).as_bytes(),
+                    "provider pairing mismatch"
+                );
+                "authorized"
+            } else if path.try_exists()? {
+                "incomplete"
+            } else {
+                "unprovisioned"
+            };
+            rows.push(
+                json!({"host":host,"deployment":id,"service":assignment.service,"writer":state}),
+            );
+        }
+    }
+    println!("{}", serde_json::to_string(&rows)?);
+    Ok(())
+}
+
+pub fn send(
+    root: &Path,
+    cfg: &Config,
+    plans: &str,
+    key: &str,
+    host: &str,
+    id: &str,
+    dir: &Path,
+    pin: &str,
+    session: bool,
+    replace: Option<&str>,
+) -> Result<()> {
+    check!(
+        cfg.vault.is_some()
+            && name(id)
+            && name(host)
+            && signer(key)? == cfg.signer
+            && recipient(&cfg.identity)? == cfg.recipient,
+        "pinned test vault and signer required"
+    );
+    let mut policy = Policy::load(root)?;
+    check!(
+        (replace.is_some() || !policy.revoked(id))
+            && !root.join("replacement").try_exists()?
+            && fs::read_dir(root.join("hosts"))?.next().is_none(),
+        "revoked or mixed delivery"
+    );
+    let entries = inventory(plans)?;
     let assignment = entries
         .get(host)
         .and_then(|v| v.provisioning.guests.get(id))
@@ -146,7 +182,35 @@ pub fn send(
     );
     let parent = root.join("deployments");
     let path = parent.join(id);
-    if !path.try_exists()? {
+    if let Some(old) = replace {
+        let next = digest(peer.writer.as_bytes());
+        check!(
+            old.len() == 64
+                && old.bytes().all(|b| b.is_ascii_hexdigit())
+                && path.join("pin").is_file()
+                && next != old,
+            "invalid replacement"
+        );
+        let prior = path.join(format!("retired-{old}"));
+        check!(
+            !path.join(format!("retired-{next}")).try_exists()?,
+            "retired writer"
+        );
+        if policy.revoked(id) {
+            policy.verify(id, old)?;
+            storage::drained(root, id)?;
+            if prior.try_exists()? {
+                check!(read(prior)? == pin.as_bytes(), "conflicting replacement");
+            }
+        } else {
+            // Lost final response. Only the exact acknowledged replacement can resume.
+            policy.verify(id, &next)?;
+            check!(
+                read(prior)? == pin.as_bytes() && read(path.join("pin"))? == pin.as_bytes(),
+                "unexpected active writer"
+            );
+        }
+    } else if !path.try_exists()? {
         let tmp = tempfile::tempdir_in(root)?;
         borg::create(tmp.path(), host, id, assignment, cfg, Some(&peer.writer))?;
         atomic(tmp.path(), "pin", pin.as_bytes())?;
@@ -154,7 +218,7 @@ pub fn send(
         File::open(parent)?.sync_all()?;
     }
     check!(
-        read(path.join("pin"))? == pin.as_bytes(),
+        replace.is_some() || read(path.join("pin"))? == pin.as_bytes(),
         "deployment already paired"
     );
     let r: Recovery = decode(decrypt(&cfg.identity, &path.join("recovery.age"))?.as_bytes())?;
@@ -162,7 +226,7 @@ pub fn send(
         r.host == host
             && r.deployment == id
             && &r.assignment == assignment
-            && r.writer_public == peer.writer,
+            && (replace.is_some() || r.writer_public == peer.writer),
         "escrow binding changed"
     );
     let item = vault::ensure(&path, cfg, &r)?;
@@ -175,18 +239,39 @@ pub fn send(
         assignment: decode(&encode(assignment)?)?,
     };
     let signed = proof(Path::new(key), DELIVERY, &d)?;
-    let reply = run(
-        Command::new(env::current_exe()?)
-            .arg("direct-accept")
-            .arg(&target),
-        &encode(&signed)?,
-    )?;
-    let ack: String = verify(&decode(reply.as_bytes())?, ACK, &r.writer_public)?;
+    let reply = if session {
+        use std::io::IsTerminal;
+        check!(
+            !std::io::stdout().is_terminal() && !std::io::stdin().is_terminal(),
+            "private session pipes required"
+        );
+        let mut out = std::io::stdout().lock();
+        out.write_all(&encode(&signed)?)?;
+        out.write_all(b"\n")?;
+        out.flush()?;
+        String::from_utf8(bytes(std::io::stdin())?)?
+    } else {
+        run(
+            Command::new(env::current_exe()?)
+                .arg("direct-accept")
+                .arg(&target),
+            &encode(&signed)?,
+        )?
+    };
+    let ack: String = verify(&decode(reply.as_bytes())?, ACK, &d.peer.writer)?;
     check!(ack == digest(&encode(&d)?), "delivery mismatch");
-    Policy::enable(root, &r)?;
+    if let Some(old) = replace {
+        policy.replace(id, old, &d.peer.writer)?;
+        policy.validate_paths(root)?;
+        atomic(&path, &format!("retired-{old}"), pin.as_bytes())?;
+        atomic(&path, "pin", pin.as_bytes())?;
+        policy.save(root)?;
+    } else {
+        Policy::enable(root, &r)?;
+    }
     println!(
         "{}",
-        json!({"host":host,"deployment":id,"repository":r.repository,"writer":digest(r.writer_public.as_bytes()),"item":item})
+        json!({"host":host,"deployment":id,"repository":r.repository,"writer":digest(d.peer.writer.as_bytes()),"item":item})
     );
     Ok(())
 }

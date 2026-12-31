@@ -20,17 +20,25 @@ TEST = ["--project", "test"]
 
 def run(*args, **kw):
     timeout=kw.pop("timeout",240)
-    readonly=(args[:2] in (("incus","list"),("incus","project"),("incus","remote"))
+    # Only repeat reads or identical uploads of immutable test inputs.
+    # Never replay unknown outcomes of remote commands.
+    repeatable=(args[:3]==("incus","file","push") or args[:2] in (("incus","list"),("incus","project"),("incus","remote"))
               or args[:4]==("incus","storage","volume","list")
               or (args[:2]==("incus","exec") and "--" in args
                   and args[args.index("--")+1]=="/run/current-system/sw/bin/cat"))
-    if not readonly or "stderr" in kw:
+    # A failed initial API discovery GET precedes submission of the exec
+    # request. Require its exact diagnostic and no command output.
+    discovery=f'Error: Get "{ENDPOINT}/1.0": Unable to connect to: '.encode()
+    initial_exec=args[:2]==("incus","exec") and "stdin" not in kw
+    if not (repeatable or initial_exec) or "stderr" in kw:
         return subprocess.check_output(args,timeout=timeout,**kw)
     for attempt in range(3):
         try:
             return subprocess.check_output(args,timeout=timeout,stderr=subprocess.PIPE,**kw)
         except subprocess.CalledProcessError as error:
-            if attempt==2 or b"Unable to connect to:" not in error.stderr:
+            preflight_failed=(initial_exec and not error.output and
+                              error.stderr.startswith(discovery) and len(error.stderr.splitlines())==1)
+            if attempt==2 or not (preflight_failed or (repeatable and b"Unable to connect to:" in error.stderr)):
                 sys.stderr.buffer.write(error.stderr)
                 raise
             time.sleep(1+attempt)
@@ -139,6 +147,10 @@ class VM:
         self.outer("start", self.vm)
         self.wait("systemctl is-active provision-identity && systemctl is-active host-bootstrap")
         assert self.inspect() == "Running"
+        self.guest("test ! -e /var/lib/host-provision/keys/age; "
+                   "test ! -e /etc/systemd/system/provision-pull.timer; "
+                   "test ! -e /etc/systemd/system/provision-reconcile.timer; "
+                   "if provision pull 2>/dev/null; then exit 1; fi")
         assert self.guest("cat /etc/infrastructure/identity").split()[:3] == [b"test", b"vm", b"incus"]
         pools = self.guest("incus storage list local: --project test -c n --format csv")
         assert set(pools.split()) == {b"fast", b"bulk"}
@@ -184,57 +196,60 @@ HASH = INSIDE+"sha256sum /persist/kept /data/kept"
 def deliver_fleet(vm, runner, publish, installation, pair=False):
     generation, oid = publish().decode().split()
     remote = "/run/mirror-"+generation
-    if pair or generation=="1":
-        vm.guest("mkdir -m 700 /run/fleet-checkpoint")
+    if pair:
+        vm.guest("mkdir -m 700 /var/lib/host-provision/fleet")
         for key in ("admin.pub","publisher.pub"):
             vm.push(key,"/run/"+key)
     with tarfile.open("mirror.tar","w") as archive:
         archive.add("remote",arcname="remote")
     vm.push("mirror.tar","/run/mirror.tar")
     vm.guest(f"mkdir {remote}; tar -C {remote} -xf /run/mirror.tar")
-    cmd = f"{runner}/bin/infra-host fleet {remote}/remote /run/fleet-checkpoint"
-    if pair or generation=="1":
+    cmd = f"{runner}/bin/infra-host fleet {remote}/remote /var/lib/host-provision/fleet"
+    if pair:
         cmd += f" vm {installation} /run/admin.pub /run/publisher.pub {generation} {oid}"
     result = json.loads(vm.guest(cmd))
     assert result["generation"] == int(generation)
-    if pair:
-        vm.guest(f"mv {remote}/remote /run/fleet-checkpoint/remote")
+    if not pair:
+        vm.guest(f"mv /var/lib/host-provision/fleet/remote {remote}/previous")
+    vm.guest(f"mv {remote}/remote /var/lib/host-provision/fleet/remote")
     return result["guests"]["demo"]["plan"]
 
 
-def signed_fleet(vm, inventory, host, admin, runner, receipt, candidate, git, rotation=False):
-    # Independent pins and a Git mirror. No signer enters the isolated machine.
-    installation = hashlib.sha256(vm.guest("cat /var/lib/host-provision/keys/reader.pub")).hexdigest()
-    repository = json.loads(Path("source.bindings").read_bytes())["deployments"][0]["repository_id"]
-    writer = json.loads(Path("provider/deployments/demo/receipt").read_bytes())["writer"]
-    here = Path.cwd()
-    with tempfile.TemporaryDirectory() as work:
-        os.chdir(work)
-        try:
-            _, doc, enroll, publish = publication.setup(admin+"/bin/infra",inventory,host,
-                receipt,candidate,git("HEAD^"),git("HEAD"),repository,writer,installation)
-            def deliver():
-                return deliver_fleet(vm,runner,publish,installation)
-            plan = deliver()
-            assert plan["action"] == "upgrade" and plan["selected"]["image"] == json.loads(
-                Path(candidate).read_bytes())["incusFingerprint"], plan
-            if rotation:
-                vm.guest("mv /run/mirror-1/remote /run/fleet-checkpoint/remote")
-                return
-            doc["catalog"]["reference"]["withdrawn"]=[plan["selected"]["image"]]
-            assert deliver()["action"] == "current"
-            doc["enrollments"]["demo"]=enroll("demo","2",writer_id="0"*64)
-            assert deliver()["action"] == "review"
-            doc["enrollments"]["demo"]=enroll("demo","3","revoked")
-            assert deliver()["action"] == "blocked"
-            vm.guest('test -z "$(ls -A /run/infrastructure-backup)"')
-            print("native fleet selection, withdrawal, writer mismatch and revocation passed", flush=True)
-        finally:
-            os.chdir(here)
+def publish_source(vm,inventory,host,admin,runner,receipt,candidate,revision,next_revision):
+    installation=hashlib.sha256(vm.guest("cat /var/lib/host-provision/keys/reader.pub")).hexdigest()
+    repo=json.loads(Path("source.bindings").read_bytes())["deployments"][0]["repository_id"]
+    writer=Path("source.fingerprint").read_text()
+    Path("fleet").mkdir()
+    with contextlib.chdir("fleet"):
+        _,doc,enroll,publish=publication.setup(admin+"/bin/infra",inventory,host,receipt,
+            candidate,revision,next_revision,repo,writer,installation)
+        deliver_fleet(vm,runner,publish,installation,pair=True)
+    return doc,enroll,publish,installation
+
+
+def signed_fleet(vm,runner,candidate,rotation,publication_state):
+    doc,enroll,publish,installation=publication_state
+    with contextlib.chdir("fleet"):
+        def deliver():
+            return deliver_fleet(vm,runner,publish,installation)
+        check=f"{runner}/bin/infra-host fleet /var/lib/host-provision/fleet/remote /var/lib/host-provision/fleet"
+        plan=json.loads(vm.guest(check))["guests"]["demo"]["plan"]
+        assert plan["action"]=="upgrade" and plan["selected"]["image"]==json.loads(
+            Path(candidate).read_bytes())["incusFingerprint"], plan
+        if rotation:
+            return
+        doc["catalog"]["reference"]["withdrawn"]=[plan["selected"]["image"]]
+        assert deliver()["action"]=="current"
+        doc["enrollments"]["demo"]=enroll("demo","2",writer_id="0"*64)
+        assert deliver()["action"]=="review"
+        doc["enrollments"]["demo"]=enroll("demo","3","revoked")
+        assert deliver()["action"]=="blocked"
+        vm.guest('test -z "$(ls -A /run/infrastructure-backup)"')
+        print("native fleet selection, withdrawal, writer mismatch and revocation passed", flush=True)
 
 
 def capture_guest(vm,runner,wrapper):
-    vm.guest("provision reconcile; umask 077; head -c 32 /dev/urandom >/run/staging-key; "
+    vm.guest("umask 077; head -c 32 /dev/urandom >/run/staging-key; "
              "zfs create -o encryption=aes-256-gcm -o keyformat=raw -o keylocation=file:///run/staging-key "
              "-o mountpoint=/var/lib/incus-backup/staging -o quota=1G system/host/staging; "
              "chmod 700 /var/lib/incus-backup/staging; mkdir -p /run/infrastructure-lifecycle/client")
@@ -247,7 +262,6 @@ def capture_guest(vm,runner,wrapper):
 
 def restore_guest(vm,admin,image):
     # Only the witnessed recovery pair enters this fresh installation.
-    vm.tools(admin)
     vm.push("witness.pub","/run/witness.pub")
     vm.guest("zfs create -o canmount=off -o mountpoint=none system/host/recovery; mkdir -m700 /run/recovery")
     with tarfile.open("pair.tar","w") as archive:
@@ -263,10 +277,11 @@ def restore_guest(vm,admin,image):
     vm.guest(INSIDE+"test ! -e /persist/after-capture")
 
 
-def paired_contract(vm,revision,image,inventory,*options):
+def direct_contract(vm,revision,image,inventory,admin,*options):
+    vm.tools(admin)
     def invoke(action,*extra):
         subprocess.run([sys.executable,"-B",ROOT/"tests/native-recovery.py",action,vm.stage,vm.vm,
-                        revision,image["incusFingerprint"],"--paired","--selection-drill",
+                        revision,image["incusFingerprint"],"--admin",admin,
                         "--inventory",inventory,*options,*extra],check=True,timeout=240)
     return invoke
 
@@ -276,19 +291,15 @@ def vault_record():
     return item["fields"][0]["value"].encode()
 
 
-def recovery(iso,plan,inventory,host,admin,provision,runner,receipt,wrapper):
-    import mock_vault
-    mock_vault.install()
-    Path("ack").touch()
-    os.environ["PATH"]=f"{admin}/bin:{provision}/bin:"+os.environ["PATH"]
+def recovery(iso,plan,inventory,host,admin,runner,receipt,wrapper):
+    os.environ["PATH"]=f"{admin}/bin:"+os.environ["PATH"]
     image=json.loads(Path(receipt).read_bytes())
     revision=run("git","-C",ROOT,"rev-parse","HEAD").decode().strip()
     source=VM()
-    Path("fleet").mkdir()
     for machine in (source,VM(source)):
         with machine.create(iso) as vm:
-            contract=paired_contract(vm,revision,image,inventory,"--release-drill")
             vm.install(plan["install"])
+            contract=direct_contract(vm,revision,image,inventory,admin,"--release-drill")
             vm.tools(runner)
             if vm is source:
                 hashes=vm.demo(image,plan["runtime"]["guests"]["demo"])
@@ -304,19 +315,16 @@ def recovery(iso,plan,inventory,host,admin,provision,runner,receipt,wrapper):
                 assert vm.guest(HASH)==hashes
                 print("reconstructed the witnessed image and both volumes on a fresh host",flush=True)
             contract("bind")
-            installation=hashlib.sha256(vm.guest("cat /var/lib/host-provision/keys/reader.pub")).hexdigest()
-            writer=Path(vm.stage+".fingerprint").read_text()
-            binding=json.loads(Path(vm.stage+".bindings").read_bytes())["deployments"][0]
-            with contextlib.chdir("fleet"):
-                if vm is source:
-                    original=installation
-                    _,doc,enroll,publish=publication.setup(admin+"/bin/infra",inventory,host,receipt,None,
-                        revision,None,binding["repository_id"],writer,installation)
-                else:
-                    assert original!=installation
+            if vm is source:
+                doc,enroll,publish,original=publish_source(vm,inventory,host,admin,runner,receipt,None,revision,None)
+            else:
+                installation=hashlib.sha256(vm.guest("cat /var/lib/host-provision/keys/reader.pub")).hexdigest()
+                assert original!=installation
+                writer=Path("target.fingerprint").read_text()
+                with contextlib.chdir("fleet"):
                     for subject in ("vm","demo"):
                         doc["enrollments"][subject]=enroll(subject,"2",writer_id=writer,installation_id=installation)
-                deliver_fleet(vm,runner,publish,installation,pair=True)
+                    deliver_fleet(vm,runner,publish,installation,pair=True)
             capture_guest(vm,runner,wrapper)
             contract("witness")
             if vm is source:
@@ -331,9 +339,9 @@ def recovery(iso,plan,inventory,host,admin,provision,runner,receipt,wrapper):
                      "incus network create local:br0 --project test ipv4.address=none ipv6.address=none")
             contract("approve-release")
             release=f"{runner}/bin/backup-guests release-recovery demo"
-            vm.guest("mv /run/fleet-checkpoint/remote /run/unavailable; "
+            vm.guest("mv /var/lib/host-provision/fleet/remote /run/unavailable; "
                      f"if {release}; then exit 1; fi; "
-                     "mv /run/unavailable /run/fleet-checkpoint/remote")
+                     "mv /run/unavailable /var/lib/host-provision/fleet/remote")
             vm.guest(INSIDE+"test ! -e /sys/class/net/eth0")
             vm.guest(release)
             vm.wait(INSIDE+"systemctl is-active reference.service")
@@ -344,17 +352,21 @@ def recovery(iso,plan,inventory,host,admin,provision,runner,receipt,wrapper):
             print("verified replacement capture, writer rotation, fenced release and persistent identity",flush=True)
 
 
-def qualify(vm, plan, inventory, host, admin, provision, runner, receipt, wrapper, candidate=None, rotation=False):
-    os.environ["PATH"] = f"{admin}/bin:{provision}/bin:"+os.environ["PATH"]
+def qualify(vm, plan, inventory, host, admin, runner, receipt, wrapper, candidate=None, rotation=False):
+    os.environ["PATH"] = f"{admin}/bin:"+os.environ["PATH"]
     image = json.loads(Path(receipt).read_bytes())
     vm.tools(runner)
     hashes = vm.demo(image, plan["runtime"]["guests"]["demo"])
     def git(ref):
         return run("git", "-C", ROOT, "rev-parse", ref).decode().strip()
-    contract=paired_contract(vm,git("HEAD^"),image,inventory)
+    contract=direct_contract(vm,git("HEAD^"),image,inventory,admin)
     contract("bind")
-    print("paired deployment", flush=True)
-    check = "sha256sum /var/lib/host-provision/checkpoint; incus config get local:demo volatile.uuid --project test"
+    assert json.loads(run("admin","list","provider","plans"))[0]["writer"]=="authorized"
+    for legacy in ("pair","extend","provision","update-runtime","replace-host"):
+        rejected=subprocess.run(["admin",legacy,"provider","plans"],capture_output=True,timeout=10)
+        assert rejected.returncode and b"unsupported administrative operation" in rejected.stderr
+    print("verified direct writer delivery and rejection of legacy operations", flush=True)
+    check = "sha256sum /var/lib/host-provision/writers/demo/peer; incus config get local:demo volatile.uuid --project test"
     before = vm.guest(check)
     boot = vm.guest("cat /proc/sys/kernel/random/boot_id")
     vm.guest("incus stop local:demo --project test --timeout 90")
@@ -373,6 +385,7 @@ def qualify(vm, plan, inventory, host, admin, provision, runner, receipt, wrappe
     vm.guest(INSIDE+"reference-check verify data", input=Path("credential").read_bytes())
     assert vm.guest(HASH) == hashes
     print("verified restart and persistent data", flush=True)
+    publication_state=publish_source(vm,inventory,host,admin,runner,receipt,candidate,git("HEAD^"),git("HEAD"))
     capture = capture_guest(vm, runner, wrapper)
     contract("witness")
     assert b"received from VM 0 0 " in run(*capture)
@@ -386,9 +399,15 @@ def qualify(vm, plan, inventory, host, admin, provision, runner, receipt, wrappe
         vm.wait(INSIDE+"systemctl is-active reference.service")
         contract("select", "--runner", runner+"/bin/lifecycle", "--check", candidate,
                  "--candidate-revision", git("HEAD"), "--tree", git("HEAD^{tree}"), *(["--rotation"] if rotation else []))
-        signed_fleet(vm, inventory, host, admin, runner, receipt, candidate, git, rotation)
+        signed_fleet(vm,runner,candidate,rotation,publication_state)
         if rotation:
             assert vm.inspect()=="Running"
+            # Neither a grant nor an old release stream can substitute for build evidence.
+            vm.guest("cd /etc/infrastructure/lifecycle; test ! -e demo.grant; "
+                     "test ! -e reference.releases; mv builder.pub missing; "
+                     f"if {runner}/bin/infra-host reconcile demo; then exit 1; fi; "
+                     "test ! -e /var/lib/infrastructure-lifecycle/demo/current.json; "
+                     "mv missing builder.pub")
             capture[-2]=runner+"/bin/infra-host"
             try:
                 subprocess.run(capture, check=True, timeout=480)
@@ -398,6 +417,7 @@ def qualify(vm, plan, inventory, host, admin, provision, runner, receipt, wrappe
                 raise
             state=json.loads(vm.guest("cat /var/lib/infrastructure-lifecycle/demo/current.json"))
             assert state["phase"]=="Committed" and state["pre"]!=state["post"]
+            assert not {"grant_revision","catalog_generation"}.intersection(state["plan"])
             assert state["plan"]["fleet_generation"]==1 and set(state["snapshots"])=={"data","persist"}
             assert state["plan"]["after"]["image"]==json.loads(Path(candidate).read_bytes())["incusFingerprint"]
             for field in ("pre","post"):
@@ -412,11 +432,11 @@ def qualify(vm, plan, inventory, host, admin, provision, runner, receipt, wrappe
             assert b"received from VM 0 0 " in run(*capture)
             print("verified signed rotation, pre/post backups, persistent data and no-op retry",flush=True)
             return
-    contract("withdraw")
+    run("admin","revoke-writer","provider","signer","demo")
     if candidate:
         denied = subprocess.run(["incus", "exec", vm.vm, *TEST, "--", runner+"/bin/lifecycle",
-                                 "select", "demo"], capture_output=True, timeout=45)
-        assert denied.returncode and b"missing or revoked grant" in denied.stderr and not denied.stdout
+                                 "reconcile", "demo"], capture_output=True, timeout=45)
+        assert denied.returncode and b"inactive deployment" in denied.stderr and not denied.stdout
         print("revoked enrollment blocked selection", flush=True)
     assert vm.guest(HASH) == hashes
 
@@ -430,6 +450,9 @@ if __name__ == "__main__":
     assert plan["install"]["project"] == "test" and plan["install"]["id"] == "vm"
     iso, = (Path(json.loads(Path(host).read_bytes())["artifact"])/"iso").glob("*.iso")
     with tempfile.TemporaryDirectory() as scratch, contextlib.chdir(scratch):
+        import mock_vault
+        mock_vault.install()
+        Path("ack").touch()
         if scenario=="recovery":
             recovery(iso,plan,inventory,host,*tools)
         else:

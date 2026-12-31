@@ -23,8 +23,8 @@ macro_rules! record {($name:ident {$($k:ident:$v:ty),* $(,)?})=>{
 struct $name {$($k:$v),*}
 }}
 use provision::{
-    atomic, bytes, decode, digest, encode, invoke, name, now, public, read, run, verify, Approval,
-    Assignment, Plan, Signed, APPROVE, LIMIT, SSH_KEYGEN,
+    atomic, bytes, decode, digest, encode, invoke, name, public, read, run, verify, Assignment,
+    Plan, Signed, LIMIT, SSH_KEYGEN,
 };
 use serde_json::{json, Value};
 use std::{
@@ -35,9 +35,12 @@ use std::{
 mod borg;
 mod direct;
 mod receive;
+#[cfg(feature = "legacy-fixture")]
 mod replacement;
 mod storage;
 mod vault;
+#[cfg(feature = "legacy-fixture")]
+use provision::{now, Approval, APPROVE};
 use storage::Policy;
 #[derive(Deserialize, Serialize)]
 struct Entry {
@@ -60,6 +63,7 @@ record!(Recovery {
     writer_public: String,
     probe: String
 });
+#[cfg(feature = "legacy-fixture")]
 record!(Receipt {
     escrow: String,
     item: String,
@@ -91,6 +95,7 @@ fn encrypt(dir: &Path, file: &str, to: &str, data: &[u8]) -> Result<()> {
         run(Command::new(env!("AGE")).args(["-a", "-r", to]), data)?.as_bytes(),
     )
 }
+#[cfg(feature = "legacy-fixture")]
 fn approve(
     plan: &Entry,
     to: &str,
@@ -109,6 +114,7 @@ fn approve(
     )?;
     Ok(String::from_utf8(encode(&signed)?)?)
 }
+#[cfg(feature = "legacy-fixture")]
 fn approval(data: &[u8], cfg: &Config) -> Result<Approval> {
     let a: Approval = verify(&decode(data)?, APPROVE, &cfg.signer)?;
     check!(a.until > now()?, "approval expired");
@@ -137,12 +143,14 @@ fn init(root: &Path, identity: &str, key: &str, options: &[&str]) -> Result<()> 
     Policy::default().save(root)?;
     atomic(root, "config", &encode(&cfg)?)
 }
+#[cfg(feature = "legacy-fixture")]
 struct Inventory {
     plans: BTreeMap<String, Entry>,
     owners: BTreeMap<String, String>,
     paired: BTreeMap<String, Approval>,
     policy: Policy,
 }
+#[cfg(feature = "legacy-fixture")]
 impl Inventory {
     fn load(root: &Path, file: &str, cfg: &Config) -> Result<Self> {
         let policy = Policy::load(root)?;
@@ -328,6 +336,7 @@ impl Inventory {
         )
     }
 }
+#[cfg(feature = "legacy-fixture")]
 fn grant(r: &Recovery, writer: &str, item: &str) -> Value {
     let payload = json!({
         "private_key":writer, "passphrase":r.passphrase, "locator":r.locator,
@@ -336,6 +345,7 @@ fn grant(r: &Recovery, writer: &str, item: &str) -> Value {
     });
     json!({"repository":format!("test-{}",r.repository),"writer":format!("test-{payload}"),"escrow":format!("test-{item}")})
 }
+#[cfg(feature = "legacy-fixture")]
 fn provision(root: &Path, cfg: &Config, inventory: &Inventory, key: &str, id: &str) -> Result<()> {
     check!(!inventory.policy.revoked(id), "writer revoked");
     let host = inventory.owners.get(id).ok_or("unknown deployment")?;
@@ -475,12 +485,7 @@ fn main() -> Result<()> {
             return init(Path::new(root), identity, key, opts)
         }
         [_, root, plans, ..] => (fs::canonicalize(root)?, *plans),
-        _ => {
-            return Err(
-                "expected init, list, pair, provision, revoke-writer, recover-point or recover"
-                    .into(),
-            )
-        }
+        _ => return Err("expected fleet, init, direct-session, revoke-writer or recovery".into()),
     };
     check!(
         root.metadata()?.permissions().mode() & 0o077 == 0,
@@ -490,55 +495,95 @@ fn main() -> Result<()> {
     lock.try_lock()?;
     let cfg: Config = decode(&read(root.join("config"))?)?;
     check!(cfg.schema == 1, "unsupported config");
+    if matches!(words.as_slice(), ["provider-status", _, _])
+        || (!cfg!(feature = "legacy-fixture") && matches!(words.as_slice(), ["list", _, _]))
+    {
+        return direct::list(&root, &cfg, plans);
+    }
     if let ["direct", _, _, key, host, id, dir, pin] = words.as_slice() {
-        return direct::send(&root, &cfg, plans, key, host, id, Path::new(dir), pin);
+        return direct::send(
+            &root,
+            &cfg,
+            plans,
+            key,
+            host,
+            id,
+            Path::new(dir),
+            pin,
+            false,
+            None,
+        );
+    }
+    if let ["direct-session", _, _, key, host, id, dir, pin, prior @ ..] = words.as_slice() {
+        let old = match prior {
+            [] => None,
+            ["--replace-revoked", old] => Some(*old),
+            _ => return Err("invalid replacement".into()),
+        };
+        return direct::send(
+            &root,
+            &cfg,
+            plans,
+            key,
+            host,
+            id,
+            Path::new(dir),
+            pin,
+            true,
+            old,
+        );
     }
     if let ["revoke-writer", _, key, id] = words.as_slice() {
         check!(signer(key)? == cfg.signer, "untrusted signer");
         return Policy::load(&root)?.revoke(&root, id);
     }
-    if let ["replace-host", _, _, host, to, key, ids @ ..] = words.as_slice() {
-        check!(signer(key)? == cfg.signer, "untrusted signer");
-        return replacement::run_host(&root, plans, &cfg, host, to, key, ids);
-    }
-    check!(
-        !root.join("replacement").try_exists()?,
-        "resume interrupted host replacement first"
-    );
-    let mut inv = Inventory::load(&root, plans, &cfg)?;
-    match words.as_slice() {
-        ["list", _, _] => Ok(()),
-        [action @ ("extend" | "update-runtime"), _, _, host, revision, key]
-            if signer(key)? == cfg.signer =>
-        {
-            inv.revise(
-                &root,
-                &cfg,
-                host,
-                revision.parse()?,
-                key,
-                *action == "update-runtime",
-            )
+    #[cfg(not(feature = "legacy-fixture"))]
+    return Err("unsupported administrative operation".into());
+    #[cfg(feature = "legacy-fixture")]
+    {
+        if let ["replace-host", _, _, host, to, key, ids @ ..] = words.as_slice() {
+            check!(signer(key)? == cfg.signer, "untrusted signer");
+            return replacement::run_host(&root, plans, &cfg, host, to, key, ids);
         }
-        ["pair", _, _, host, to, key] if signer(key)? == cfg.signer => {
-            inv.pair(&root, &cfg, host, to, key)
+        check!(
+            !root.join("replacement").try_exists()?,
+            "resume interrupted host replacement first"
+        );
+        let mut inv = Inventory::load(&root, plans, &cfg)?;
+        match words.as_slice() {
+            ["list", _, _] => Ok(()),
+            [action @ ("extend" | "update-runtime"), _, _, host, revision, key]
+                if signer(key)? == cfg.signer =>
+            {
+                inv.revise(
+                    &root,
+                    &cfg,
+                    host,
+                    revision.parse()?,
+                    key,
+                    *action == "update-runtime",
+                )
+            }
+            ["pair", _, _, host, to, key] if signer(key)? == cfg.signer => {
+                inv.pair(&root, &cfg, host, to, key)
+            }
+            ["provision", _, _, key, choice @ ..]
+                if choice.len() <= 1 && signer(key)? == cfg.signer =>
+            {
+                let mut line = String::new();
+                let id = if let Some(id) = choice.first() {
+                    *id
+                } else {
+                    eprint!("Deployment ID (empty cancels): ");
+                    std::io::stdin().read_line(&mut line)?;
+                    if line.trim().is_empty() {
+                        return Ok(());
+                    }
+                    line.trim()
+                };
+                provision(&root, &cfg, &inv, key, id)
+            }
+            _ => Err("invalid arguments or untrusted signer".into()),
         }
-        ["provision", _, _, key, choice @ ..]
-            if choice.len() <= 1 && signer(key)? == cfg.signer =>
-        {
-            let mut line = String::new();
-            let id = if let Some(id) = choice.first() {
-                *id
-            } else {
-                eprint!("Deployment ID (empty cancels): ");
-                std::io::stdin().read_line(&mut line)?;
-                if line.trim().is_empty() {
-                    return Ok(());
-                }
-                line.trim()
-            };
-            provision(&root, &cfg, &inv, key, id)
-        }
-        _ => Err("invalid arguments or untrusted signer".into()),
     }
 }

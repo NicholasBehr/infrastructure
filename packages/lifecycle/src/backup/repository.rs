@@ -44,6 +44,7 @@ fn archive_project() -> &'static str {
         PROJECT
     }
 }
+#[cfg(not(feature = "native-test"))]
 fn file_writer(dir: &Path, s: &Scope) -> Result<Writer> {
     let file = dir.join(format!("{}.json", s.deployment));
     let meta = file.symlink_metadata()?;
@@ -56,7 +57,7 @@ fn file_writer(dir: &Path, s: &Scope) -> Result<Writer> {
     Ok(serde_json::from_slice(&read(&file)?)?)
 }
 
-#[cfg(any(feature = "native-test", feature = "fixture"))]
+#[cfg(feature = "fixture")]
 fn paired_writer(s: &Scope, host: &Endpoint) -> Result<Writer> {
     // Require the host's /run tmpfs, without a persistent overmount
     // at the credential directory. The fixture supplies a synthetic table.
@@ -91,6 +92,50 @@ fn paired_writer(s: &Scope, host: &Endpoint) -> Result<Writer> {
     .map_err(|_| "paired writer unavailable".into())
 }
 
+#[cfg(feature = "native-test")]
+fn direct_writer(s: &Scope) -> Result<Writer> {
+    let dir = root()
+        .join("var/lib/host-provision/writers")
+        .join(&s.deployment);
+    require!(dir.canonicalize()? == dir, "unexpected writer path");
+    for path in [
+        dir.clone(),
+        dir.join("writer"),
+        dir.join("binding"),
+        dir.join("peer"),
+    ] {
+        let meta = path.symlink_metadata()?;
+        require!(
+            meta.uid() == 0
+                && meta.mode() & 0o077 == 0
+                && if path == dir {
+                    meta.is_dir()
+                } else {
+                    meta.is_file() && meta.nlink() == 1
+                },
+            "unsafe direct credential"
+        );
+    }
+    let d: provision::Delivery = serde_json::from_slice(&read(&dir.join("binding"))?)?;
+    require!(
+        d.peer == serde_json::from_slice(&read(&dir.join("peer"))?)?
+            && d.peer.admin == pin(&root().join("etc/infrastructure/backup-admin.pub"))?,
+        "direct peer mismatch"
+    );
+    Ok(Writer {
+        project: "test".into(),
+        host: d.peer.host,
+        deployment: d.peer.deployment,
+        repository_id: d.repository,
+        assignment: Assignment {
+            service: d.assignment.service,
+            protected: d.assignment.protected,
+        },
+        locator: d.locator,
+        private_key: fs::read_to_string(dir.join("writer"))?,
+        passphrase: d.passphrase,
+    })
+}
 impl Repository {
     #[cfg(feature = "native-test")]
     pub(super) fn verify_writer(s: &Scope, host: &Endpoint, expected: &str) -> Result<()> {
@@ -114,12 +159,17 @@ impl Repository {
         Ok(())
     }
 
-    fn local_writer(s: &Scope, host: &Endpoint) -> Result<(Writer, File)> {
+    fn local_writer(s: &Scope, _host: &Endpoint) -> Result<(Writer, File)> {
         let dir = root().join("run/infrastructure-backup");
-        #[cfg(any(feature = "native-test", feature = "fixture"))]
-        let writer = if host.paired {
+        #[cfg(feature = "native-test")]
+        let writer = {
             private(&dir)?;
-            paired_writer(s, host)?
+            direct_writer(s)?
+        };
+        #[cfg(feature = "fixture")]
+        let writer = if _host.paired {
+            private(&dir)?;
+            paired_writer(s, _host)?
         } else {
             file_writer(&dir, s)?
         };

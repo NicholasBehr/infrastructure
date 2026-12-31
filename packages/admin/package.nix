@@ -5,6 +5,7 @@
   gitMinimal,
   age,
   borgbackup,
+  legacyFixture ? false,
 }:
 rustPlatform.buildRustPackage (
   (import ../workspace.nix {
@@ -12,6 +13,7 @@ rustPlatform.buildRustPackage (
     name = "admin";
   })
   // {
+    buildFeatures = lib.optional legacyFixture "legacy-fixture";
     pname = "admin";
     version = "0.1.0";
     SSH_KEYGEN = "${openssh}/bin/ssh-keygen";

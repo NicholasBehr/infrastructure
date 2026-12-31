@@ -15,10 +15,10 @@ struct Endpoint {
     host: String,
     user: String,
     port: u16,
-    #[cfg(any(feature = "native-test", feature = "fixture"))]
+    #[cfg(feature = "fixture")]
     #[serde(default)]
     paired: bool,
-    #[cfg(any(feature = "native-test", feature = "fixture"))]
+    #[cfg(feature = "fixture")]
     #[serde(skip)]
     runtime_digest: String,
     #[serde(skip)]
@@ -157,25 +157,6 @@ pub(super) fn enrolled(id: &str) -> Result<Scope> {
         .into_iter()
         .find(|s| s.deployment == id)
         .ok_or("unregistered deployment")?;
-    #[cfg(feature = "native-test")]
-    {
-        require!(registry.endpoint.paired, "selection requires a paired host");
-        let identity = fs::read_to_string(root().join("etc/infrastructure/identity"))?;
-        provision::with_writer(
-            &root().join("var/lib/host-provision"),
-            &identity,
-            id,
-            &registry.endpoint.runtime_digest,
-            |raw| {
-                let writer: Value = serde_json::from_slice(raw)?;
-                if writer["repository_id"] != scope.repository_id {
-                    return Err("wrong recovery repository".into());
-                }
-                Ok(())
-            },
-        )
-        .map_err(|_| "missing or revoked grant")?;
-    }
     Ok(scope)
 }
 pub(super) fn installed(id: &str) -> Result<(Scope, Release)> {
@@ -278,6 +259,10 @@ impl Scope {
             .map(|v| u64::from(v.size_mib))
             .sum();
         check_space(stage.path(), expected)?;
+        #[cfg(feature = "native-test")]
+        if !rotation {
+            fleet::verified_scope(self)?;
+        }
         let repo = Repository::open(self, endpoint)?;
         repo.image(stage.path(), &release.image)?;
         self.check(&release, state)?;
@@ -643,6 +628,5 @@ fn finish(pending: &Path) -> Result<()> {
 #[cfg(feature = "native-test")]
 pub(super) fn verify_writer(scope: &Scope, expected: &str) -> Result<()> {
     let (registry, _) = supplied()?;
-    require!(registry.endpoint.paired, "unpaired writer");
     repository::Repository::verify_writer(scope, &registry.endpoint, expected)
 }
