@@ -496,20 +496,11 @@ fn capture_all(action: &str) -> Result<()> {
         );
     }
     require!(names.is_empty(), "registered guest absent");
-    // Keep a bounded set of workers. A failed deployment cannot starve the rest.
-    let queue = std::sync::Mutex::new(registry.deployments.iter());
     let failed = std::sync::atomic::AtomicBool::new(false);
-    std::thread::scope(|threads| {
-        for _ in 0..runtime.connections.min(registry.deployments.len()) {
-            threads.spawn(|| loop {
-                let Some(scope) = queue.lock().unwrap().next() else {
-                    break;
-                };
-                if let Err(e) = run(&[action, &scope.instance]) {
-                    eprintln!("{}: {e}", scope.instance);
-                    failed.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-            });
+    parallel(registry.deployments.iter(), runtime.connections, |scope| {
+        if let Err(e) = run(&[action, &scope.instance]) {
+            eprintln!("{}: {e}", scope.instance);
+            failed.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     });
     require!(!failed.into_inner(), "one or more captures failed");

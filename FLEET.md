@@ -89,8 +89,27 @@ deployment blocks selection and leaves the instance and data intact.
 
 ## Reconciliation and execution
 
-A printed plan is advisory. The native `infra-host reconcile demo` command
-locks the deployment and recomputes the highest compatible release from
+After pairing, the isolated host accepts three controller commands.
+
+| Command | Effect |
+| --- | --- |
+| `infra-host reconcile --dry-run` | Verify the mirror, advance the replay checkpoint and report observed state and decisions without changing guests or lifecycle journals. |
+| `infra-host reconcile` | Run one host pass and emit a JSON report with an outcome for each deployment. |
+| `infra-host watch` | Hold the controller lock and repeat in the foreground. Wait 15 seconds after success or 30 to 300 seconds after consecutive failures. |
+
+Each pass reads the signed local mirror and observes Incus again even at the
+same generation. A missing mirror stops the pass. The host accepts no plan
+JSON or deployment selector. Workers share the backup runner's bounded queue
+implementation and respect the signed host connection limit. A failed guest
+does not cancel its siblings. Held and current guests stay unchanged. Missing
+guests with a candidate are deferred until initial deployment is supported.
+Review, blocked and failed outcomes make the pass fail. Only the pre-backup
+and post-backup phases can resume with a matching journal binding and fleet
+generation. Other interruptions require inspection.
+
+Before an upgrade the worker locks the deployment, checks that the observed
+root, selected release and fleet generation still match and recomputes the
+highest compatible release from
 the signed fleet. It verifies the active installation, writer fingerprint,
 Borg repository, resource declarations, live scope and independent build
 receipt. The journal and both backup receipts bind the chosen generation.

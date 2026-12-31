@@ -22,7 +22,7 @@ must agree. The application publisher cannot change ownership.
 
 ## Release selection and execution
 
-The native harness invokes `infra-host reconcile demo`. It verifies the
+The native harness invokes `infra-host reconcile`. It verifies the
 installed root against release history, chooses the highest eligible
 compatible version under the enrolled policy and persists the generation
 and operation binding before starting backup. Unknown or withdrawn roots

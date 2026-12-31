@@ -232,7 +232,7 @@ def signed_fleet(vm,runner,candidate,rotation,publication_state):
     with contextlib.chdir("fleet"):
         def deliver():
             return deliver_fleet(vm,runner,publish,installation)
-        check=f"{runner}/bin/infra-host fleet /var/lib/host-provision/fleet/remote /var/lib/host-provision/fleet"
+        check=f"{runner}/bin/infra-host reconcile --dry-run"
         plan=json.loads(vm.guest(check))["guests"]["demo"]["plan"]
         assert plan["action"]=="upgrade" and plan["selected"]["image"]==json.loads(
             Path(candidate).read_bytes())["incusFingerprint"], plan
@@ -405,7 +405,7 @@ def qualify(vm, plan, inventory, host, admin, runner, receipt, wrapper, candidat
             # Neither a grant nor an old release stream can substitute for build evidence.
             vm.guest("cd /etc/infrastructure/lifecycle; test ! -e demo.grant; "
                      "test ! -e reference.releases; mv builder.pub missing; "
-                     f"if {runner}/bin/infra-host reconcile demo; then exit 1; fi; "
+                     f"if {runner}/bin/infra-host reconcile; then exit 1; fi; "
                      "test ! -e /var/lib/infrastructure-lifecycle/demo/current.json; "
                      "mv missing builder.pub")
             capture[-2]=runner+"/bin/infra-host"
@@ -430,13 +430,37 @@ def qualify(vm, plan, inventory, host, admin, runner, receipt, wrapper, candidat
             assert vm.guest(INSIDE+"cat /persist/reference-token",read_only=True)==Path("credential").read_bytes()
             assert vm.guest(HASH,read_only=True)==hashes
             assert b"received from VM 0 0 " in run(*capture)
+            # A single foreground controller must re-observe even at the same generation.
+            reports=vm.guest(f"""
+                host={runner}/bin/infra-host
+                work=$(mktemp -d)
+                "$host" watch >"$work/reports" &
+                pid=$!
+                trap 'kill "$pid" || true' EXIT
+                for i in {{1..45}}; do
+                    test -s "$work/reports" && break
+                    sleep 1
+                done
+                test -s "$work/reports"
+                if "$host" reconcile; then exit 1; fi
+                mkdir /var/lib/infrastructure-lifecycle/demo/hold
+                for i in {{1..45}}; do
+                    test "$(wc -l < "$work/reports")" -ge 2 && break
+                    sleep 1
+                done
+                rmdir /var/lib/infrastructure-lifecycle/demo/hold
+                cat "$work/reports"
+            """,timeout=110)
+            assert [json.loads(line)["guests"]["demo"]["plan"]["action"]
+                    for line in reports.splitlines()][:2]==["current","held"],reports
+            print("verified autonomous re-observation, singleton lock and hold",flush=True)
             print("verified signed rotation, pre/post backups, persistent data and no-op retry",flush=True)
             return
     run("admin","revoke-writer","provider","signer","demo")
     if candidate:
         denied = subprocess.run(["incus", "exec", vm.vm, *TEST, "--", runner+"/bin/lifecycle",
-                                 "reconcile", "demo"], capture_output=True, timeout=45)
-        assert denied.returncode and b"inactive deployment" in denied.stderr and not denied.stdout
+                                 "reconcile"], capture_output=True, timeout=45)
+        assert denied.returncode and json.loads(denied.stdout)["guests"]["demo"]["plan"]["action"]=="blocked"
         print("revoked enrollment blocked selection", flush=True)
     assert vm.guest(HASH,read_only=True) == hashes
 

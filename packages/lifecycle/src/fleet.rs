@@ -3,21 +3,64 @@ use super::*;
 use provision::fleet::VerifiedHost;
 use serde_json::{json, Value};
 
-fn decision(fleet: &VerifiedHost, id: &str, observed: &str, rows: &[Value]) -> Result<Value> {
+#[derive(Serialize)]
+#[serde(tag = "action", rename_all = "kebab-case")]
+pub(super) enum Decision {
+    Blocked,
+    Held,
+    Review,
+    ReviewResources,
+    Current,
+    PrepareInstall {
+        selected: Release,
+    },
+    Upgrade {
+        selected: Release,
+        #[serde(skip)]
+        before: Release,
+    },
+    Resume {
+        binding: String,
+    },
+}
+
+#[derive(Serialize)]
+struct Entry {
+    observed: &'static str,
+    plan: Decision,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<&'static str>,
+}
+
+fn decision(fleet: &VerifiedHost, id: &str, observed: &str, rows: &[Value]) -> Result<Decision> {
     let Some((repository, _writer)) = fleet.binding(id) else {
-        return Ok(json!({"action":"blocked"}));
+        return Ok(Decision::Blocked);
     };
     let guest = &fleet.runtime()["guests"][id];
     let service = guest["service"].as_str().ok_or("service")?;
     let policy = guest["upgrade"].as_str().ok_or("policy")?;
     let dir = root().join("var/lib/infrastructure-lifecycle").join(id);
     if held(&dir)? {
-        return Ok(json!({"action":"held"}));
+        return Ok(Decision::Held);
     }
     let journal = dir.join("current.json");
     if journal.try_exists()? {
         let current: Journal = serde_json::from_slice(&read(&journal)?)?;
-        require!(current.phase.resolved(), "unresolved transition");
+        if !current.phase.resolved() {
+            let plan = current.plan.ok_or("missing transaction")?;
+            require!(
+                matches!(current.phase, Phase::PreBackup | Phase::PostBackup)
+                    && matches!(observed, "running" | "stopped")
+                    && plan.deployment == id
+                    && plan.generation == current.generation
+                    && plan.fleet_generation == Some(fleet.generation())
+                    && plan.binding()? == current.binding,
+                "unresolved transition"
+            );
+            return Ok(Decision::Resume {
+                binding: current.binding,
+            });
+        }
     }
     let installed = if observed == "missing" {
         None
@@ -58,14 +101,13 @@ fn decision(fleet: &VerifiedHost, id: &str, observed: &str, rows: &[Value]) -> R
         Some(current)
     };
     let selected = choose(fleet, service, policy, installed.as_ref())?;
-    let action = match (installed.is_some(), selected.is_some(), observed) {
-        (false, true, _) => "prepare-install",
-        (false, false, _) => "blocked",
-        (_, _, "resource-drift") => "review-resources",
-        (true, true, _) => "upgrade",
-        _ => "current",
-    };
-    Ok(json!({"action":action,"selected":selected}))
+    Ok(match (installed, selected, observed) {
+        (None, Some(selected), _) => Decision::PrepareInstall { selected },
+        (None, None, _) => Decision::Blocked,
+        (_, _, "resource-drift") => Decision::ReviewResources,
+        (Some(before), Some(selected), _) => Decision::Upgrade { selected, before },
+        _ => Decision::Current,
+    })
 }
 pub(super) fn plan(args: &[&str]) -> Result<()> {
     #[cfg(feature = "fixture")]
@@ -79,6 +121,11 @@ pub(super) fn plan(args: &[&str]) -> Result<()> {
     #[cfg(feature = "native-test")]
     let rows = list(&["list", "local:", "--project", PROJECT, "--format", "json"])?;
     let fleet = provision::fleet::pull(args).map_err(|e| e.to_string())?;
+    report(&fleet, &observe(&fleet, &rows)?);
+    Ok(())
+}
+
+fn observe(fleet: &VerifiedHost, rows: &[Value]) -> Result<BTreeMap<String, Entry>> {
     #[cfg(feature = "native-test")]
     require!(
         fleet.installation()
@@ -89,18 +136,28 @@ pub(super) fn plan(args: &[&str]) -> Result<()> {
         "wrong test installation"
     );
     let mut decisions = BTreeMap::new();
-    for (id, state) in fleet.observe(&rows).map_err(|e| e.to_string())? {
-        let d = decision(&fleet, &id, state, &rows).unwrap_or_else(|error| {
+    for (id, state) in fleet.observe(rows).map_err(|e| e.to_string())? {
+        let d = decision(fleet, &id, state, rows).unwrap_or_else(|error| {
             eprintln!("{id} ({state}) requires review: {error}");
-            json!({"action":"review"})
+            Decision::Review
         });
-        decisions.insert(id, json!({"observed":state,"plan":d}));
+        decisions.insert(
+            id,
+            Entry {
+                observed: state,
+                plan: d,
+                outcome: None,
+            },
+        );
     }
+    Ok(decisions)
+}
+
+fn report(fleet: &VerifiedHost, decisions: &BTreeMap<String, Entry>) {
     println!(
         "{}",
         json!({"generation":fleet.generation(),"host":fleet.runtime()["id"],"guests":decisions})
     );
-    Ok(())
 }
 
 fn choose(
@@ -138,16 +195,7 @@ fn choose(
 
 // Only a verified snapshot can constrain a typed plan. Never consume planner JSON.
 pub(super) fn verified_scope(plan: &Scope) -> Result<VerifiedHost> {
-    #[cfg(feature = "fixture")]
-    let dir = root().join("fleet");
-    #[cfg(feature = "native-test")]
-    let dir = root().join("var/lib/host-provision/fleet");
-    let remote = dir.join("remote");
-    let fleet = provision::fleet::pull(&[
-        remote.to_str().ok_or("remote")?,
-        dir.to_str().ok_or("checkpoint")?,
-    ])
-    .map_err(|e| e.to_string())?;
+    let fleet = local()?;
     let (repo, writer) = fleet
         .binding(&plan.deployment)
         .ok_or("inactive deployment")?;
@@ -166,7 +214,7 @@ pub(super) fn verified_scope(plan: &Scope) -> Result<VerifiedHost> {
     );
     #[cfg(feature = "fixture")]
     require!(
-        fs::read_to_string(dir.join(format!("{}.writer", plan.deployment)))? == writer,
+        fs::read_to_string(directory().join(format!("{}.writer", plan.deployment)))? == writer,
         "writer mismatch"
     );
     #[cfg(feature = "native-test")]
@@ -258,4 +306,96 @@ pub(super) fn admit(dir: &Path, id: &str, prior: Option<&Journal>) -> Result<Opt
     )?;
     selection::verify(dir, &plan, Gate::BeforeFence)?;
     Ok(Some(plan))
+}
+
+fn directory() -> PathBuf {
+    #[cfg(feature = "fixture")]
+    let dir = root().join("fleet");
+    #[cfg(feature = "native-test")]
+    let dir = root().join("var/lib/host-provision/fleet");
+    dir
+}
+
+fn local() -> Result<VerifiedHost> {
+    // The checkpoint writer uses a nonblocking process lock. Serialize only pulls.
+    static CHECKPOINT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = CHECKPOINT.lock().map_err(|_| "checkpoint lock poisoned")?;
+    let dir = directory();
+    let remote = dir.join("remote");
+    let fleet = provision::fleet::pull(&[
+        remote.to_str().ok_or("remote")?,
+        dir.to_str().ok_or("checkpoint")?,
+    ])
+    .map_err(|e| e.to_string())?;
+    Ok(fleet)
+}
+
+fn cycle(dry: bool) -> Result<()> {
+    let fleet = local()?;
+    #[cfg(feature = "native-test")]
+    let rows = list(&["list", "local:", "--project", PROJECT, "--format", "json"])?;
+    #[cfg(feature = "fixture")]
+    let rows = serde_json::from_slice::<Vec<Value>>(&read(&directory().join("rows"))?)?;
+    let mut entries = observe(&fleet, &rows)?;
+    if dry {
+        report(&fleet, &entries);
+        return Ok(());
+    }
+    let generation = fleet.generation();
+    let limit = fleet.runtime()["backupConnections"]
+        .as_u64()
+        .ok_or("missing concurrency limit")?;
+    require!(limit > 0, "empty concurrency limit");
+    parallel(
+        entries.iter_mut(),
+        usize::try_from(limit)?,
+        |(id, entry)| {
+            entry.outcome = Some(match &entry.plan {
+                Decision::Upgrade { .. } | Decision::Resume { .. } => {
+                    match super::execute("apply", id, None, Some((generation, &entry.plan))) {
+                        Ok(()) => "committed",
+                        Err(e) => {
+                            eprintln!("{id}: {e}");
+                            "failed"
+                        }
+                    }
+                }
+                Decision::Current | Decision::Held => "unchanged",
+                Decision::PrepareInstall { .. } => "deferred",
+                _ => "blocked",
+            });
+        },
+    );
+    report(&fleet, &entries);
+    require!(
+        !entries
+            .values()
+            .any(|e| matches!(e.outcome, Some("failed" | "blocked"))),
+        "host reconciliation incomplete"
+    );
+    Ok(())
+}
+
+pub(super) fn control(words: &[&str]) -> Result<()> {
+    if words == ["reconcile", "--dry-run"] {
+        return cycle(true);
+    }
+    let dir = root().join("var/lib/infrastructure-lifecycle");
+    prepare_directory(&dir)?;
+    let lock = File::open(dir)?;
+    lock.try_lock()?;
+    if words == ["reconcile"] {
+        return cycle(false);
+    }
+    let mut delay = 15;
+    loop {
+        match cycle(false) {
+            Ok(()) => delay = 15,
+            Err(e) => {
+                eprintln!("reconciliation: {e}");
+                delay = (delay * 2).min(300);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_secs(delay));
+    }
 }

@@ -1,4 +1,4 @@
-// Standalone host-local executor. No daemon, automatic enrollment or production keys.
+// Host-local executor. Autonomous operation is restricted to test builds.
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -172,7 +172,7 @@ impl Run {
         file.as_file().sync_all()?;
         file.persist(self.dir.join("current.json"))?;
         File::open(&self.dir)?.sync_all()?;
-        println!("{} {} {:?}", self.plan.deployment, j.generation, phase);
+        eprintln!("{} {} {:?}", self.plan.deployment, j.generation, phase);
         Ok(())
     }
     fn current(&self) -> Result<Journal> {
@@ -308,7 +308,10 @@ fn main() -> Result<()> {
     require!(
         (words == ["capture-due"]
             || words == ["release-recovery", "demo"]
-            || words == ["reconcile", "demo"]
+            || matches!(
+                words.as_slice(),
+                ["reconcile"] | ["reconcile", "--dry-run"] | ["watch"]
+            )
             || matches!(words.as_slice(), ["fleet", ..])
             || matches!(words.as_slice(), ["verify-capture", "demo", _, _]))
             && fs::read_to_string("/etc/infrastructure/identity")?
@@ -332,7 +335,7 @@ fn main() -> Result<()> {
     }
     let (action, id) = match words.as_slice() {
         #[cfg(any(feature = "fixture", feature = "native-test"))]
-        ["reconcile", id] => ("apply", *id),
+        ["reconcile"] | ["reconcile", "--dry-run"] | ["watch"] => return fleet::control(&words),
         ["status" | "hold" | "unhold" | "held", id] => (words[0], *id),
         #[cfg(feature = "fixture")]
         ["select" | "apply", id] | ["cancel-prebackup", id, _] => (words[0], *id),
@@ -352,6 +355,26 @@ fn main() -> Result<()> {
     if action == "select" {
         return selection::run(&dir, id);
     }
+    execute(
+        action,
+        id,
+        words.get(2).copied(),
+        #[cfg(any(feature = "native-test", feature = "fixture"))]
+        None,
+    )
+}
+
+fn execute(
+    action: &str,
+    id: &str,
+    cancel: Option<&str>,
+    #[cfg(any(feature = "native-test", feature = "fixture"))] expected: Option<(
+        u64,
+        &fleet::Decision,
+    )>,
+) -> Result<()> {
+    require!(name(id), "invalid deployment name");
+    let dir = root().join("var/lib/infrastructure-lifecycle").join(id);
     prepare_directory(&dir)?;
     let lock = File::open(&dir)?;
     lock.try_lock()?;
@@ -362,7 +385,7 @@ fn main() -> Result<()> {
         None
     };
     #[cfg(any(feature = "fixture", feature = "native-test"))]
-    let automatic = words[0] == "reconcile";
+    let automatic = expected.is_some();
     #[cfg(any(feature = "fixture", feature = "native-test"))]
     require!(
         automatic || !root().join("fleet").try_exists()? || action == "cancel-prebackup",
@@ -387,13 +410,21 @@ fn main() -> Result<()> {
                 && serde_json::to_value(&grant.scope)? == serde_json::to_value(&plan.scope)?,
             "transaction changed"
         );
+        #[cfg(any(feature = "fixture", feature = "native-test"))]
+        if let Some((generation, decision)) = expected {
+            require!(
+                plan.fleet_generation == Some(generation)
+                    && matches!(decision,fleet::Decision::Resume{binding} if binding==&j.binding),
+                "stale resume decision"
+            );
+        }
         let run = Run {
             plan,
             binding: j.binding.clone(),
             dir,
         };
         if action == "cancel-prebackup" {
-            return run.cancel_prebackup(words[2]);
+            return run.cancel_prebackup(cancel.ok_or("missing operation binding")?);
         }
         #[cfg(any(feature = "fixture", feature = "native-test"))]
         require!(
@@ -420,6 +451,7 @@ fn main() -> Result<()> {
     let plan = {
         grant.current()?;
         let Some(plan) = selection::admit(&dir, grant, prior.as_ref())? else {
+            require!(!automatic, "stale upgrade decision");
             println!("already current");
             return Ok(());
         };
@@ -438,13 +470,19 @@ fn main() -> Result<()> {
     #[cfg(feature = "native-test")]
     let Some(plan) = fleet::admit(&dir, id, prior.as_ref())?
     else {
-        println!("already current");
-        return Ok(());
+        return Err("stale upgrade decision".into());
     };
     #[cfg(not(any(feature = "fixture", feature = "native-test")))]
     return Err("production activation disabled".into());
     #[cfg(any(feature = "fixture", feature = "native-test"))]
     {
+        if let Some((generation, decision)) = expected {
+            require!(
+                plan.fleet_generation == Some(generation)
+                    && matches!(decision,fleet::Decision::Upgrade{selected,before} if selected==&plan.after && before==&plan.before),
+                "stale upgrade decision"
+            );
+        }
         let binding = plan.binding()?;
         let mut j = Journal {
             generation: plan.generation,
@@ -459,4 +497,24 @@ fn main() -> Result<()> {
         run.persist(&mut j, Phase::PreBackup)?;
         run.apply(Phase::PreBackup)
     }
+}
+
+// Scoped workers borrow disjoint entries. A failed job never starves its siblings.
+fn parallel<T: Send>(
+    items: impl ExactSizeIterator<Item = T> + Send,
+    limit: usize,
+    job: impl Fn(T) + Sync,
+) {
+    let count = limit.min(items.len());
+    let queue = std::sync::Mutex::new(items);
+    std::thread::scope(|threads| {
+        for _ in 0..count {
+            threads.spawn(|| loop {
+                let Some(item) = queue.lock().unwrap().next() else {
+                    break;
+                };
+                job(item);
+            });
+        }
+    });
 }

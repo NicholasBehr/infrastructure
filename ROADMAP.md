@@ -41,6 +41,15 @@ The numbered workstreams below retain the detailed evidence and open
 requirements. They can span several milestones. A passing contract suite
 does not close the corresponding provider or rollout gates.
 
+## Milestone 4 sequence
+
+Start with one host controller for observation, decisions and execution.
+Then add first placement on an empty host, unattended upgrade from published
+artifacts, due backups, replacement-host recovery and interrupted-operation
+tests. Consolidate those cases into the native harness. Keep host self-upgrade
+and fallback as a separate disposable-host acceptance gate. A passing guest
+rotation alone cannot establish host recovery.
+
 ## Signed fleet transition
 
 The new [publication contract](FLEET.md) replaces the proposed hosted

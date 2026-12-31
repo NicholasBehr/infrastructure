@@ -22,7 +22,7 @@ Tailscale enrollment remains a [separate step](INSTALL.md#first-boot-and-enrollm
 
 ## Autonomous host reconciliation
 
-`infra-host fleet` reports decisions. `infra-host reconcile demo` recomputes the
+`infra-host fleet` reports decisions. `infra-host reconcile` recomputes the
 choice under lock on the isolated native host. The host uses its local writer
 and stored checkpoint without a workstation renewal. No production timer
 or live Git fetch is enabled. A missing mirror blocks new captures and

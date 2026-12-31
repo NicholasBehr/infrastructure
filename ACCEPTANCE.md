@@ -5,6 +5,23 @@ machine tests below used the restricted Incus test project, isolated machines
 and synthetic data. Only the explicitly authorized Storage Box exercise used
 hosted backup storage. No production secrets were used.
 
+## Milestone 4.1 host controller
+
+On 2026-12-31 the native rotation scenario ran a whole-host pass on a
+fresh networkless VM. It selected the reference patch, committed with
+separate pre- and post-upgrade Borg receipts, preserved the credential
+and both data hashes, and transferred zero Borg bytes on the next pass.
+The observed rotation probe gap was 42.67 seconds. The foreground watcher
+then reported current, excluded a concurrent pass and detected a hold
+at the same publication generation. A second VM exercised candidate
+withdrawal, writer mismatch and deployment revocation. An executing pass
+reported the revoked guest as blocked. Both VM and ISO cleanups passed.
+
+These runs used one preinstalled guest, a local signed mirror, staged
+artifacts and a synthetic Borg provider. Multiple simultaneous real guest
+upgrades, first placement, remote freshness and boot-time activation
+remain separate gates.
+
 ## Direct enrollment and signed fleet recovery
 
 On 2026-12-31 the native recovery harness completed a two-installation

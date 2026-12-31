@@ -702,7 +702,22 @@ def paired_fleet(base, request, fault):
         Path("rows").write_text("[]")
         subprocess.run([binary,"fleet","rows","remote",".","metal","a"*64,"admin.pub","publisher.pub",*first],
                        env=dict(os.environ,FIXTURE_ROOT=str(base)),check=True,stdout=subprocess.DEVNULL)
-        if fault!="fleet-ok":
+        if fault=="fleet-ok":
+            env=dict(os.environ,FIXTURE_ROOT=str(base))
+            def controller(*args):
+                return subprocess.run([binary,*args],env=env,capture_output=True,timeout=15)
+            preview=controller("reconcile","--dry-run")
+            assert json.loads(preview.stdout)["guests"]["demo"]["plan"]["action"]=="prepare-install"
+            assert not (base/"var/lib/infrastructure-lifecycle").exists()
+            pending=controller("reconcile")
+            assert json.loads(pending.stdout)["guests"]["demo"]["outcome"]=="deferred"
+            assert controller("reconcile","demo").returncode
+            Path("remote").rename("offline")
+            unavailable=controller("reconcile")
+            assert unavailable.returncode and not unavailable.stdout
+            Path("offline").rename("remote")
+            assert not (base/"var/lib/infrastructure-lifecycle/demo").exists()
+        else:
             doc["enrollments"]["demo"]=enroll("demo","2","revoked")
             publish()
             if fault!="fleet-denied":
@@ -788,9 +803,23 @@ def trial(fault, inspection=None):
         if automatic:
             paired_fleet(base,request,fault)
         def apply(success):
-            out=subprocess.run([binary,"reconcile" if automatic else "apply","demo"],env=dict(os.environ,FIXTURE_ROOT=tmp),capture_output=True,text=True)
+            command=[binary,"apply","demo"]
+            if automatic:
+                live=json.loads((base/"state").read_text())
+                live["project"]="test"
+                live["expanded_config"]["user.test.repository"]="f"*64
+                (base/"fleet/rows").write_text(json.dumps([live]))
+                command=[binary,"reconcile"]
+            out=subprocess.run(command,env=dict(os.environ,FIXTURE_ROOT=tmp),capture_output=True,text=True)
             if (out.returncode==0)!=success:
                 raise AssertionError((fault,out.stdout,out.stderr))
+            if automatic:
+                entry=json.loads(out.stdout)["guests"]["demo"]
+                if fault=="fleet-ok":
+                    expected=("upgrade","committed") if live["expanded_config"]["user.infrastructure.version"]=="1.0.0" else ("current","unchanged")
+                    assert (entry["plan"]["action"],entry["outcome"])==expected,entry
+                else:
+                    assert entry["outcome"]==("blocked" if fault=="fleet-denied" else "failed"),entry
         if fault=="revoked-grant":
             sign_grant(pins,dict(request,generation=6),enabled=False)
             apply(False)
