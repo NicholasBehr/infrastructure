@@ -527,11 +527,12 @@ image or resources embedded in the controller. This is a pinned bootstrap
 experiment. It neither polls GitHub for fleet updates nor authorizes network
 release. The Mac's Borg repository still contains only the enrollment probe.
 
-Build `path:.#reference-controller` and use `bin/lifecycle check-cache` for
-an explicit hosted read of the existing public fixture. The transfer consists
-of `bin/lifecycle` renamed to `controller` and the byte-exact `reference.json`.
-The console compares the transfer digest again on a root-owned copy before
-extracting into a new private directory. Never execute an admin-writable file.
+Build `path:.#reference-controller` and use `bin/lifecycle check-release` for
+an explicit hosted read of the existing public fixture. The host downloads
+the pinned controller directly from GitHub Releases.
+The Mac signs the byte-exact `reference.json` from the matching checkout.
+The console compares the pinned digest on a root-owned copy in a
+new private directory before making it executable. Never execute an admin-writable file.
 
 On the Mac, supply HOST_ID and INSTALLATION_PIN from pairing and REPO_ID
 and WRITER_ID from the public receipt. Sign the following byte sequence.
@@ -545,8 +546,8 @@ Do not reformat the JSON or strip its trailing newline.
 } | ssh-keygen -Y sign -f signer -n infrastructure-test-first-install-v1 > intent.sig
 ```
 
-Transfer only the archive and detached signature through the admin account.
-From the trusted console in the verified extraction directory run
+Transfer the detached signature through the admin account.
+From the trusted console in the verified controller directory run
 `runuser -u admin cat ~admin/intent.sig | ./controller install` once.
 The existing timer reconciles every 30 seconds. Review
 `journalctl -u infra-reconcile -n 20` and
@@ -556,9 +557,9 @@ and a successful reference check. Do not remove a placement claim to retry.
 A partial claim, missing guest after placement or identity mismatch requires
 inspection. Never discard a volume to make the first-install checks pass.
 
-The controller uses a temporary separate Nix store with only the pinned
-test cache key, no builders and mandatory signatures. It checks both archive
-hashes and the combined Incus fingerprint. The networkless VM rehearsal
+The controller downloads the [pinned GitHub assets](DISTRIBUTION.md) without
+credentials. It checks both archive hashes and the combined Incus fingerprint.
+The networkless VM rehearsal
 supplies the same two archives locally and exercises the same importer.
 Run `python3 -B tests/provision-socket.py` to qualify the path using the
 restricted test remote, synthetic keys, loopback SSH and the mock vault.

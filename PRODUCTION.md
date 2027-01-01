@@ -35,7 +35,7 @@ separate from the disabled autonomous executor.
 ## GitHub trust model
 
 The [ruleset files](.github/rulesets) describe the intended bootstrap
-configuration for the private repository `NicholasBehr/infrastructure`
+configuration for the public repository `NicholasBehr/infrastructure`
 (ID `1518009973`). They are REST request bodies. Committing them does
 not change GitHub settings. Review live policy separately from CI results.
 

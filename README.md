@@ -201,6 +201,11 @@ size and confirm the previous image is recoverable from Borg. Keep automatic
 publication on PRs and main disabled. Cache eviction must never remove the
 only copy of a recovery image.
 
+## Public artifact distribution
+
+See the [distribution contract](DISTRIBUTION.md) for pinned GitHub Release assets,
+anonymous downloads, and the boundary between transport and execution.
+
 ## CI artifact selection
 
 Pull requests and main pushes run the contract suite. Before scheduling

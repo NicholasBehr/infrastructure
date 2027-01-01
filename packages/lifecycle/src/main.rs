@@ -19,6 +19,8 @@ macro_rules! require {
         }
     };
 }
+#[cfg(feature = "reference-test")]
+mod assets;
 mod authority;
 mod backup;
 #[cfg(feature = "native-test")]
@@ -331,8 +333,8 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     #[cfg(feature = "reference-test")]
-    if words == ["check-cache"] {
-        return reference::check_cache();
+    if words == ["check-release"] {
+        return reference::check_release();
     }
     #[cfg(not(feature = "fixture"))]
     require!(

@@ -148,63 +148,21 @@ fn health(scope: &Scope, dir: &Path, mode: &str) -> Result<()> {
     Err("offline boot timeout".into())
 }
 
-// Substitution into a disposable store keeps the test key out of host trust.
-// Resolve only the two signed store links under that store, never on the host.
-fn fetch(dir: &Path) -> Result<()> {
-    const IMAGE: &str = "/nix/store/bvphh2jmsrnf5smvqra02gw6h1gzmasz-reference-image";
-    const KEY: &str =
-        "nb-infrastructure-test.cachix.org-1:GS1LtPLkmRF30s0dsuJU2kXN5igosXM6L+IYnMykQjQ=";
-    let store = dir.join("store");
-    let status = tool("timeout")
-        .args(["300", "nix-store", "--store"])
-        .arg(&store)
-        .env("HOME", dir)
-        .args([
-            "--option",
-            "trusted-public-keys",
-            KEY,
-            "--option",
-            "require-sigs",
-            "true",
-            "--option",
-            "substituters",
-            "https://nb-infrastructure-test.cachix.org?trusted=false",
-            "--option",
-            "max-jobs",
-            "0",
-            "--option",
-            "builders",
-            "",
-            "--realise",
-            IMAGE,
-        ])
-        .status()?;
-    require!(status.success(), "signed test image unavailable");
-    let image = store.join(&IMAGE[1..]);
-    let base = store.join("nix/store").canonicalize()?;
-    for name in ["metadata.tar.xz", "rootfs.tar.xz"] {
-        let link = fs::read_link(image.join(name))?;
-        let relative = link.strip_prefix("/nix/store")?;
-        require!(
-            relative
-                .components()
-                .all(|c| matches!(c, std::path::Component::Normal(_))),
-            "invalid artifact link"
-        );
-        let path = base.join(relative);
-        require!(
-            path.canonicalize()? == path && path.is_file(),
-            "unexpected artifact location"
-        );
-        fs::hard_link(path, dir.join(name))?;
+fn fetch(plan: &Desired, dir: &Path) -> Result<()> {
+    let tag = format!("image-{}", plan.release.image);
+    for (name, pin) in [
+        ("metadata.tar.xz", &plan.metadata),
+        ("rootfs.tar.xz", &plan.rootfs),
+    ] {
+        assets::fetch(&tag, name, pin, &dir.join(name))?;
     }
     Ok(())
 }
 
-pub(super) fn check_cache() -> Result<()> {
+pub(super) fn check_release() -> Result<()> {
     let plan: Desired = serde_json::from_str(PLAN)?;
     let scratch = tempfile::tempdir()?;
-    fetch(scratch.path())?;
+    fetch(&plan, scratch.path())?;
     selection::build::verify_parts(scratch.path(), &plan.release, plan.metadata, plan.rootfs)?;
     println!("Verified reference image {}", plan.release.image);
     Ok(())
@@ -256,7 +214,7 @@ fn reconcile(plan: &Desired, mut scope: Scope, grant: &str) -> Result<()> {
                 assets.as_path()
             } else {
                 scratch = tempfile::tempdir_in(BASE)?;
-                fetch(scratch.path())?;
+                fetch(&plan, scratch.path())?;
                 scratch.path()
             };
             selection::build::import(source, release, plan.metadata.clone(), plan.rootfs.clone())?;
