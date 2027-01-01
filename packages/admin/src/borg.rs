@@ -22,25 +22,28 @@ fn id(home: &Path, password: &str, target: &str) -> Result<String> {
     );
     Ok(id.into())
 }
+#[cfg(feature = "legacy-fixture")]
 pub use provision::direct::writer_key;
-pub fn create(
+#[cfg(feature = "legacy-fixture")]
+pub fn create_legacy(
     dir: &Path,
     host: &str,
     deployment: &str,
     assignment: &Assignment,
     cfg: &Config,
-    host_writer: Option<&str>,
 ) -> Result<()> {
+    let mut r = create(dir, deployment, assignment)?;
+    let (writer, private) = writer_key(deployment)?;
+    encrypt(dir, "writer.age", &cfg.recipient, private.as_bytes())?;
+    r.schema = 1;
+    r.host = host.into();
+    r.writer_public = writer;
+    encrypt(dir, "recovery.age", &cfg.recipient, &encode(&r)?)
+}
+
+pub fn create(dir: &Path, deployment: &str, assignment: &Assignment) -> Result<Recovery> {
     let tmp = tempfile::tempdir()?;
     let home = tmp.path();
-    let writer_public = match host_writer {
-        Some(key) => public(key)?,
-        None => {
-            let (writer_public, private) = writer_key(deployment)?;
-            encrypt(dir, "writer.age", &cfg.recipient, private.as_bytes())?;
-            writer_public
-        }
-    };
     let passphrase = random()?;
     let repo = dir.join("repository");
     let target = repo.to_str().ok_or("bad repository path")?;
@@ -59,9 +62,9 @@ pub fn create(
         "missing append-only log"
     );
     let r = Recovery {
-        schema: 1,
+        schema: 2,
         project: "test".into(),
-        host: host.into(),
+        host: String::new(),
         deployment: deployment.into(),
         assignment: decode(&encode(assignment)?)?,
         operation: random()?,
@@ -69,12 +72,11 @@ pub fn create(
         locator: format!("deployments/{deployment}/repository"),
         encryption: "repokey-blake2".into(),
         key_export: call(&["key", "export", target, "-"])?,
-        writer_public,
+        writer_public: String::new(),
         passphrase,
         probe,
     };
-    encrypt(dir, "recovery.age", &cfg.recipient, &encode(&r)?)?;
-    Ok(())
+    Ok(r)
 }
 fn copy(from: &Path, to: &Path) -> Result<()> {
     check!(
@@ -101,7 +103,7 @@ pub fn recover(r: &Recovery, repo: &Path) -> Result<()> {
 }
 fn verified_copy(r: &Recovery, repo: &Path) -> Result<tempfile::TempDir> {
     check!(
-        r.schema == 1
+        matches!(r.schema, 1 | 2)
             && r.project == "test"
             && name(&r.deployment)
             && r.encryption == "repokey-blake2"
@@ -174,7 +176,7 @@ fn member(home: &Path, r: &Recovery, archive: &str, file: &str, dest: &Path) -> 
 fn validate(r: &Recovery, point: &str, raw: &[u8]) -> Result<Value> {
     check!(
         r.project == "test"
-            && r.schema == 1
+            && matches!(r.schema, 1 | 2)
             && name(&r.deployment)
             && point.starts_with("backup-guests-")
             && point.len() <= 128
@@ -207,7 +209,8 @@ fn validate(r: &Recovery, point: &str, raw: &[u8]) -> Result<Value> {
             && m["phase"] == "captured"
             && m["recovery_point"] == point
             && m["archive"] == archive
-            && scope["host"] == r.host
+            && scope["host"].as_str().is_some_and(name)
+            && (r.schema == 2 || scope["host"] == r.host)
             && scope["deployment"] == r.deployment
             && scope["service"] == r.assignment.service
             && scope["repository_id"] == r.repository
@@ -323,7 +326,7 @@ pub fn witnessed(r: &Recovery, key: &str, record: &str, action: &[&str]) -> Resu
     let signed: Signed = decode(&read(record)?)?;
     let pinned = String::from_utf8(read(key)?)?;
     check!(
-        public(&pinned)? != public(&r.writer_public)?,
+        r.schema == 2 || public(&pinned)? != public(&r.writer_public)?,
         "writer cannot witness its own backup"
     );
     let document: Value = verify(&signed, "infrastructure-test-recovery-v1", &pinned)?;
@@ -332,6 +335,17 @@ pub fn witnessed(r: &Recovery, key: &str, record: &str, action: &[&str]) -> Resu
         .ok_or("missing recovery point")?;
     let raw = signed.body.as_bytes();
     let m = validate(r, point, raw)?;
+    if r.schema == 2 {
+        let writer = m["binding"]["writer_sha256"]
+            .as_str()
+            .ok_or("missing capture writer")?;
+        check!(
+            writer.len() == 64
+                && writer.bytes().all(|b| b.is_ascii_hexdigit())
+                && writer != digest(public(&pinned)?.as_bytes()),
+            "invalid or self-witnessed capture"
+        );
+    }
     let expected = digest(raw);
     let verified = |dir: &Path| -> Result<()> {
         check_files(dir, r, &m)?;
@@ -348,6 +362,7 @@ pub fn witnessed(r: &Recovery, key: &str, record: &str, action: &[&str]) -> Resu
         ["stage", repo, dest] => stage(r, Path::new(repo), point, &expected, Path::new(dest))?,
         ["verify", dest] => verified(Path::new(dest))?,
         [op @ ("receive" | "resume-receive"), dest, target] => {
+            check!(m["scope"]["host"] == *target, "unexpected capture host");
             let dir = Path::new(dest);
             verified(dir)?;
             let mode = if *op == "receive" {
@@ -357,7 +372,21 @@ pub fn witnessed(r: &Recovery, key: &str, record: &str, action: &[&str]) -> Resu
             };
             quarantine = Some(receive::quarantine(dir, &m, &expected, target, mode)?.dataset);
         }
-        [op, dest, target, pin, options @ ..] if matches!(options, [] | ["--empty-data"]) => {
+        [op, dest, target, pin, options @ ..] => {
+            let source = m["scope"]["host"].as_str().ok_or("missing capture host")?;
+            let options = match options {
+                ["--from-host", from, rest @ ..]
+                    if *from == source && source != *target && r.schema == 2 =>
+                {
+                    rest
+                }
+                other if source == *target => other,
+                _ => return Err("explicit capture host required for migration".into()),
+            };
+            check!(
+                matches!(options, [] | ["--empty-data"]),
+                "invalid reconstruction options"
+            );
             let mode = match *op {
                 "reconstruct-reference" => receive::Mode::Fresh,
                 "reconstruct-verified-reference" => receive::Mode::Verified,

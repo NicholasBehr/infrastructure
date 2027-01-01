@@ -397,6 +397,10 @@ impl Scope {
             "rotation":rotation,"isolated":state==State::Isolated,
             "binding":{"service_id":self.service_id,"repository_id":self.repository_id,"image":release.image,"revision":release.revision},
             "snapshots":[]});
+        #[cfg(any(feature = "native-test", feature = "reference-test"))]
+        {
+            record["binding"]["writer_sha256"] = json!(repo.writer_fingerprint()?);
+        }
         save(pending, &record)?;
         if running {
             self.stop()?;

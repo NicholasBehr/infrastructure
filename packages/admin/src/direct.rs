@@ -162,8 +162,7 @@ pub fn send(
         cfg.vault.is_some()
             && name(id)
             && name(host)
-            && (key == agent::SELECTOR || signer(key)? == cfg.signer)
-            && recipient(&cfg.identity)? == cfg.recipient,
+            && (key == agent::SELECTOR || signer(key)? == cfg.signer),
         "pinned test vault and signer required"
     );
     if key == agent::SELECTOR && !matches!(via, Via::Ssh) {
@@ -195,6 +194,8 @@ pub fn send(
         peer.admin == cfg.signer && peer.host == host && peer.deployment == id,
         "peer not pinned"
     );
+    let vault = cfg.vault.as_deref().ok_or("missing vault")?;
+    let mut initial = None;
     let parent = root.join("deployments");
     let path = parent.join(id);
     if let Some(old) = replace {
@@ -227,7 +228,10 @@ pub fn send(
         }
     } else if !path.try_exists()? {
         let tmp = tempfile::tempdir_in(root)?;
-        borg::create(tmp.path(), host, id, assignment, cfg, Some(&peer.writer))?;
+        escrow::absent(vault, id)?;
+        let record = borg::create(tmp.path(), id, assignment)?;
+        atomic(tmp.path(), "creating", digest(&encode(&record)?).as_bytes())?;
+        initial = Some(record);
         atomic(tmp.path(), "pin", pin.as_bytes())?;
         fs::rename(tmp.path(), &path)?;
         File::open(parent)?.sync_all()?;
@@ -236,15 +240,11 @@ pub fn send(
         replace.is_some() || read(path.join("pin"))? == pin.as_bytes(),
         "deployment already paired"
     );
-    let r: Recovery = decode(decrypt(&cfg.identity, &path.join("recovery.age"))?.as_bytes())?;
+    let (item, r) = escrow::load(&path, vault, id, initial.as_ref())?;
     check!(
-        r.host == host
-            && r.deployment == id
-            && &r.assignment == assignment
-            && (replace.is_some() || r.writer_public == peer.writer),
+        r.deployment == id && &r.assignment == assignment,
         "escrow binding changed"
     );
-    let item = vault::ensure(&path, cfg, &r)?;
     borg::recover(&r, &path.join("repository"))?;
     let d = Delivery {
         peer,
@@ -291,7 +291,7 @@ pub fn send(
         atomic(&path, "pin", pin.as_bytes())?;
         policy.save(root)?;
     } else {
-        Policy::enable(root, &r)?;
+        Policy::enable(root, &r, &d.peer.writer)?;
     }
     println!(
         "{}",

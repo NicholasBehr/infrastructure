@@ -1,7 +1,7 @@
 // Only the public identity crosses the 1Password agent boundary.
 use super::*;
 
-const TITLE: &str = "infrastructure/test/storage-box-v1";
+const TITLE: &str = "infrastructure-storage-box-v1";
 const SERVER_KEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIICf9svRenC/PLKIL9nk6K/pxQgoiFC41wTNvoIncOxs";
 
@@ -69,41 +69,90 @@ fn verify_access(host: &str, pk: &str) -> Result<()> {
     Ok(())
 }
 
+// A pending hostname is explicit. A failed vault read must never be
+// mistaken for an incomplete enrollment or a reason to regenerate a key.
+const PENDING: &str = "pending";
+
+fn endpoint(vault: &str, id: &str) -> Result<(String, Option<String>)> {
+    check!(
+        vault::lookup(vault, TITLE)?.as_deref() == Some(id),
+        "storage item changed"
+    );
+    let pk = public(&agent::field(vault, id, "public key")?)?;
+    let host = agent::field(vault, id, "hostname")?;
+    let user = agent::field(vault, id, "username")?;
+    check!(
+        agent::field(vault, id, "port")? == "23",
+        "storage port changed"
+    );
+    if host == PENDING && user == PENDING {
+        return Ok((pk, None));
+    }
+    check!(account(&host)? == user, "storage endpoint mismatch");
+    Ok((pk, Some(host)))
+}
+
 pub fn qualify(cfg: &Config) -> Result<()> {
     let vault = cfg.vault.as_deref().ok_or("test vault required")?;
     check!(vault::valid(vault), "invalid vault");
-    let (id, created) = if let Some(id) = vault::lookup(vault, TITLE)? {
-        (id, None)
-    } else {
-        let host = prompt("Test Storage Box hostname (u123456.your-storagebox.de)")?;
-        account(&host)?;
-        (
-            agent::create(vault, TITLE, &[&format!("hostname[text]={host}")])?,
-            Some(host),
-        )
+    let id = match vault::lookup(vault, TITLE)? {
+        Some(id) => id,
+        None => agent::create(
+            vault,
+            TITLE,
+            &[
+                "hostname[text]=pending",
+                "username[text]=pending",
+                "port[text]=23",
+            ],
+        )?,
     };
-    check!(
-        vault::lookup(vault, TITLE)?.as_deref() == Some(&id),
-        "storage item changed"
-    );
-    let host = agent::field(vault, &id, "hostname")?;
-    account(&host)?;
-    check!(
-        created.as_ref().is_none_or(|h| h == &host),
-        "storage hostname changed"
-    );
-    let pk = public(&agent::field(vault, &id, "public key")?)?;
+    let (pk, host) = endpoint(vault, &id)?;
     check!(
         pk != cfg.signer && pk != SERVER_KEY && pk.len() == 80,
         "expected dedicated storage key"
     );
-    if created.is_some() || verify_access(&host, &pk).is_err() {
-        eprintln!(
-            "Enroll this public key on {host} for SSH port 23. Preserve existing keys.\n{pk}"
-        );
-        let answer = prompt("Press Enter after enrollment or Ctrl-C to resume later.")?;
-        check!(answer.is_empty(), "enrollment cancelled");
-        verify_access(&host, &pk)?;
+    match host {
+        None => {
+            eprintln!("Select this public key when creating the Storage Box. Enable SSH on port 23.\n{pk}");
+            let host =
+                prompt("Assigned hostname (u123456.your-storagebox.de), or Enter to finish later")?;
+            if host.is_empty() {
+                return Err("enrollment pending, rerun storage-access to resume".into());
+            }
+            let user = account(&host)?;
+            verify_access(&host, &pk)?;
+            let (current, assigned) = endpoint(vault, &id)?;
+            check!(
+                pk == current && assigned.is_none(),
+                "storage item changed during enrollment"
+            );
+            agent::write(
+                vault,
+                &[
+                    "edit",
+                    &id,
+                    &format!("hostname={host}"),
+                    &format!("username={user}"),
+                ],
+            )?;
+            check!(
+                endpoint(vault, &id)? == (pk, Some(host)),
+                "storage enrollment readback mismatch"
+            );
+        }
+        Some(host) => {
+            if verify_access(&host, &pk).is_err() {
+                eprintln!(
+                    "Check SSH access to {host} and the 1Password agent for this public key.\n{pk}"
+                );
+                check!(
+                    prompt("Press Enter to retry or Ctrl-C to stop.")?.is_empty(),
+                    "cancelled"
+                );
+                verify_access(&host, &pk)?;
+            }
+        }
     }
     println!("Verified test Storage Box access via 1Password");
     Ok(())

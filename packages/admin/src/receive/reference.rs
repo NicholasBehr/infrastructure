@@ -305,7 +305,6 @@ pub fn rebuild(
             )
             && (root_mib == 4096 || scope["service"] == "reference")
             && scope["instance"] == id
-            && scope["host"] == target
             && m["release"]["image"] == pin
             && layout
             && m["snapshots"]

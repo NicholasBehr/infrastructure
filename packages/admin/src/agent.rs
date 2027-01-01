@@ -3,7 +3,7 @@
 use super::*;
 
 pub const SELECTOR: &str = "@1password";
-const TITLE: &str = "infrastructure/test/admin-signer-v1";
+const TITLE: &str = "infrastructure-admin-signer-v1";
 
 pub fn field(vault: &str, id: &str, label: &str) -> Result<String> {
     let value = invoke(
@@ -28,13 +28,25 @@ pub fn create(vault: &str, title: &str, fields: &[&str]) -> Result<String> {
         title,
     ];
     args.extend_from_slice(fields);
-    let item = vault::op(&args, vault, b"")?;
-    let id = vault::item_id(&item, vault, title)?;
+    write(vault, &args)?;
+    vault::lookup(vault, title)?.ok_or_else(|| "missing new SSH item".into())
+}
+
+// Never capture an SSH item's full JSON response. Read only public fields.
+pub fn write(vault: &str, args: &[&str]) -> Result<()> {
+    let status = Command::new("op")
+        .arg("item")
+        .args(args)
+        .args(["--vault", vault, "--format=json"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
     check!(
-        vault::lookup(vault, title)?.as_deref() == Some(&id),
-        "SSH item changed"
+        status.success(),
+        "SSH item update unconfirmed, inspect the vault before retrying"
     );
-    Ok(id)
+    Ok(())
 }
 
 pub fn init(vault: &str) -> Result<String> {

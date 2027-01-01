@@ -200,7 +200,7 @@ with tempfile.TemporaryDirectory() as tmp:
     Path("vault.json").unlink()
     run("admin", "init", root, "recovery", "signer", "--test-vault", "v"*26)
     with agent():
-        init = ("infra", "init", "agent-state", "recovery", "@1password", "--test-vault", "v"*26)
+        init = ("infra", "init", "agent-state", "@1password", "--test-vault", "v"*26)
         run(*init, fail=True)
         saved_signer = Path("vault.json").read_bytes()
         assert not Path("agent-state").exists()
@@ -213,16 +213,24 @@ with tempfile.TemporaryDirectory() as tmp:
     os.environ["SSH_AUTH_SOCK"] = "/mock/agent"
     run("ssh-keygen", "-qt", "ed25519", "-N", "", "-f", "storage")
     Path("storage").unlink()
-    run(*storage, data="invalid\n", fail=True)
-    assert not Path("vault.json").exists()
-    # Losing the terminal before enrollment must leave a reusable SSH item.
+    first = subprocess.run(storage, input="\n", text=True, capture_output=True)
+    pk=" ".join(Path("storage.pub").read_text().split()[:2])
+    assert first.returncode and first.stderr.index(pk) < first.stderr.index("Assigned hostname")
+    pending = Path("vault.json").read_bytes()
+    assert json.loads(pending)["hostname"]=="pending"
+    for value in ("invalid", "u123455.your-storagebox.de"):
+        run(*storage, data=value+"\n", fail=True)
+        assert Path("vault.json").read_bytes()==pending
+    Path("lost-edit").touch()
     run(*storage, data="u123456.your-storagebox.de\n", fail=True)
+    Path("lost-edit").unlink()
     saved = Path("vault.json").read_bytes()
     assert json.loads(saved)["public key"] == Path("storage.pub").read_text()
+    assert json.loads(saved)["id"] == json.loads(pending)["id"]
     assert run(*storage).startswith("Verified test Storage Box")
     assert Path("vault.json").read_bytes() == saved
     Path("vault.json").unlink()
-    assert run(*storage, data="u123456.your-storagebox.de\n\n").startswith("Verified test Storage Box")
+    assert run(*storage, data="u123456.your-storagebox.de\n").startswith("Verified test Storage Box")
     assert Path("vault.json").read_bytes() == saved
     for marker in ("duplicate", "bad"):
         Path(marker).touch()
@@ -273,7 +281,7 @@ with tempfile.TemporaryDirectory() as tmp:
     Path("direct-host").mkdir(mode=0o700)
     pin=run("admin","direct-init","direct-host","vm","archive","signer.pub")
     assert pin==run("admin","direct-init","direct-host","vm","archive","signer.pub")
-    run("admin","init","direct-provider","recovery","signer","--test-vault","v"*26)
+    run("admin","init","direct-provider","signer","--test-vault","v"*26)
     args=["admin","direct","direct-provider","plans","signer","vm","archive","direct-host"]
     policy=Path("direct-provider/authorized_keys")
     def writer_status():
@@ -302,17 +310,31 @@ with tempfile.TemporaryDirectory() as tmp:
         assert receipt == run(*via_agent, pin)
     assert not (provider/"writer.age").exists() and policy.read_bytes()!=original
     binding=json.loads((peer/"binding").read_bytes())
-    record=json.loads(json.loads(Path("vault.json").read_bytes())["fields"][0]["value"])
+    original_item=Path("vault.json").read_bytes()
+    item=json.loads(original_item)
+    assert item["title"]=="infrastructure-borg-archive-v1"
+    record={f["label"]:f["value"] for f in item["fields"]}
+    assert not (provider/"recovery.age").exists()
+    assert not ({"host","writer_public","recovery"} & record.keys())
+    assert {f["label"] for f in item["fields"] if f["type"]=="CONCEALED"}=={"probe","key_export","passphrase"}
+    duplicate=json.loads(original_item)
+    duplicate["fields"].append(duplicate["fields"][0])
+    run("admin","recover-json",provider/"repository",data=json.dumps(duplicate),fail=True)
+    wrong=json.loads(original_item)
+    next(f for f in wrong["fields"] if f["label"]=="passphrase")["type"]="STRING"
+    run("admin","recover-json",provider/"repository",data=json.dumps(wrong),fail=True)
     assert record["repository"]==binding["repository"]==json.loads(receipt)["repository"]
     assert record["passphrase"]==binding["passphrase"] and record["passphrase"] not in receipt
     assert "PRIVATE KEY" not in json.dumps(record)
-    run("admin","recover-json",provider/"repository",data=json.dumps(record))
+    run("admin","recover-json",provider/"repository",data=original_item.decode())
     run("admin","revoke-writer","direct-provider","signer","archive")
     run(*args,pin,fail=True)
     old=json.loads(receipt)["writer"]
     Path("new-host").mkdir(mode=0o700)
-    fresh=run("admin","direct-init","new-host","vm","archive","signer.pub")
-    replace=["admin","direct-session","direct-provider","plans","signer","vm","archive",
+    moved=dict(plans["vm"]["provisioning"],id="peer",hostname="peer")
+    Path("plans").write_text(json.dumps({"peer":{"provisioning":moved}}))
+    fresh=run("admin","direct-init","new-host","peer","archive","signer.pub")
+    replace=["admin","direct-session","direct-provider","plans","signer","peer","archive",
              "new-host",fresh,"--replace-revoked",old]
     disabled=policy.read_bytes()
     fd=os.open(provider,os.O_RDONLY)
@@ -340,7 +362,10 @@ with tempfile.TemporaryDirectory() as tmp:
     replacement=exchange()
     assert replacement==exchange() and replacement["writer"]!=old
     assert writer_status()=="authorized"
-    assert replacement["repository"]==record["repository"]
+    assert replacement["repository"]==record["repository"] and replacement["host"]=="peer"
+    assert original_item==Path("vault.json").read_bytes()
+    assert run("admin","direct","direct-provider","plans","signer","peer","archive","new-host",fresh)==json.dumps(replacement,separators=(",",":"))
+    assert original_item==Path("vault.json").read_bytes()
     assert policy.read_bytes()!=disabled
     run("admin","revoke-writer","direct-provider","signer","archive")
     assert writer_status()=="revoked"

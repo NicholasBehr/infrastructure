@@ -9,19 +9,22 @@ No real vault or hosted repository is required.
 
 The paired test environment with one Storage Box uses the following items.
 
-| Item under `infrastructure/test/` | Type | Purpose |
+| Item title | Type | Purpose |
 | --- | --- | --- |
-| `admin-signer-v1` | SSH Key | Administrator signatures. Preserve the original key for existing pins. |
-| `storage-box-v1` | SSH Key | Dedicated administration key and Storage Box hostname. |
-| `<deployment>/borg-v1` | Secure Note | One concealed recovery record per deployment, including repeated instances of a service. |
+| `infrastructure-admin-signer-v1` | SSH Key | Sign provisioning requests and approvals. |
+| `infrastructure-storage-box-v1` | SSH Key | Storage administration, hostname, username and port. |
+| `infrastructure-borg-<deployment>-v1` | Secure Note | Independent recovery material for one deployment. |
 
-The optional `escrow-probe/borg-v1` item belongs only to the qualification
-drill. The client still depends on a local age identity for encrypted state.
-Keep a separate recovery copy of that identity if retaining this state.
-The client does not escrow it automatically. The Borg record supports
-independent recovery without the original Mac or age file. Preserve trusted
-manifest digests separately from the backup provider for point selection.
-Host writer private keys stay local and are replaced when a host is rebuilt.
+Choose a dedicated test vault by immutable ID. The vault isolates environments.
+Use a single administrator at a time. The optional escrow probe is disposable.
+Keep trusted manifest digests and independent witness keys separate from the
+writer. Host writer private keys stay on the installation that generated them.
+
+**Test cutover.** Use a fresh provider directory and empty test vault. The
+direct client no longer accepts the old ledger, slash-separated item titles
+or concealed JSON records. Keep the previous client and its matching records
+for any old recovery points. No command converts, overwrites or deletes them.
+The offline compatibility fixtures still exercise the old protocol.
 
 ## Keep the administrative signer in 1Password
 
@@ -29,31 +32,31 @@ Set up the [1Password SSH agent](https://developer.1password.com/docs/ssh/agent/
 and set `SSH_AUTH_SOCK` to its socket. Include the dedicated test vault in
 the agent configuration. Use a private working directory outside the repo.
 
-For **new state only**, with a fresh state path and existing recovery identity,
+For **new state only**, with a fresh state path,
 run the following.
 
 ```sh
-infra init state recovery @1password --test-vault "$VAULT_ID" > admin.pub
+infra init state @1password --test-vault "$VAULT_ID" > admin.pub
 ssh-keygen -lf admin.pub
 ```
 
-Initialization looks up `infrastructure/test/admin-signer-v1`. On a miss it
+Initialization looks up `infrastructure-admin-signer-v1`. On a miss it
 requests a native Ed25519 SSH Key item. It checks agent possession with a
 fresh challenge before writing state and emits only the public key. If the
 agent needs configuration, retry using the same item. Keep the storage key
 separate. Compare the fingerprint through the trusted console before pairing.
 
-For **existing state**, keep the pinned signer. Import the original private
-key into 1Password on the Mac and enable it in the agent. Confirm the public
-fingerprint matches the host pin. Skip initialization. A fresh key cannot
-sign for that pairing. Keep the original safe until a signed retry succeeds.
+When reusing an already pinned administrative signer, import that exact key
+into the selected vault under the signer title before initialization. Check
+its public fingerprint independently. Creating a new key requires new trust.
 
 Pass `@1password` in place of the signer path for `provision-ssh`, `direct`,
 `direct-session` or `revoke-writer`. The client selects the public key pinned
 in state and verifies each agent signature. These commands never generate a
 replacement. For manual `ssh-keygen -Y sign` steps, use the public file with
 `-f admin.pub` and the same agent. Keep private keys outside the checkout.
-The age recovery identity and host-local Borg writer have separate lifecycles.
+The local provider directory still holds the synthetic repository, public
+key pins, operation digests and writer authorization history. Preserve it.
 
 ## Verify a test Storage Box from the Mac
 
@@ -67,15 +70,25 @@ and make the dedicated vault or specific item available to it. Set
 `SSH_AUTH_SOCK` to that agent's socket. The client ignores SSH configuration
 files so an IdentityAgent directive by itself is insufficient.
 
-On first use enter the assigned Storage Box hostname. The client derives the
-account and asks [1Password CLI](https://developer.1password.com/docs/cli/ssh-keys/)
-to generate an Ed25519 SSH Key item named `infrastructure/test/storage-box-v1`
-with a hostname field. The client reads the public key and hostname by item
-ID. The private key stays in 1Password. Add the displayed public key for
-Storage Box SSH on port 23, preserve existing entries and press Enter.
-The client uses only that public identity with the agent, pins the provider's
-[Ed25519 host key](https://docs.hetzner.com/storage/storage-box/general/)
-and lists the access file over SFTP. This establishes read access only.
+Run this before creating a Storage Box.
+
+```sh
+infra storage-access state
+```
+
+1. If the item is absent, the client asks [1Password CLI](https://developer.1password.com/docs/cli/ssh-keys/)
+   to generate an Ed25519 SSH Key named `infrastructure-storage-box-v1`.
+   Its hostname and username are `pending`. The port is 23.
+2. Copy the displayed public key and select it during Storage Box creation.
+   Enable SSH access. You can stop at this point and rerun the same command
+   later. Until verification succeeds, the command returns a nonzero status.
+3. Enter the assigned hostname. The client derives the username, uses the
+   public identity with the agent and pins the provider's
+   [Ed25519 host key](https://docs.hetzner.com/storage/storage-box/general/).
+   It lists the access file over SFTP. This establishes read access only.
+4. After success the client checks that the same item and public key are
+   still pending, updates the endpoint fields in place and verifies readback.
+   A failed connection leaves the original key pending.
 
 Later runs recheck access first. Successful checks skip enrollment prompts.
 1Password can still require operator authentication or approval. If interrupted,
@@ -100,7 +113,7 @@ nix run 'path:.#admin' -- qualify-escrow --create-test-item
 
 The client resolves the vault name to an ID, requires an empty item list,
 and leaves one synthetic Secure Note named
-`infrastructure/test/escrow-probe/borg-v1`. It repeats escrow with the
+`infrastructure-borg-escrow-probe-v1`. It repeats escrow with the
 same operation, discards the temporary administrator directory, reads
 the record again and restores a probe from a local Borg copy after
 removing its embedded key. No hosted backup or real deployment is involved.
@@ -120,22 +133,17 @@ The account `admin` remains outside sudo and the Incus groups.
 ### Pair once per installation
 
 Use a fresh test signing key and the same signer used by `infra init`.
-Keep the private key, recovery identity and provider ledger outside the checkout.
-The commands below assume the client, SSH and age tools are on PATH, a
+Keep the provider ledger outside the checkout.
+The commands below assume the client, SSH and 1Password tools are on PATH, a
 private working directory and a verified SSH host key in known_hosts.
 Use the exact hostname from the provisioning plan. The client ignores
 SSH configuration aliases and requires strict host-key checking.
 
-On the Mac, generate the keys once if setting up a new test ledger.
-Set HOST to the test hostname and VAULT_ID to the dedicated vault ID.
+On the Mac use the public file from initialization. Set HOST to the test hostname.
 
 ```sh
-umask 077
-ssh-keygen -q -t ed25519 -N '' -f signer
-age-keygen -o recovery
-infra init state recovery signer --test-vault "$VAULT_ID"
-ssh-keygen -lf signer.pub
-ssh -T -F /dev/null -oStrictHostKeyChecking=yes "admin@$HOST" 'umask 077; cat > signer.pub' < signer.pub
+ssh-keygen -lf admin.pub
+ssh -T -F /dev/null -oStrictHostKeyChecking=yes "admin@$HOST" 'umask 077; cat > signer.pub' < admin.pub
 ```
 
 At the trusted root console, read the staged **public** key as the
@@ -158,7 +166,7 @@ to that host. The administrator's signature authorizes writer provisioning.
 The independent fleet publication still controls placement and activation.
 
 ```sh
-infra provision-ssh state plans.json signer "$HOST_ID" "$DEPLOYMENT" "$INSTALLATION_PIN"
+infra provision-ssh state plans.json @1password "$HOST_ID" "$DEPLOYMENT" "$INSTALLATION_PIN"
 infra list state plans.json
 ```
 
@@ -266,50 +274,55 @@ can be retried with the same pairing. A retired public key cannot be reused.
 The [recovery runner](BACKUPS.md#rehearse-release-after-recovery) checks
 ownership, a fresh backup and independent evidence before network release.
 
+### Move a deployment between test hosts
+
+1. Pin the final backup and verify the independently witnessed manifest.
+   Stop and fence the source. Keep it fenced through handoff.
+2. Revoke the writer and drain admitted sessions. Record its SHA-256 digest
+   from the previous receipt. Revocation cannot erase a known passphrase.
+3. Move the same deployment ID to exactly one new inventory owner. Preserve
+   the service and protected volumes. Pair the new installation separately.
+4. Reconstruct offline on the target. Append `--from-host SOURCE_ID` to
+   `reconstruct-reference` after the image pin, before any `--empty-data`.
+   The signed capture host must match SOURCE_ID, and the local identity must
+   match the requested target. The original manifest remains unchanged.
+5. Provision the fresh peer using the new host ID and installation pin.
+   Append `--replace-revoked OLD_WRITER_DIGEST` to `provision-ssh` or
+   `direct-session`. Never reuse the source writer key.
+6. Verify readiness, a fresh backup and independent evidence before network
+   release. This test client does not implement automatic live cutover.
+
 ## Escrow contract
 
-The provider retains an encrypted `state/deployments/ID/recovery.age`
-record. Direct delivery requires initialization with
-`infra init state recovery signer --test-vault VAULT_ID`. This mode also requires 1Password readback. It invokes the trusted `op` on PATH under
-the administrator's current account. Use only an explicitly authorized,
-isolated synthetic vault. The flag selects a vault by immutable ID and
-cannot determine whether that vault is safe to use. CI substitutes a fake
-CLI and does not need an account. Live CLI compatibility remains unverified.
+The direct client creates one Secure Note with string fields for deployment,
+service, protected roles, repository ID, relative locator, storage item title,
+encryption and operation ID. The passphrase, Borg key export and probe are
+separate concealed fields. The storage field names the single Storage Box
+item. It does not grant provider access. Neither host nor writer belongs in
+the note. The archived manifest records the capture host and writer digest.
 
-Each secure note is titled `infrastructure/test/ID/borg-v1`. Its concealed
-`recovery` field is JSON containing schema 1, project, deployment, host,
-assignment with protected volumes, operation ID, repository ID and locator,
-encryption mode, passphrase, encrypted Borg key export, writer public key and
-expected probe content. It contains no writer private key, maintenance
-credential, approval signer or host identity. Preserve old records across
-service releases. Repository access and the repository itself must survive
-independently of this record.
-
-The client records creation intent before invoking `op item create` through
-stdin. It pins the returned item ID, checks for a unique title and compares
-the full concealed record. On a lost response it can adopt the single
-matching item only with prior intent and exact readback. A missing item
-after intent, duplicates, replacement or mismatch block approval. Inspect
-the vault and the ledger before resolving an uncertain operation. There is
-no automatic delete, overwrite or second creation attempt.
+The client commits a digest before submitting the fields to 1Password over
+stdin. It verifies the item ID, unique title, field types, values and probe
+before enabling a writer. After a lost response it accepts only a matching
+item. An unresolved or missing item requires inspection. Never retry by
+deleting the ledger. Direct enrollment needs no local age identity.
 
 ## Recovery without the ledger
 
-For a local rehearsal, move the repository and encrypted record to an
-isolated location, then run the following with the separate recovery key.
+Use the exact item ID and vault ID from the independent recovery inventory.
+Pipe the full item directly into the recovery command. Keep shell tracing off.
+Use a trusted machine with a private, quiescent copy of the Borg repository.
 
 ```sh
-admin recover recovery offline.age offline-repository
+op item get "$ITEM_ID" --vault "$VAULT_ID" --format=json |
+  infra recover-json offline-repository
 ```
 
-For a vault-only drill, pipe the exact concealed JSON value to
-`admin recover-json offline-repository` on stdin. This path needs neither
-the age key nor the ledger. Never pass plaintext recovery data in arguments
-or print it to a terminal. Both commands work on a copy and verify the
-synthetic probe only. With standard Borg tools the same record supplies
-the exported key for `borg key import` and the passphrase for extraction.
-No guest data restore, hosted storage authorization or production migration
-is performed.
+This verifies the probe after importing the exported key into a copy. It
+does not start a guest or change storage permissions. Keep the original
+repository intact. The remaining examples assume the same trusted shell.
+Never install vault credentials on a replacement host. For an isolated
+rehearsal transfer the required synthetic input over a private pipe.
 
 ## Stage a test recovery point without the administrative ledger
 
@@ -319,7 +332,7 @@ of the exact manifest, and a **new** destination directory. For example, from
 a private scratch directory containing synthetic records run
 
 ```sh
-age -d -i recovery offline.age |
+op item get "$ITEM_ID" --vault "$VAULT_ID" --format=json |
   admin recover-point offline "$point" "$trusted_manifest_sha256" recovered
 ```
 
@@ -357,9 +370,9 @@ Use a private scratch directory with no concurrent writers. For each command
 supply the original synthetic escrow on stdin. Only staging needs the Borg copy.
 
 ```sh
-age -d -i recovery offline.age | admin recovery witness.pub point.json plan
-age -d -i recovery offline.age | admin recovery witness.pub point.json stage offline recovered
-age -d -i recovery offline.age | admin recovery witness.pub point.json verify recovered
+op item get "$ITEM_ID" --vault "$VAULT_ID" --format=json | admin recovery witness.pub point.json plan
+op item get "$ITEM_ID" --vault "$VAULT_ID" --format=json | admin recovery witness.pub point.json stage offline recovered
+op item get "$ITEM_ID" --vault "$VAULT_ID" --format=json | admin recovery witness.pub point.json verify recovered
 ```
 
 Planning authenticates metadata offline. Staging checks the escrow probe and
@@ -381,7 +394,7 @@ filesystem sends made by the runner.
 
 ```sh
 zfs create -o canmount=off -o mountpoint=none system/host/recovery
-age -d -i recovery offline.age | admin recovery witness.pub point.json receive recovered vm
+op item get "$ITEM_ID" --vault "$VAULT_ID" --format=json | admin recovery witness.pub point.json receive recovered vm
 ```
 
 The command rechecks the staged pair and the target's test identity. It
@@ -397,7 +410,7 @@ always requires a new dataset. To continue an inspected, interrupted import
 on the same test VM, use the original immutable staging directory and proof.
 
 ```sh
-age -d -i recovery offline.age |
+op item get "$ITEM_ID" --vault "$VAULT_ID" --format=json |
   admin recovery witness.pub point.json resume-receive recovered vm
 ```
 
@@ -430,7 +443,7 @@ the independently expected full reference image fingerprint. The command
 runs inside the disposable VM. Start with an empty local Incus project.
 
 ```sh
-age -d -i recovery offline.age |
+op item get "$ITEM_ID" --vault "$VAULT_ID" --format=json |
   admin recovery witness.pub point.json reconstruct-reference recovered vm "$fingerprint"
 ```
 
@@ -454,7 +467,7 @@ on an isolated host with no concurrent writers, no guest and state
 data policy with the following command.
 
 ```sh
-age -d -i recovery offline.age |
+op item get "$ITEM_ID" --vault "$VAULT_ID" --format=json |
   admin recovery witness.pub point.json resume-reference recovered vm "$fingerprint"
 ```
 
@@ -471,7 +484,7 @@ guest is absent and no other writer is active. Keep the original data
 policy, including `--empty-data` when applicable.
 
 ```sh
-age -d -i recovery offline.age |
+op item get "$ITEM_ID" --vault "$VAULT_ID" --format=json |
   admin recovery witness.pub point.json resume-publication recovered vm "$fingerprint"
 ```
 
@@ -497,7 +510,7 @@ Incus operations first. Wait for an active import or device change to finish
 before deciding whether to retry. No other writer may operate on the host.
 
 ```sh
-age -d -i recovery offline.age |
+op item get "$ITEM_ID" --vault "$VAULT_ID" --format=json |
   admin recovery witness.pub point.json resume-reconstruction recovered vm "$fingerprint"
 ```
 
@@ -569,7 +582,7 @@ exclusion allow reconstruction with a fresh empty bulk volume. The escrow
 must agree. Missing streams for protected roles remain fatal.
 
 ```sh
-age -d -i recovery offline.age |
+op item get "$ITEM_ID" --vault "$VAULT_ID" --format=json |
   admin recovery witness.pub point.json reconstruct-reference recovered vm "$fingerprint" --empty-data
 ```
 

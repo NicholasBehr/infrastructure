@@ -141,6 +141,20 @@ impl Repository {
     pub(super) fn verify_writer(s: &Scope, host: &Endpoint, expected: &str) -> Result<()> {
         // Planning checks the local enrollment without contacting Borg.
         let (_, private_key) = Self::local_writer(s, host)?;
+        require!(
+            Self::fingerprint(&private_key)? == expected,
+            "different writer"
+        );
+        Ok(())
+    }
+
+    #[cfg(any(feature = "native-test", feature = "reference-test"))]
+    pub(super) fn writer_fingerprint(&self) -> Result<String> {
+        Self::fingerprint(&self._secrets[0])
+    }
+
+    #[cfg(any(feature = "native-test", feature = "reference-test"))]
+    fn fingerprint(private_key: &File) -> Result<String> {
         let key = format!(
             "/proc/{}/fd/{}",
             std::process::id(),
@@ -152,11 +166,7 @@ impl Repository {
         )
         .map_err(|e| e.to_string())?;
         let public = provision::public(&public).map_err(|e| e.to_string())?;
-        require!(
-            provision::digest(public.as_bytes()) == expected,
-            "different writer"
-        );
-        Ok(())
+        Ok(provision::digest(public.as_bytes()))
     }
 
     fn local_writer(s: &Scope, _host: &Endpoint) -> Result<(Writer, File)> {

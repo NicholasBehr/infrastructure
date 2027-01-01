@@ -30,11 +30,11 @@ use serde_json::{json, Value};
 use std::{
     collections::BTreeSet,
     os::unix::fs::{DirBuilderExt, PermissionsExt},
-    path::PathBuf,
 };
 mod agent;
 mod borg;
 mod direct;
+mod escrow;
 mod receive;
 #[cfg(feature = "legacy-fixture")]
 mod replacement;
@@ -49,7 +49,23 @@ struct Entry {
     runtime: Option<Value>,
     provisioning: Plan,
 }
-record!(Config{schema:u32,identity:PathBuf,recipient:String,signer:String,vault:Option<String>});
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    schema: u32,
+    signer: String,
+    vault: Option<String>,
+    #[cfg(feature = "legacy-fixture")]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    recipient: String,
+    #[cfg(feature = "legacy-fixture")]
+    #[serde(default, skip_serializing_if = "empty_path")]
+    identity: std::path::PathBuf,
+}
+#[cfg(feature = "legacy-fixture")]
+fn empty_path(path: &Path) -> bool {
+    path.as_os_str().is_empty()
+}
 record!(Recovery {
     schema: u32,
     project: String,
@@ -77,6 +93,7 @@ fn random() -> Result<String> {
     File::open("/dev/urandom")?.read_exact(&mut b)?;
     Ok(digest(&b))
 }
+#[cfg(feature = "legacy-fixture")]
 fn recipient(path: &Path) -> Result<String> {
     Ok(
         run(Command::new(env!("AGE_KEYGEN")).arg("-y").arg(path), b"")?
@@ -84,12 +101,14 @@ fn recipient(path: &Path) -> Result<String> {
             .into(),
     )
 }
+#[cfg(feature = "legacy-fixture")]
 fn decrypt(identity: &Path, file: &Path) -> Result<String> {
     run(
         Command::new(env!("AGE")).arg("-d").arg("-i").arg(identity),
         &read(file)?,
     )
 }
+#[cfg(feature = "legacy-fixture")]
 fn encrypt(dir: &Path, file: &str, to: &str, data: &[u8]) -> Result<()> {
     atomic(
         dir,
@@ -125,17 +144,28 @@ fn approval(data: &[u8], cfg: &Config) -> Result<Approval> {
 fn signer(key: &str) -> Result<String> {
     public(&run(Command::new(SSH_KEYGEN).args(["-y", "-f", key]), b"")?)
 }
-fn init(root: &Path, identity: &str, key: &str, options: &[&str]) -> Result<()> {
+fn init(root: &Path, legacy: Option<&str>, key: &str, options: &[&str]) -> Result<()> {
     check!(!root.try_exists()?, "admin state already exists");
     let vault = match options {
         [] => None,
         ["--test-vault", id] if vault::valid(id) => Some(id.to_string()),
         _ => return Err("expected --test-vault and immutable vault ID".into()),
     };
-    let identity = fs::canonicalize(identity)?;
+    check!(legacy.is_some() || vault.is_some(), "vault required");
+    #[cfg(feature = "legacy-fixture")]
+    let identity = legacy
+        .map(fs::canonicalize)
+        .transpose()?
+        .unwrap_or_default();
     let cfg = Config {
-        schema: 1,
-        recipient: recipient(&identity)?,
+        schema: if legacy.is_some() { 1 } else { 2 },
+        #[cfg(feature = "legacy-fixture")]
+        recipient: if legacy.is_some() {
+            recipient(&identity)?
+        } else {
+            String::new()
+        },
+        #[cfg(feature = "legacy-fixture")]
         identity,
         signer: if key == agent::SELECTOR {
             agent::init(vault.as_deref().ok_or("test vault required")?)?
@@ -377,7 +407,7 @@ fn provision(root: &Path, cfg: &Config, inventory: &Inventory, key: &str, id: &s
     if !dir.try_exists()? {
         let tmp = tempfile::tempdir_in(root)?;
         atomic(tmp.path(), "base", digest(&base).as_bytes())?;
-        borg::create(tmp.path(), host, id, assignment, cfg, None)?;
+        borg::create_legacy(tmp.path(), host, id, assignment, cfg)?;
         fs::rename(tmp.path(), &dir)?;
         File::open(parent)?.sync_all()?;
     }
@@ -432,7 +462,7 @@ fn provision(root: &Path, cfg: &Config, inventory: &Inventory, key: &str, id: &s
         "stale approval"
     );
     let ciphertext = digest(a.records[id].as_ref().ok_or("missing grant")?.as_bytes());
-    Policy::enable(root, &r)?;
+    Policy::enable(root, &r, &r.writer_public)?;
     atomic(&root.join("hosts"), &format!("{host}.json"), &data)?;
     fs::remove_file(dir.join("writer.age")).or_else(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -469,29 +499,34 @@ fn main() -> Result<()> {
         ["direct-accept", dir] => return direct::accept(Path::new(dir)),
         ["serve-writer", root, id, key] => return storage::serve(Path::new(root), id, key),
         ["recovery", key, record, action @ ..] => {
-            let r: Recovery = decode(&bytes(std::io::stdin())?)?;
+            let r = escrow::input()?;
             return borg::witnessed(&r, key, record, action);
         }
         ["recover-point", repo, point, hash, dest] => {
-            let r: Recovery = decode(&bytes(std::io::stdin())?)?;
+            let r = escrow::input()?;
             borg::stage(&r, Path::new(repo), point, hash, Path::new(dest))?;
             println!("verified {} at {point}", r.deployment);
             return Ok(());
         }
         ["recover-json", repo] => {
-            let r: Recovery = decode(&bytes(std::io::stdin())?)?;
+            let r = escrow::input()?;
             borg::recover(&r, Path::new(repo))?;
             println!("recovered probe for {}", r.deployment);
             return Ok(());
         }
+        #[cfg(feature = "legacy-fixture")]
         ["recover", identity, record, repo] => {
             let r: Recovery = decode(decrypt(Path::new(identity), Path::new(record))?.as_bytes())?;
             borg::recover(&r, Path::new(repo))?;
             println!("recovered probe for {}", r.deployment);
             return Ok(());
         }
+        ["init", root, key, "--test-vault", vault] => {
+            return init(Path::new(root), None, key, &["--test-vault", vault])
+        }
+        #[cfg(feature = "legacy-fixture")]
         ["init", root, identity, key, opts @ ..] => {
-            return init(Path::new(root), identity, key, opts)
+            return init(Path::new(root), Some(identity), key, opts)
         }
         [_, root, plans, ..] => (fs::canonicalize(root)?, *plans),
         _ => return Err("expected fleet, init, direct-session, revoke-writer or recovery".into()),
@@ -503,7 +538,11 @@ fn main() -> Result<()> {
     let lock = File::open(&root)?;
     lock.try_lock()?;
     let cfg: Config = decode(&read(root.join("config"))?)?;
-    check!(cfg.schema == 1, "unsupported config");
+    check!(
+        (cfg!(feature = "legacy-fixture") && cfg.schema == 1)
+            || (cfg.schema == 2 && cfg.vault.as_deref().is_some_and(vault::valid)),
+        "unsupported config"
+    );
     if matches!(words.as_slice(), ["storage-access", _]) {
         return storage_box::qualify(&cfg);
     }
@@ -512,7 +551,7 @@ fn main() -> Result<()> {
     {
         return direct::list(&root, &cfg, plans);
     }
-    if let ["provision-ssh", _, _, key, host, id, installation] = words.as_slice() {
+    if let ["provision-ssh", _, _, key, host, id, installation, options @ ..] = words.as_slice() {
         return direct::send(
             &root,
             &cfg,
@@ -522,7 +561,11 @@ fn main() -> Result<()> {
             id,
             direct::Via::Ssh,
             installation,
-            None,
+            match options {
+                [] => None,
+                ["--replace-revoked", old] => Some(*old),
+                _ => return Err("invalid replacement".into()),
+            },
         );
     }
     if let ["direct", _, _, key, host, id, dir, pin] = words.as_slice() {

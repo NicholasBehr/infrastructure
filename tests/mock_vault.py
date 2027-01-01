@@ -16,7 +16,7 @@ if args[1:] == ['vault', 'get', 'Infrastructure Test', '--format=json']:
 if args[1]=='read':
     obj=json.loads(Path("vault.json").read_text())
     field=args[2].split('/')[-1]
-    assert field in ("public key","hostname")
+    assert field in ("public key","hostname","username","port")
     assert args[2]=="op://"+"v"*26+"/"+obj["id"]+"/"+field
     print("invalid" if Path("bad").exists() else obj[field])
     sys.exit(0)
@@ -29,12 +29,15 @@ if args[2] == 'list':
         rows.append(json.loads(extra.read_text()))
     print(json.dumps(rows * (2 if Path('duplicate').exists() else 1)))
 elif args[2] == 'create':
-    if args[3:8]==['--category','ssh','--ssh-generate-key=ed25519','--title','infrastructure/test/admin-signer-v1']:
+    if args[3:8]==['--category','ssh','--ssh-generate-key=ed25519','--title','infrastructure-admin-signer-v1']:
         obj={'title':args[7],'public key':Path("signer.pub").read_text()}
     elif args[3]=='--category':
-        assert args[4:8]==['ssh','--ssh-generate-key=ed25519','--title','infrastructure/test/storage-box-v1']
+        assert args[4:8]==['ssh','--ssh-generate-key=ed25519','--title','infrastructure-storage-box-v1']
         assert args[8].startswith('hostname[text]=')
-        obj={'title':args[7],'hostname':args[8].split('=')[1],'public key':Path("storage.pub").read_text()}
+        obj={'title':args[7],'public key':Path("storage.pub").read_text()}
+        for arg in args[8:-3]:
+            name,value=arg.split('[text]=')
+            obj[name]=value
     else:
         assert args[3] == '-'
         obj = json.load(sys.stdin)
@@ -47,6 +50,16 @@ elif args[2] == 'create':
     if not Path('ack').exists():
         sys.exit(1)
     print(json.dumps(obj))
+elif args[2]=='edit':
+    obj=json.loads(p.read_text())
+    assert args[3]==obj["id"] and obj["hostname"]==obj["username"]=="pending"
+    for arg in args[4:-3]:
+        name,value=arg.split('=')
+        assert name in ("hostname","username")
+        obj[name]=value
+    p.write_text(json.dumps(obj))
+    if Path("lost-edit").exists():
+        sys.exit(1)
 elif args[2] == 'get':
     if args[3]=='d'*26 and Path('multi').exists():
         p=extra

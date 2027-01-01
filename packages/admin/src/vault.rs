@@ -34,6 +34,7 @@ pub(super) fn lookup(vault: &str, title: &str) -> Result<Option<String>> {
         _ => Err("ambiguous vault title".into()),
     }
 }
+#[cfg(feature = "legacy-fixture")]
 pub fn ensure(dir: &Path, cfg: &Config, r: &Recovery) -> Result<String> {
     let Some(vault) = &cfg.vault else {
         return Ok(r.operation.clone());
@@ -67,6 +68,7 @@ pub fn ensure(dir: &Path, cfg: &Config, r: &Recovery) -> Result<String> {
     check!(&fetch(vault, &title, &id)? == r, "escrow readback mismatch");
     Ok(id)
 }
+#[cfg(feature = "legacy-fixture")]
 fn fetch(vault: &str, title: &str, id: &str) -> Result<Recovery> {
     let item = op(&["get", id], vault, b"")?;
     check!(
@@ -113,34 +115,23 @@ pub fn qualify() -> Result<()> {
     let item = {
         let work = tempfile::tempdir()?;
         let dir = work.path();
-        let identity = dir.join("identity");
-        run(
-            Command::new(env!("AGE_KEYGEN")).arg("-o").arg(&identity),
-            b"",
-        )?;
-        let cfg = Config {
-            schema: 1,
-            recipient: recipient(&identity)?,
-            identity,
-            signer: String::new(),
-            vault: Some(vault.into()),
-        };
         let assignment = Assignment {
             service: "reference".into(),
             protected: vec!["persist".into()],
         };
-        borg::create(dir, "test-host", DEPLOYMENT, &assignment, &cfg, None)?;
-        let record: Recovery =
-            decode(decrypt(&cfg.identity, &dir.join("recovery.age"))?.as_bytes())?;
-        let item = ensure(dir, &cfg, &record)?;
-        check!(ensure(dir, &cfg, &record)? == item, "retry changed item");
+        let record = borg::create(dir, DEPLOYMENT, &assignment)?;
+        atomic(dir, "creating", digest(&encode(&record)?).as_bytes())?;
+        let (item, _) = escrow::load(dir, vault, DEPLOYMENT, Some(&record))?;
+        check!(
+            escrow::load(dir, vault, DEPLOYMENT, None)?.0 == item,
+            "retry changed item"
+        );
         fs::rename(dir.join("repository"), &repo)?;
         work.close()?;
         item
     };
     // Only the synthetic repository and public identifiers survive the rehearsal.
-    let title = format!("infrastructure/test/{DEPLOYMENT}/borg-v1");
-    let restored = fetch(vault, &title, &item)?;
+    let restored = escrow::parse(&op(&["get", &item], vault, b"")?)?;
     borg::recover(&restored, &repo)?;
     backup.close()?;
     println!("PASS: escrow, retry and independent Borg recovery");

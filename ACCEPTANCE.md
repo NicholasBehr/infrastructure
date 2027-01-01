@@ -5,6 +5,27 @@ machine tests below used the restricted Incus test project, isolated machines
 and synthetic data. Only the explicitly authorized Storage Box exercise used
 hosted backup storage. No production secrets were used.
 
+## Deployment escrow and cross-host recovery
+
+Two separate exercises cover handoff and reconstruction. The local provider
+test moved the inventory owner from `vm` to `peer` with a fresh writer,
+required the old grant to be revoked and drained, simulated a lost receipt,
+then verified the repository ID and complete mock vault item were unchanged.
+It rejected a retired writer, duplicate fields and a plaintext passphrase.
+
+The [paired rehearsal](tests/provision-socket.py) installed a disposable
+source and provisioned without a local age recovery file. The guest upgraded
+to 1.0.1, then backed up to a synthetic Borg server over SSH. The source was
+removed. On a new installation with a different inventory ID the controller
+refused missing and incorrect capture-host arguments before creating recovery
+datasets. With the signed source host selected explicitly, it restored the
+pinned root and one fast volume. The probe and random payload matched and
+the later marker was absent. Both VMs and the temporary ISO were removed.
+
+This run used a local provider and mock vault. The earlier hosted exercise
+below used the previous escrow format. Live native-field readback, SSH agent
+enrollment on macOS and hosted cutover remain separate qualifications.
+
 ## Paired reference offsite recovery
 
 A disposable host upgraded the isolated reference container to 1.0.1.

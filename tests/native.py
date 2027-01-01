@@ -426,7 +426,7 @@ def direct_contract(vm,revision,image,inventory,admin,*options):
 
 def vault_record(name="demo"):
     item=json.loads(run("op","item","get",("c" if name=="demo" else "d")*26,"--vault","v"*26,"--format=json"))
-    return item["fields"][0]["value"].encode()
+    return json.dumps(item).encode()
 
 
 def check_payload(vm,name,hashes,service,online):

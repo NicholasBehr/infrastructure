@@ -116,7 +116,7 @@ impl Policy {
         );
         Ok(())
     }
-    pub fn enable(root: &Path, r: &Recovery) -> Result<()> {
+    pub fn enable(root: &Path, r: &Recovery, writer: &str) -> Result<()> {
         let mut policy = Self::load(root)?;
         let id = &r.deployment;
         check!(
@@ -125,7 +125,7 @@ impl Policy {
         );
         if let Some(w) = policy.0.get(id) {
             check!(
-                !w.revoked && w.public == r.writer_public,
+                !w.revoked && w.public == writer,
                 "revoked or conflicting writer"
             );
             return Ok(());
@@ -133,7 +133,7 @@ impl Policy {
         policy.0.insert(
             id.clone(),
             Writer {
-                public: r.writer_public.clone(),
+                public: writer.to_owned(),
                 revoked: false,
             },
         );

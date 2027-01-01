@@ -20,13 +20,12 @@ def qualify(vm, admin):
     vm.tools(admin)
     paths = run("nix-store", "-qR", admin).decode().splitlines()
     ssh = next(p for p in paths if Path(p, "bin/sshd").is_file())
-    age = next(p for p in paths if Path(p, "bin/age-keygen").is_file())
     vm.push(ROOT / "tests/mock_vault.py", "/root/mock_vault.py")
     plan = {"schema": 1, "id": "vm", "project": "test", "system": "incus",
             "hostname": "localhost", "guests": {"reference-01": {"service": "reference", "protected": ["persist"]}}}
     Path("inventory").write_text(json.dumps({"vm": {"provisioning": plan}}))
     vm.push("inventory", "/root/inventory")
-    prefix = f"cd /root; export PATH={admin}/bin:{ssh}/bin:{age}/bin:$PWD:$PATH; "
+    prefix = f"cd /root; export PATH={admin}/bin:{ssh}/bin:$PWD:$PATH; "
     # Simulate transport only inside this networkless VM. The service image
     # itself never enables OpenSSH. Use a non-password hash for key-only login.
     vm.guest(prefix + f"{sys.executable} -c 'import mock_vault; mock_vault.install()'; " + """
@@ -41,8 +40,7 @@ def qualify(vm, admin):
     cat host.pub >>.ssh/known_hosts
     cp .ssh/id_ed25519.pub /run/test-authorized
     chmod 644 /run/test-authorized
-    age-keygen -o recovery 2>/dev/null
-    infra init state recovery signer --test-vault vvvvvvvvvvvvvvvvvvvvvvvvvv
+    infra init state signer --test-vault vvvvvvvvvvvvvvvvvvvvvvvvvv
     touch ack
     """ + f"""{ssh}/bin/sshd -f /dev/null -h /root/host -o ListenAddress=127.0.0.1 \\
         -o AuthorizedKeysFile=/run/test-authorized -o AllowUsers=admin \\
@@ -66,6 +64,7 @@ def qualify(vm, admin):
     cmd "$pin" > receipt
     cmd "$pin" > retry
     cmp receipt retry
+    test ! -e state/deployments/reference-01/recovery.age
     dir=/var/lib/host-provision/writers/reference-01
     test "$(stat -c %U:%a $dir/writer)" = root:600
     test "$(stat -c %U:%a $dir/binding)" = root:600
@@ -122,7 +121,7 @@ def upgrade(vm, controller, candidate, record, facts):
     vm.guest(f"""grep -q Committed {journal} || {{ journalctl -u infra-reconcile -u incus -n 32 >&2; zfs list -r system/incus >&2; exit 1; }}
     test "$(incus config get local:reference-01 user.infrastructure.version --project test)" = 1.0.1
     incus exec local:reference-01 --project test -T -- /run/current-system/sw/bin/cat /etc/reference-generation | grep -x candidate
-    """)
+    """,read_only=True)
     assert vm.guest("cat " + record, read_only=True) == facts
     committed = vm.guest("cat " + journal, read_only=True)
     assert json.loads(committed)["snapshots"]["persist"] > 0

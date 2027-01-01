@@ -27,7 +27,7 @@ def setup(vm, controller):
     with tarfile.open(fileobj=io.BytesIO(seed)) as archive:
         archive.extractall("provider", filter="data")
     vault = json.loads(vm.guest("cat /root/vault.json", read_only=True))
-    escrow = vault["fields"][0]["value"].encode()
+    escrow = json.dumps(vault).encode()
     probe = vm.guest(f"cat {BASE}/{ID}/placement/probe", read_only=True)
     vm.guest(INSIDE + "dd if=/dev/urandom of=/persist/kept bs=1M count=2 status=none")
     checksum = vm.guest(INSIDE + "sha256sum /persist/kept", read_only=True)
@@ -39,7 +39,7 @@ def permit(vm, escrow, key, account="fixture", prefix=""):
     row, = guest
     assert row["name"] == ID and row["project"] == "test"
     config = row["expanded_config"]
-    body = json.dumps(dict(host="vm", deployment=ID, repository=json.loads(escrow)["repository"],
+    body = json.dumps(dict(host="vm", deployment=ID, repository=next(f["value"] for f in json.loads(escrow)["fields"] if f["label"]=="repository"),
                            uuid=config["volatile.uuid"], image=config["volatile.base_image"],
                            server_key=" ".join(key.split()[:2]), account=account, prefix=prefix))
     signature = vm.guest("ssh-keygen -Y sign -q -n infrastructure-test-reference-backup-v1 -f /root/signer",
@@ -53,7 +53,7 @@ def local_capture(vm, escrow, admin, wrapper):
     ssh = next(Path(p, "bin") for p in paths if Path(p, "bin/sshd").exists())
     borg = next(Path(p, "bin/borg") for p in paths if Path(p, "bin/borg").exists())
     run(ssh/"ssh-keygen", "-qt", "ed25519", "-N", "", "-f", "server")
-    writer = json.loads(escrow)["writer_public"]
+    writer = json.loads(vm.guest(f"cat /var/lib/host-provision/writers/{ID}/peer",read_only=True))["writer"]
     assert writer.startswith("ssh-ed25519 ") and len(writer.split()) == 2
     home = REPO.parents[2].absolute()
     (home/"authorized_keys").write_text(
@@ -111,15 +111,20 @@ def recover(source, iso, plan, admin, proof, receipt):
         pair.add("good")
         pair.add("proof")
     with VM(source).create(iso) as target:
-        target.install(plan)
+        target.install(dict(plan,id="peer",hostname="recovery-peer"))
         assert target.uuid != source.uuid
         target.tools(admin)
         target.push("pair.tar", "/root/pair.tar")
         target.push("witness.pub", "/root/witness.pub")
-        target.guest(f"""cd /root
+        target.guest("""cd /root
         tar xf pair.tar
-        zfs create -o canmount=off -o mountpoint=none system/host/recovery
-        {cli} recovery witness.pub proof reconstruct-reference good vm {image}
+        zfs create -o canmount=off -o mountpoint=none system/host/recovery""")
+        command=f"{cli} recovery witness.pub proof reconstruct-reference good peer {image}"
+        for option in ("", "--from-host wrong"):
+            target.guest(f"cd /root; if {command} {option}; then exit 1; fi",input=escrow)
+        target.guest(f"""cd /root
+        test "$(zfs list -Hr -o name system/host/recovery)" = system/host/recovery
+        {command} --from-host vm
         incus start local:{ID} --project test""", input=escrow)
         target.wait(INSIDE + "systemctl is-active reference.service")
         target.guest(INSIDE + "reference-check verify persist", input=probe)

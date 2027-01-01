@@ -33,11 +33,10 @@ def push(src, dst):
 def setup():
     for key in ("signer", "server", "witness"):
         call("ssh-keygen", "-qt", "ed25519", "-N", "", "-f", key)
-    call("age-keygen", "-o", "disaster", stderr=subprocess.DEVNULL)
     plan = inventory["provisioning"]
     assert service in ("reference","prowlarr") and plan["guests"] == {name: dict(service=service, protected=roles) for name in subjects}
     write("plans", {key:dict(provisioning=item["provisioning"]) for key,item in plans.items()})
-    call("admin","init",root,"disaster","signer","--test-vault","v"*26)
+    call("admin","init",root,"signer","--test-vault","v"*26)
     uid, gid = os.getuid(), os.getgid()
     Path("passwd").write_text(f"fixture:x:{uid}:{gid}::{root}:/run/current-system/sw/bin/bash\n")
     Path("group").write_text(f"fixture:x:{gid}:\n")
@@ -146,7 +145,7 @@ def witness(name):
     assert receipt["phase"] == "cleaned" and receipt["isolated"]
     deployment = root/"deployments"/name
     secret = vault_record(name)
-    record = json.loads(secret)
+    record = {f["label"]:f["value"] for f in json.loads(secret)["fields"]}
     env = dict(os.environ, BORG_BASE_DIR=str(Path("client").absolute()), BORG_PASSPHRASE_FD="0")
     raw = call("borg", "extract", "--stdout", str(deployment/"repository")+"::"+point,
                "recovery.json", env=env, data=record["passphrase"].encode())
