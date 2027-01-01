@@ -99,7 +99,11 @@ policy editor's network and SSH tests to pass. Tests assert behavior,
 they do not enforce denials. Only infrastructure admins should be able
 to initiate TCP 22 to the test tag. Give the test tag no source grants.
 This isolates tailnet connectivity only. Separately restrict public
-ingress and keep the out-of-band console available.
+ingress and keep the out-of-band console available. Both test host
+roles allow inbound UDP 41641 for direct Tailscale traffic. Allow the
+same UDP port in any upstream firewall. Keep public TCP administration
+ports closed. Check the actual path from a peer with `tailscale ping`.
+The first packets can use DERP even when subsequent packets go direct.
 
 Use `https://controlplane.tailscale.com` for hosted Tailscale. Never
 authenticate an untagged personal device first or reuse a production

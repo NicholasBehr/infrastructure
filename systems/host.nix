@@ -78,5 +78,10 @@ in
     isNormalUser = true;
     hashedPassword = "!";
   };
-  services.tailscale.enable = true;
+  # Test hosts accept direct WireGuard traffic. SSH remains tailnet-only.
+  services.tailscale = {
+    enable = true;
+    port = 41641;
+    openFirewall = true;
+  };
 }
