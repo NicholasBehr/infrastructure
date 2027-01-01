@@ -19,3 +19,4 @@ path = "src/main.rs"
 [features]
 fixture = []
 native-test = []
+reference-test = []

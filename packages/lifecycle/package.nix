@@ -8,8 +8,14 @@
   curl,
   fixture ? false,
   nativeTest ? false,
+  referenceTest ? false,
 }:
-assert !(fixture && nativeTest);
+assert
+  lib.count lib.id [
+    fixture
+    nativeTest
+    referenceTest
+  ] <= 1;
 rustPlatform.buildRustPackage (
   (import ../workspace.nix {
     inherit lib;
@@ -31,7 +37,9 @@ rustPlatform.buildRustPackage (
     SSH_KEYGEN = openssh + "/bin/ssh-keygen";
     FLEET_GIT = "${gitMinimal}/bin/git";
     buildFeatures =
-      if nativeTest then
+      if referenceTest then
+        [ "reference-test" ]
+      else if nativeTest then
         [ "native-test" ]
       else if fixture then
         [ "fixture" ]

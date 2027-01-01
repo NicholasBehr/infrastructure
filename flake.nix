@@ -103,6 +103,7 @@
           inventory = pkgs.writeText "lab-inventory.json" (builtins.toJSON self.lib.labInventory);
         };
         lab-planner = pkgs.callPackage ./packages/lifecycle/package.nix { fixture = true; };
+        reference-controller = pkgs.callPackage ./packages/lifecycle/package.nix { referenceTest = true; };
         lab-backup = pkgs.callPackage ./packages/lifecycle/package.nix { nativeTest = true; };
         lab-inspection = lifecycleCheck.inspection;
         lab-incus-check = trialCheck "incus";

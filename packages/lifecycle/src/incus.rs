@@ -481,3 +481,92 @@ impl Plan {
         }
     }
 }
+
+#[cfg(any(feature = "native-test", feature = "reference-test"))]
+impl Scope {
+    // Call only after the first-install claim is durable.
+    pub fn create_reference(&mut self, selected: &Release) -> Result<BTreeMap<String, u64>> {
+        let scope = self;
+        require!(
+            PROJECT == "test" && scope.service == "reference" && scope.uuid.is_empty(),
+            "invalid first placement"
+        );
+        incus(&[
+            "init",
+            &format!("local:{}", selected.image),
+            &scope.target(),
+            "--project",
+            PROJECT,
+            "--no-profiles",
+            "-s",
+            "fast",
+            "-d",
+            &format!("root,size={}MiB", scope.root_mib),
+            "-c",
+            &format!("limits.cpu={}", scope.cpu),
+            "-c",
+            &format!("limits.memory={}MiB", scope.memory_mib),
+            "-c",
+            "boot.autostart=false",
+            "-c",
+            &format!("user.infrastructure.host={}", scope.host),
+            "-c",
+            &format!("user.infrastructure.deployment={}", scope.deployment),
+            "-c",
+            "user.infrastructure.service=reference",
+            "-c",
+            &format!("user.infrastructure.upgrade={}", scope.upgrade),
+            "-c",
+            &format!("user.service.revision={}", selected.revision),
+            "-c",
+            &format!("user.infrastructure.version={}", selected.version),
+        ])?;
+        let rows = list(&["list", "local:", "--project", PROJECT, "--format", "json"])?;
+        let [row] = rows.as_slice() else {
+            return Err("unexpected placement inventory".into());
+        };
+        require!(
+            row["name"] == scope.instance && row["status"] == "Stopped",
+            "unexpected initial instance"
+        );
+        scope.uuid = row["expanded_config"]["volatile.uuid"]
+            .as_str()
+            .ok_or("missing initial UUID")?
+            .into();
+        let mut guids = BTreeMap::new();
+        for role in ["persist", "data"] {
+            if !scope.volumes.contains_key(role) {
+                continue;
+            }
+            let disk = &scope.volumes[role];
+            incus(&[
+                "storage",
+                "volume",
+                "create",
+                &format!("local:{}", disk.pool),
+                &scope.source(role),
+                &format!("size={}MiB", disk.size_mib),
+                "security.shifted=true",
+                "--project",
+                PROJECT,
+            ])?;
+            incus(&[
+                "config",
+                "device",
+                "add",
+                &scope.target(),
+                role,
+                "disk",
+                &format!("pool={}", disk.pool),
+                &format!("source={}", scope.source(role)),
+                &format!("path=/{role}"),
+                "--project",
+                PROJECT,
+            ])?;
+            let (_, guid) = scope.dataset_identifier(role)?;
+            scope.volumes.get_mut(role).ok_or("unknown role")?.guid = guid;
+            guids.insert(role.to_string(), guid);
+        }
+        Ok(guids)
+    }
+}

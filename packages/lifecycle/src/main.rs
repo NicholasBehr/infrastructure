@@ -28,6 +28,13 @@ mod fleet;
 #[cfg(feature = "native-test")]
 mod host;
 mod incus;
+#[cfg(feature = "reference-test")]
+mod reference;
+#[cfg(all(
+    feature = "reference-test",
+    any(feature = "native-test", feature = "fixture")
+))]
+compile_error!("reference controller must run alone");
 #[cfg(feature = "native-test")]
 mod placement;
 mod selection;
@@ -38,7 +45,7 @@ use selection::Gate;
 // Project selection is compiled in. Never accept it from an operator flag.
 #[cfg(all(feature = "native-test", feature = "fixture"))]
 compile_error!("native and simulated fixtures cannot be combined");
-const PROJECT: &str = if cfg!(feature = "native-test") {
+const PROJECT: &str = if cfg!(any(feature = "native-test", feature = "reference-test")) {
     "test"
 } else {
     "prod"
@@ -323,11 +330,19 @@ fn lab_host() -> Result<(&'static str, &'static str)> {
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let words: Vec<_> = args.iter().map(String::as_str).collect();
+    #[cfg(feature = "reference-test")]
+    if words == ["check-cache"] {
+        return reference::check_cache();
+    }
     #[cfg(not(feature = "fixture"))]
     require!(
         fs::metadata("/proc/self")?.uid() == 0,
         "host administrator required"
     );
+    #[cfg(feature = "reference-test")]
+    if cfg!(feature = "reference-test") {
+        return reference::run(&words);
+    }
     #[cfg(feature = "native-test")]
     if matches!(words.as_slice(), ["host-stage", ..] | ["host-confirm"]) {
         return host::run(&words);

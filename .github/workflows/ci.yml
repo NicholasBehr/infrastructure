@@ -115,6 +115,7 @@ jobs:
           cd "$RUNNER_TEMP/source"
           package=$(nix build --no-link --print-out-paths --no-update-lock-file --max-jobs 1 --cores 1 path:.#provision)
           variant=$(nix build --no-link --print-out-paths --no-update-lock-file path:.#lab-backup)
+          nix build --no-link --no-update-lock-file path:.#reference-controller
           python3 tests/cache.py "$package" "$variant"
       - id: plan
         name: Select changed artifacts and check service versions

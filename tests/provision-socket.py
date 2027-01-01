@@ -23,7 +23,7 @@ def qualify(vm, admin):
     age = next(p for p in paths if Path(p, "bin/age-keygen").is_file())
     vm.push(ROOT / "tests/mock_vault.py", "/root/mock_vault.py")
     plan = {"schema": 1, "id": "vm", "project": "test", "system": "incus",
-            "hostname": "localhost", "guests": {"demo": {"service": "reference", "protected": ["persist"]}}}
+            "hostname": "localhost", "guests": {"reference-01": {"service": "reference", "protected": ["persist"]}}}
     Path("inventory").write_text(json.dumps({"vm": {"provisioning": plan}}))
     vm.push("inventory", "/root/inventory")
     prefix = f"cd /root; export PATH={admin}/bin:{ssh}/bin:{age}/bin:$PWD:$PATH; "
@@ -51,7 +51,7 @@ def qualify(vm, admin):
     """)
     print("loopback SSH and unprivileged account verified", flush=True)
     vm.guest(prefix + """
-    cmd() { infra provision-ssh state inventory signer vm demo "$1"; }
+    cmd() { infra provision-ssh state inventory signer vm reference-01 "$1"; }
     pin=$(sha256sum /var/lib/host-provision/keys/reader.pub | cut -d' ' -f1)
     if cmd "$pin"; then exit 1; fi
     printf 'PAIR\\n' | script -qec 'provision trust <wrong.pub' /dev/null >/dev/null
@@ -61,12 +61,12 @@ def qualify(vm, admin):
     rm /etc/infrastructure/backup-admin.pub
     printf 'PAIR\\n' | script -qec 'provision trust <signer.pub' /dev/null >/dev/null
     if cmd "$(printf '%064d' 0)"; then exit 1; fi
-    test ! -e /var/lib/host-provision/writers/demo
+    test ! -e /var/lib/host-provision/writers/reference-01
     test ! -e vault.json
     cmd "$pin" > receipt
     cmd "$pin" > retry
     cmp receipt retry
-    dir=/var/lib/host-provision/writers/demo
+    dir=/var/lib/host-provision/writers/reference-01
     test "$(stat -c %U:%a $dir/writer)" = root:600
     test "$(stat -c %U:%a $dir/binding)" = root:600
     for file in writer binding; do
@@ -78,12 +78,62 @@ def qualify(vm, admin):
     print("untrusted signer, wrong pin, private writer, receipt and retry passed", flush=True)
 
 
+def placement(vm, controller, receipt):
+    image = json.loads(receipt.read_bytes())
+    manifest = ROOT / "packages/lifecycle/src/reference.json"
+    plan = json.loads(manifest.read_bytes())
+    assert image["incusFingerprint"] == plan["release"]["image"]
+    vm.push(controller / "bin/lifecycle", "/root/controller")
+    vm.push(manifest, "/root/plan")
+    for name in ("metadata.tar.xz", "rootfs.tar.xz"):
+        vm.push(Path(image["artifact"]) / name, "/root/" + name)
+    receipt = json.loads(vm.guest("cat /root/receipt", read_only=True))
+    pin = vm.guest("sha256sum /var/lib/host-provision/keys/reader.pub", read_only=True).split()[0].decode()
+    intent = json.dumps(["vm", pin, receipt["repository"], receipt["writer"]], separators=(",", ":"))[:-1] + "," + manifest.read_text() + "]"
+    vm.guest("cd /root; chmod 700 controller; cat > intent", input=intent.encode())
+    vm.guest("""cd /root
+    ssh-keygen -Y sign -f wrong -n infrastructure-test-first-install-v1 < intent > bad
+    if ./controller install < bad; then exit 1; fi
+    test ! -e /var/lib/infrastructure-lifecycle/controller
+    ssh-keygen -Y sign -f signer -n infrastructure-test-first-install-v1 < intent > sig
+    cp metadata.tar.xz original
+    echo damaged >metadata.tar.xz
+    ./controller install < sig
+    """)
+    base = "/var/lib/infrastructure-lifecycle"
+    record = base + "/reference-01/placement/identity.json"
+    vm.wait("systemctl is-failed infra-reconcile.service")
+    vm.guest(f"""test ! -e {record}
+    test -z "$(incus list local: --project test -c n --format csv)"
+    cp /root/original {base}/reference/metadata.tar.xz
+    systemctl reset-failed infra-reconcile.service
+    systemctl start infra-reconcile.service || {{ journalctl -u infra-reconcile -n 20 >&2; exit 1; }}""")
+    facts = vm.guest("cat " + record, read_only=True)
+    vm.guest("systemctl start infra-reconcile.service")
+    assert vm.guest("cat " + record, read_only=True) == facts
+    print("rejected wrong signature and damaged image, placed and verified isolated reference", flush=True)
+    assert vm.inspect() == "Running"
+    vm.outer("restart", vm.vm, "--timeout", "120")
+    vm.wait("systemctl is-active infra-reconcile.timer && incus exec local:reference-01 --project test -T -- /run/current-system/sw/bin/systemctl is-active reference.service")
+    vm.guest("systemctl start infra-reconcile.service")
+    assert vm.guest("cat " + record, read_only=True) == facts
+    vm.guest(f"""systemctl stop infra-reconcile.timer
+    incus stop local:reference-01 --project test
+    mv {record} /root/previous
+    if {base}/controller reconcile; then exit 1; fi
+    test ! -e {record}""")
+    print("reboot preserved identity and persistence, refused incomplete placement", flush=True)
+
+
 if __name__ == "__main__":
     iso = build("incus-iso") / "iso/incus-installer.iso"
     plan = json.loads((build("checks.x86_64-linux.install") / "single.json").read_bytes())
     admin = build("admin")
+    controller = build("reference-controller")
+    receipt = build("checks.x86_64-linux.artifact-reference")
     with tempfile.TemporaryDirectory() as tmp:
         os.chdir(tmp)
         with VM().create(iso) as vm:
             vm.install(plan)
             qualify(vm, admin)
+            placement(vm, controller, receipt)

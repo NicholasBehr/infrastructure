@@ -119,7 +119,7 @@ pub(crate) fn stage(
     // Workers sharing a release must observe the first import before
     // deciding to fetch the same bytes. Different fingerprints stay independent.
     require!(hex(&release.image, 64), "invalid fingerprint");
-    let import = File::options()
+    let import_lock = File::options()
         .create(true)
         .truncate(false)
         .write(true)
@@ -128,7 +128,7 @@ pub(crate) fn stage(
                 .join("run/infrastructure-lifecycle")
                 .join(format!("{}.import", release.image)),
         )?;
-    import.lock()?;
+    import_lock.lock()?;
     let pull = distribution::enabled()?;
     let keys = root().join("etc/infrastructure/lifecycle");
     let pending = tempfile::tempdir_in(&keys)?;
@@ -162,24 +162,7 @@ pub(crate) fn stage(
         }
         File::open(&keys)?.sync_all()?;
     }
-    let present = || -> Result<bool> {
-        Ok(list(&[
-            "image",
-            "list",
-            "local:",
-            "--project",
-            PROJECT,
-            "--format",
-            "json",
-        ])?
-        .iter()
-        .any(|i| {
-            i["fingerprint"] == release.image
-                && i["type"] == "container"
-                && i["auto_update"] == false
-        }))
-    };
-    if present()? {
+    if present(release)? {
         return Ok(());
     }
     let dir = root()
@@ -199,14 +182,41 @@ pub(crate) fn stage(
     } else {
         dir
     };
+    import(
+        &dir,
+        release,
+        receipt.metadata_sha256,
+        receipt.rootfs_sha256,
+    )
+}
+#[cfg(any(feature = "native-test", feature = "reference-test"))]
+pub(crate) fn present(release: &Release) -> Result<bool> {
+    Ok(list(&[
+        "image",
+        "list",
+        "local:",
+        "--project",
+        PROJECT,
+        "--format",
+        "json",
+    ])?
+    .iter()
+    .any(|i| {
+        i["fingerprint"] == release.image && i["type"] == "container" && i["auto_update"] == false
+    }))
+}
+#[cfg(any(feature = "native-test", feature = "reference-test"))]
+pub(crate) fn verify_parts(
+    dir: &Path,
+    release: &Release,
+    metadata: String,
+    rootfs: String,
+) -> Result<()> {
     let meta = dir.join("metadata.tar.xz");
     let data = dir.join("rootfs.tar.xz");
     let mut fingerprint = Sha256::new();
     let mut buf = [0u8; 65536];
-    for (path, digest) in [
-        (&meta, receipt.metadata_sha256),
-        (&data, receipt.rootfs_sha256),
-    ] {
+    for (path, digest) in [(&meta, metadata), (&data, rootfs)] {
         require!(
             path.symlink_metadata()?.is_file(),
             "expected regular artifact"
@@ -230,6 +240,19 @@ pub(crate) fn stage(
         format!("{:x}", fingerprint.finalize()) == release.image,
         "artifact fingerprint mismatch"
     );
+    Ok(())
+}
+
+#[cfg(any(feature = "native-test", feature = "reference-test"))]
+pub(crate) fn import(
+    dir: &Path,
+    release: &Release,
+    metadata: String,
+    rootfs: String,
+) -> Result<()> {
+    verify_parts(dir, release, metadata, rootfs)?;
+    let meta = dir.join("metadata.tar.xz");
+    let data = dir.join("rootfs.tar.xz");
     incus(&[
         "image",
         "import",
@@ -239,6 +262,6 @@ pub(crate) fn stage(
         "--project",
         PROJECT,
     ])?;
-    require!(present()?, "image import not confirmed");
+    require!(present(release)?, "image import not confirmed");
     Ok(())
 }

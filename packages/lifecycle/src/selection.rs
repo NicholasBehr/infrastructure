@@ -1,6 +1,6 @@
 // Selection constrains an independently authorized plan. It never grants execution.
 use super::*;
-mod build;
+pub(super) mod build;
 #[cfg(feature = "native-test")]
 pub(super) use build::stage;
 

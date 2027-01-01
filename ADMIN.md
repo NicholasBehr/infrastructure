@@ -507,3 +507,58 @@ client, Borg, OpenSSH and age. It creates a disposable local repository,
 synthetic escrow and witness keys. The `bundle` directory contains plaintext
 test escrow. Keep it private. Supply `witness.pub` independently, and remove
 all scratch material after the drill.
+
+## First offline reference placement
+
+Only use this qualification on a clean disposable Incus test installation.
+The installed host already has the provisioning socket and a dormant
+`infra-reconcile.timer`. The `reference-controller` package is the lifecycle
+executor compiled for one isolated initial deployment. It has no command for
+online activation, host upgrades, guest replacement, or production. It uses
+the existing lifecycle and backup locks, Incus checks and image importer.
+The signed intent permits starting the same isolated guest again after reboot.
+Stop the timer and wait for the service to finish before maintenance.
+
+The desired resources and release live in [reference.json](packages/lifecycle/src/reference.json).
+The operator verifies the controller transfer by SHA-256 over an independent
+channel, then uses the paired Mac signer to authorize this exact plan for one
+installation and one provisioned writer. The paired signer cannot change the
+image or resources embedded in the controller. This is a pinned bootstrap
+experiment. It neither polls GitHub for fleet updates nor authorizes network
+release. The Mac's Borg repository still contains only the enrollment probe.
+
+Build `path:.#reference-controller` and use `bin/lifecycle check-cache` for
+an explicit hosted read of the existing public fixture. The transfer consists
+of `bin/lifecycle` renamed to `controller` and the byte-exact `reference.json`.
+The console compares the transfer digest again on a root-owned copy before
+extracting into a new private directory. Never execute an admin-writable file.
+
+On the Mac, supply HOST_ID and INSTALLATION_PIN from pairing and REPO_ID
+and WRITER_ID from the public receipt. Sign the following byte sequence.
+Do not reformat the JSON or strip its trailing newline.
+
+```sh
+{
+  printf '["%s","%s","%s","%s",' "$HOST_ID" "$INSTALLATION_PIN" "$REPO_ID" "$WRITER_ID"
+  cat reference.json
+  printf ']'
+} | ssh-keygen -Y sign -f signer -n infrastructure-test-first-install-v1 > intent.sig
+```
+
+Transfer only the archive and detached signature through the admin account.
+From the trusted console in the verified extraction directory run
+`runuser -u admin cat ~admin/intent.sig | ./controller install` once.
+The existing timer reconciles every 30 seconds. Review
+`journalctl -u infra-reconcile -n 20` and
+`incus list local: --project test`. Expect a running container with no NIC,
+an exclusive filesystem on fast, a stable instance UUID and ZFS GUID,
+and a successful reference check. Do not remove a placement claim to retry.
+A partial claim, missing guest after placement or identity mismatch requires
+inspection. Never discard a volume to make the first-install checks pass.
+
+The controller uses a temporary separate Nix store with only the pinned
+test cache key, no builders and mandatory signatures. It checks both archive
+hashes and the combined Incus fingerprint. The networkless VM rehearsal
+supplies the same two archives locally and exercises the same importer.
+Run `python3 -B tests/provision-socket.py` to qualify the path using the
+restricted test remote, synthetic keys, loopback SSH and the mock vault.
