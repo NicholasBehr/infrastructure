@@ -380,22 +380,33 @@ def capture_guest(vm,runner,wrapper,controller=False):
     return capture
 
 
-def restore_guest(vm,admin,image,service):
-    # Only the witnessed recovery pair enters this fresh installation.
-    vm.push("witness.pub","/run/witness.pub")
-    vm.guest("zfs create -o canmount=off -o mountpoint=none system/host/recovery; mkdir -m700 /run/recovery")
+def suffix(name):
+    assert name in ("demo","second")
+    return "" if name=="demo" else "-second"
+
+
+def evidence(stage,name):
+    return Path(stage+"-stage"+suffix(name))
+
+
+def restore_guest(vm,admin,image,name):
+    folder=evidence("source",name)
+    secret=vault_record(name)
+    run("admin","recovery","witness.pub",folder/"proof","stage",
+        f"provider/deployments/{name}/repository",folder/"good",input=secret)
+    (folder/"escrow").write_bytes(secret)
     with tarfile.open("pair.tar","w") as archive:
-        archive.add("source-stage/good",arcname="good")
-        archive.add("source-stage/proof",arcname="proof")
+        archive.add(folder/"good",arcname="good")
+        archive.add(folder/"proof",arcname="proof")
     vm.push("pair.tar","/run/pair.tar")
-    vm.guest("cd /run/recovery; tar xf /run/pair.tar; "
-             f"{admin}/bin/admin recovery /run/witness.pub proof reconstruct-reference good vm {image}",
-             input=Path("source-stage/escrow").read_bytes())
-    vm.guest("incus start local:demo --project test")
-    vm.wait(INSIDE+f"systemctl is-active {service}.service")
-    if service=="reference":
-        vm.guest(INSIDE+"reference-check verify data",input=Path("credential").read_bytes())
-    vm.guest(INSIDE+"test ! -e /persist/after-capture")
+    vm.guest(f"""
+        mkdir -m700 /run/recovery/{name}
+        cd /run/recovery/{name}
+        tar xf /run/pair.tar
+        rm /run/pair.tar
+        {admin}/bin/admin recovery /run/witness.pub proof reconstruct-reference good vm {image}
+        rm -r good proof
+    """,input=secret)
 
 
 def direct_contract(vm,revision,image,inventory,admin,*options):
@@ -407,8 +418,8 @@ def direct_contract(vm,revision,image,inventory,admin,*options):
     return invoke
 
 
-def vault_record():
-    item=json.loads(run("op","item","get","c"*26,"--vault","v"*26,"--format=json"))
+def vault_record(name="demo"):
+    item=json.loads(run("op","item","get",("c" if name=="demo" else "d")*26,"--vault","v"*26,"--format=json"))
     return item["fields"][0]["value"].encode()
 
 
@@ -418,6 +429,24 @@ def recovery(iso,plan,inventory,host,admin,runner,receipt,wrapper,candidate=None
     service=plan["runtime"]["guests"]["demo"]["service"]
     assert service==image["target"]==("prowlarr" if candidate else "reference")
     revision=run("git","-C",ROOT,"rev-parse","HEAD^" if candidate else "HEAD").decode().strip()
+    specs=plan["runtime"]["guests"]
+    names=sorted(specs)
+    if len(names)>1:
+        assert names==["demo","second"] and service=="reference"
+        Path("multi").touch()
+    def verify(vm,name,online):
+        inside=INSIDE.replace("local:demo","local:"+name)
+        vm.wait(inside+f"systemctl is-active {service}.service")
+        assert vm.guest(HASH.replace("local:demo","local:"+name),read_only=True)==hashes[name]
+        vm.guest(inside+"test ! -e /persist/after-capture",read_only=True)
+        vm.guest(inside+"test "+("" if online else "! ")+"-e /sys/class/net/eth0",read_only=True)
+        if candidate:
+            assert canary_state(vm)==expected
+        elif online:
+            assert vm.guest(inside+"cat /persist/reference-token",read_only=True)==Path("credential"+suffix(name)).read_bytes()
+            assert vm.guest(inside+"cat /data/reference-ready",read_only=True)==b"reference-v1"
+        else:
+            vm.guest(inside+"reference-check verify data",input=Path("credential"+suffix(name)).read_bytes())
     source=VM()
     for machine in (source,VM(source)):
         with machine.create(iso) as vm:
@@ -425,54 +454,60 @@ def recovery(iso,plan,inventory,host,admin,runner,receipt,wrapper,candidate=None
             contract=direct_contract(vm,revision,image,inventory,admin,"--release-drill")
             vm.tools(runner)
             if vm is source:
-                hashes=vm.demo(image,plan["runtime"]["guests"]["demo"])
+                hashes={name:vm.demo(image,specs[name]) for name in names}
+                assert len(set(hashes.values()))==len(names)
                 if candidate:
                     expected=canary_state(vm,populate=True)
             else:
                 assert vm.uuid!=source.uuid
-                # Re-stage after destruction from Borg with the independent vault record.
-                folder=Path("source-stage")
-                secret=vault_record()
-                run("admin","recovery","witness.pub",folder/"proof","stage",
-                    "provider/deployments/demo/repository",folder/"good",input=secret)
-                (folder/"escrow").write_bytes(secret)
-                restore_guest(vm,admin,image["incusFingerprint"],service)
-                if candidate:
-                    assert canary_state(vm)==expected
-                assert vm.guest(HASH,read_only=True)==hashes
-                print("reconstructed the witnessed image and both volumes on a fresh host",flush=True)
+                vm.push("witness.pub","/run/witness.pub")
+                vm.guest("zfs create -o canmount=off -o mountpoint=none system/host/recovery; mkdir -m700 /run/recovery")
+                if len(names)>1:
+                    for name,other in zip(names,reversed(names),strict=True):
+                        mismatch=subprocess.run(["admin","recovery","witness.pub",evidence("source",name)/"proof","plan"],
+                            input=vault_record(other),capture_output=True,timeout=30)
+                        assert mismatch.returncode and b"mismatched recovery identity" in mismatch.stderr
+                    print("cross-deployment escrow records rejected",flush=True)
+                for name in names:
+                    restore_guest(vm,admin,image["incusFingerprint"],name)
+                for name in names:
+                    vm.guest(f"incus start local:{name} --project test")
+                    verify(vm,name,False)
+                print("verified reconstructed images, credentials and data offline",names,flush=True)
             contract("bind")
             if vm is source:
                 doc,enroll,publish,original=publish_source(vm,inventory,host,admin,runner,receipt,None,revision,None)
             else:
                 installation=hashlib.sha256(vm.guest("cat /var/lib/host-provision/keys/reader.pub",read_only=True)).hexdigest()
                 assert original!=installation
-                writer=Path("target.fingerprint").read_text()
+                writers={name:Path("target"+suffix(name)+".fingerprint").read_text() for name in names}
+                assert len(set(writers.values()))==len(names)
+                bindings=json.loads(Path("target.bindings").read_bytes())["deployments"]
                 with contextlib.chdir("fleet"):
-                    for subject in ("vm","demo"):
-                        doc["enrollments"][subject]=enroll(subject,"2",writer_id=writer,installation_id=installation)
+                    doc["enrollments"]["vm"]=enroll("vm","2",installation_id=installation)
+                    for item in bindings:
+                        name=item["deployment"]
+                        doc["enrollments"][name]=enroll(name,"2",writer_id=writers[name],
+                            repo_id=item["repository_id"],installation_id=installation)
                     deliver_fleet(vm,runner,publish,installation,pair=True)
             capture=capture_guest(vm,runner,wrapper)
             contract("witness")
             if vm is source:
-                vm.guest(INSIDE+"touch /persist/after-capture")
-                # Prohibit the restore from reusing the pre-loss staged copy.
                 import shutil
-                shutil.rmtree("source-stage/good")
-                Path("source-stage/escrow").unlink()
+                for name in names:
+                    vm.guest(INSIDE.replace("local:demo","local:"+name)+"touch /persist/after-capture")
+                    folder=evidence("source",name)
+                    shutil.rmtree(folder/"good")
+                    (folder/"escrow").unlink()
                 loss=time.monotonic()
                 continue
             vm.guest('systemctl stop tailscaled.service; test "$(ls /sys/class/net)" = lo; '
                      "incus network create local:br0 --project test ipv4.address=none ipv6.address=none")
             contract("approve-release","--runner",runner+"/bin/lifecycle")
-            vm.wait(INSIDE+f"systemctl is-active {service}.service")
-            assert vm.guest(HASH,read_only=True)==hashes
+            for name in names:
+                verify(vm,name,True)
             if candidate:
-                assert canary_state(vm)==expected
                 upgrade_canary(vm,capture,candidate,doc,publish,expected)
-            else:
-                assert vm.guest(INSIDE+"cat /persist/reference-token",read_only=True)==Path("credential").read_bytes()
-            vm.guest(INSIDE+"test -e /sys/class/net/eth0")
             print("seconds from source teardown through final checks",round(time.monotonic()-loss,1),flush=True)
             print("verified replacement capture, writer rotation, fenced release and persistent identity",flush=True)
 
@@ -758,7 +793,7 @@ if __name__ == "__main__":
         import mock_vault
         mock_vault.install()
         Path("ack").touch()
-        if scenario in ("canary","recovery"):
+        if scenario in ("canary","recovery","multi-recovery"):
             recovery(iso,plan,inventory,host,*tools)
         else:
             with VM().create(iso) as vm:

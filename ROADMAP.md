@@ -95,8 +95,11 @@ requirements. At this stage only the test reference workload was eligible for mu
 
 Extend the simulated 6.5 check with `native multi`. Require independent
 upgrades, observed contention on one writer slot and fallback and promotion
-with both reference deployments on the same disposable host. Multi-guest
-disaster reconstruction, aggregate provider capacity, hardware, production
+with both reference deployments on the same disposable host.
+
+The [two-guest recovery trial](ACCEPTANCE.md#two-guest-disaster-recovery)
+uses `native multi-recovery` to restore both deployments after deleting the
+source host. Aggregate provider capacity across hosts, hardware, production
 signing and live enrollment still need separate qualification.
 
 ## Signed fleet transition

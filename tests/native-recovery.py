@@ -8,6 +8,8 @@ import re
 import subprocess
 import time
 
+from native import evidence, suffix, vault_record
+
 
 def call(*args, data=None, **kwargs):
     if args[0]=="incus" and args[1] in ("list","exec","file","storage"):
@@ -20,8 +22,8 @@ def write(path, obj):
     Path(path).write_text(json.dumps(obj))
 
 
-def guest(*args):
-    return call("incus", "exec", vm, "--project", "test", "--", *args).decode().strip()
+def guest(*args,read_only=False):
+    return call("incus", "exec", vm, "--project", "test", "--", *args,read_only=read_only).decode().strip()
 
 
 def push(src, dst):
@@ -75,7 +77,7 @@ def bind():
 
 
 def bind_one(directory,admin,name):
-    suffix="" if name=="demo" else "-second"
+    tag=suffix(name)
     pin=guest(admin,"direct-init",directory,"vm",name,"/etc/infrastructure/backup-admin.pub")
     assert re.fullmatch("[0-9a-f]{64}",pin)
     peer=Path(stage)/name
@@ -84,9 +86,9 @@ def bind_one(directory,admin,name):
                                    "/run/current-system/sw/bin/cat",directory+"/"+name+"/peer"))
     cmd=["admin","direct-session",root,"plans","signer","vm",name,stage,pin]
     if stage=="target":
-        assert Path("source-stage/good/VERIFIED").is_file()
+        assert (evidence("source",name)/"good/VERIFIED").is_file()
         call("admin","revoke-writer",root,"signer",name)
-        cmd+=["--replace-revoked",Path("source.fingerprint").read_text()]
+        cmd+=["--replace-revoked",Path("source"+tag+".fingerprint").read_text()]
     # The controller relays the signed message only over the private Incus channel.
     with subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE) as sender:
         try:
@@ -103,10 +105,10 @@ def bind_one(directory,admin,name):
                 sender.kill()
     assert not (root/"deployments"/name/"writer.age").exists()
     assert not any((root/"hosts").iterdir())
-    Path(stage+suffix+".fingerprint").write_text(receipt["writer"])
+    Path(stage+tag+".fingerprint").write_text(receipt["writer"])
     if stage=="target":
-        assert receipt["writer"]!=Path("source.fingerprint").read_text()
-        Path("rotated").touch()
+        assert receipt["writer"]!=Path("source"+tag+".fingerprint").read_text()
+        Path("rotated"+tag).touch()
     repository_id=receipt["repository"]
     incus = "/run/current-system/sw/bin/incus"
     policy = inventory["runtime"]["guests"][name]["upgrade"]
@@ -119,9 +121,9 @@ def bind_one(directory,admin,name):
         uuid, guids = "", {}
     else:
         guest(incus, "config", "set", "local:"+name, "--project", "test", *settings)
-        uuid = guest(incus, "config", "get", "local:"+name, "volatile.uuid", "--project", "test")
+        uuid = guest(incus, "config", "get", "local:"+name, "volatile.uuid", "--project", "test",read_only=True)
         guids = {r: int(guest("/run/current-system/sw/bin/zfs", "get", "-Hp", "-o", "value",
-                             "guid", f"system/incus/{p}/custom/test_{name}-{r}"))
+                             "guid", f"system/incus/{p}/custom/test_{name}-{r}",read_only=True))
                  for r,p in (("persist","fast"), ("data","bulk"))}
     scope = dict(deployment=name, uuid=uuid, network="br0", service_id=("a" if name=="demo" else "b")*32,
                  repository_id=repository_id, guids=guids)
@@ -132,18 +134,17 @@ def bind_one(directory,admin,name):
     return scope
 
 
-def witness():
+def witness(name):
     def inspect(file):
         return json.loads(guest("/run/current-system/sw/bin/cat",
                                 "/var/lib/incus-backup/journals/"+file))
-    point = inspect("demo.latest")
+    point = inspect(name+".latest")
     if not re.fullmatch(r"backup-guests-[0-9]+-[0-9]+", point):
         raise ValueError("invalid point")
-    receipt = inspect(f"test-demo-{point}/state.json")
+    receipt = inspect(f"test-{name}-{point}/state.json")
     assert receipt["phase"] == "cleaned" and receipt["isolated"]
-    deployment = root/"deployments/demo"
-    from native import vault_record
-    secret = vault_record()
+    deployment = root/"deployments"/name
+    secret = vault_record(name)
     record = json.loads(secret)
     env = dict(os.environ, BORG_BASE_DIR=str(Path("client").absolute()), BORG_PASSPHRASE_FD="0")
     raw = call("borg", "extract", "--stdout", str(deployment/"repository")+"::"+point,
@@ -156,7 +157,7 @@ def witness():
     assert sorted(manifest["sha256"]) == sorted(r+".zfs" for r in roles)
     signature = call("ssh-keygen", "-Y", "sign", "-n", "infrastructure-test-recovery-v1",
                      "-f", "witness", data=raw)
-    out = Path(stage+"-stage")
+    out = evidence(stage,name)
     out.mkdir()
     write(out/"machine", identity)
     write(out/"proof", dict(body=raw.decode(), signature=signature.decode()))
@@ -208,21 +209,79 @@ def approve_release():
     disks = json.loads(call("incus","storage","volume","list","lab-test:fast",
                             "--project","test","--format=json"))
     assert all(disk["name"] != source["name"] for disk in disks)
-    assert json.loads(Path("target-stage/machine").read_bytes()) == identity
+    assert re.fullmatch(r"/nix/store/[a-z0-9]{32}-lifecycle-[0-9.]+/bin/lifecycle", args.runner)
+    controller=str(Path(args.runner).with_name("infra-host"))
+    # Pin the same independent witness used for the original restore before
+    # delivering the permit. A reconstructed root alone is never releasable.
+    guest("/run/current-system/sw/bin/cp","/run/witness.pub","/etc/infrastructure/fence-witness.pub")
+    denied=guest("/run/current-system/sw/bin/bash","-euc",
+                 'if "$1" reconcile; then exit 1; fi', "test", controller)
+    def fenced():
+        for subject in subjects:
+            guest("/run/current-system/sw/bin/incus","exec","local:"+subject,"--project","test","-T","--",
+                  "/run/current-system/sw/bin/test","!","-e","/sys/class/net/eth0",read_only=True)
+    def refused(output):
+        plans=json.loads(output)["guests"]
+        assert all(plans[k]["plan"]["action"]=="review" for k in subjects)
+        fenced()
+    refused(denied)
+    permits={subject:permit(subject,source) for subject in subjects}
+    def deliver(order):
+        for subject,owner in zip(subjects,order,strict=True):
+            for file in permits[owner][0]:
+                push(file,"/etc/infrastructure/"+subject+file.removeprefix(owner))
+    if len(subjects)>1:
+        deliver(reversed(subjects))
+        refused(guest("/run/current-system/sw/bin/bash","-euc",
+                      'if "$1" reconcile; then exit 1; fi', "test", controller))
+        print("cross-deployment release permits rejected",flush=True)
+    deliver(subjects)
+    print("verified previous VM and disk absent, writers replaced and recovery points intact",flush=True)
+    # Loss of the mirror must block even a valid dual-signed release.
+    guest("/run/current-system/sw/bin/bash","-euc", """
+        export PATH=/run/current-system/sw/bin
+        cd /var/lib/host-provision/fleet
+        mv remote /run/unavailable
+        trap 'mv /run/unavailable remote' EXIT
+        if "$1" reconcile; then exit 1; fi
+    """, "test", controller)
+    fenced()
+    def plans(*opts):
+        return json.loads(guest(controller,"reconcile",*opts))["guests"]
+    preview=plans("--dry-run")
+    for subject,(_,origin,_,_) in permits.items():
+        assert preview[subject]["plan"]==dict(action="release-recovery",origin=origin)
+    results=plans()
+    final=plans("--dry-run")
+    for subject,(_,_,path,point) in permits.items():
+        result=results[subject]
+        assert result["plan"]==preview[subject]["plan"] and result["outcome"]=="released",result
+        assert final[subject]["plan"]["action"]=="current"
+        record=json.loads(guest("/run/current-system/sw/bin/cat",path.replace("/state.json","/release.json")))
+        assert record["phase"]=="online" and record["point"]==point
+    print("verified host-driven recovery release, missing authorization and missing mirror gates")
+
+
+def permit(subject,source):
+    assert Path("rotated"+suffix(subject)).is_file()
+    for side, machine_id in (("source",source),("target",identity)):
+        assert json.loads((evidence(side,subject)/"machine").read_bytes())==machine_id
     for side in ("source", "target"):
-        folder = Path(side+"-stage")
+        folder = evidence(side,subject)
         call("admin","recovery","witness.pub",folder/"proof","verify",folder/"good",
              data=(folder/"escrow").read_bytes())
-    original = json.loads(Path("source-stage/proof").read_bytes())
+    original = json.loads((evidence("source",subject)/"proof").read_bytes())
     prior = json.loads(original["body"])
-    current = json.loads(Path("target-stage/proof").read_bytes())["body"].encode()
+    current = json.loads((evidence("target",subject)/"proof").read_bytes())["body"].encode()
     for side, manifest in (("source", prior), ("target", json.loads(current))):
-        binding, = json.loads(Path(side+".bindings").read_bytes())["deployments"]
+        bindings=json.loads(Path(side+".bindings").read_bytes())["deployments"]
+        binding, = [item for item in bindings if item["deployment"]==subject]
+        assert manifest["scope"]["deployment"]==subject
         assert binding["network"] == "br0" and binding["uuid"] == manifest["scope"]["uuid"]
         assert binding["repository_id"] == manifest["scope"]["repository_id"]
     point = json.loads(current)["recovery_point"]
     assert re.fullmatch(r"backup-guests-[0-9]+-[0-9]+", point)
-    path = f"/var/lib/incus-backup/journals/test-demo-{point}/state.json"
+    path = f"/var/lib/incus-backup/journals/test-{subject}-{point}/state.json"
     receipt = call("incus","exec",vm,"--project","test","-T","--","/run/current-system/sw/bin/cat",path)
     state = json.loads(receipt)
     assert state["manifest_sha256"] == hashlib.sha256(current).hexdigest()
@@ -233,50 +292,20 @@ def approve_release():
     keys={hashlib.sha256(" ".join(line.split()[-3:-1]).encode()).hexdigest()
           for line in policy.splitlines() if line.startswith("restrict,")}
     for side in ("source","target"):
-        fingerprint=Path(side+".fingerprint").read_text()
+        fingerprint=Path(side+suffix(subject)+".fingerprint").read_text()
         assert (fingerprint in keys) == (side=="target")
-    assert re.fullmatch(r"/nix/store/[a-z0-9]{32}-lifecycle-[0-9.]+/bin/lifecycle", args.runner)
-    controller=str(Path(args.runner).with_name("infra-host"))
-    # Pin the same independent witness used for the original restore before
-    # delivering the permit. A reconstructed root alone is never releasable.
-    guest("/run/current-system/sw/bin/cp","/run/witness.pub","/etc/infrastructure/fence-witness.pub")
-    denied=guest("/run/current-system/sw/bin/bash","-euc",
-                 'if "$1" reconcile; then exit 1; fi', "test", controller)
-    assert json.loads(denied)["guests"]["demo"]["plan"]["action"]=="review",denied
-    guest("/run/current-system/sw/bin/incus","exec","local:demo","--project","test","-T","--",
-          "/run/current-system/sw/bin/test","!","-e","/sys/class/net/eth0")
     issued = int(time.time())
     body = json.dumps(dict(prior_uuid=prior["scope"]["uuid"], prior_owner="destroyed",
         writer_revoked=True, prior_manifest_sha256=hashlib.sha256(original["body"].encode()).hexdigest(),
         receipt_sha256=hashlib.sha256(receipt).hexdigest(), issued=issued, expires=issued+300)).encode()
-    files = {"demo.origin":original["body"].encode(), "demo.origin.sig":original["signature"].encode(),
-             "demo.release":body}
+    files = {subject+".origin":original["body"].encode(), subject+".origin.sig":original["signature"].encode(),
+             subject+".release":body}
     for role,key in (("admin","signer"),("witness","witness")):
-        files[f"demo.release.{role}.sig"] = call("ssh-keygen","-Y","sign","-q","-f",key,
+        files[f"{subject}.release.{role}.sig"] = call("ssh-keygen","-Y","sign","-q","-f",key,
             "-n",f"infrastructure-test-{role}-recovery-release-v1","-",data=body)
     for file,content in files.items():
         Path(file).write_bytes(content)
-        push(file,"/etc/infrastructure/"+file)
-    print("verified previous VM and disk absent, writer replaced and both recovery points intact")
-    # Loss of the mirror must block even a valid dual-signed release.
-    guest("/run/current-system/sw/bin/bash","-euc", """
-        export PATH=/run/current-system/sw/bin
-        cd /var/lib/host-provision/fleet
-        mv remote /run/unavailable
-        trap 'mv /run/unavailable remote' EXIT
-        if "$1" reconcile; then exit 1; fi
-        incus exec local:demo --project test -T -- /run/current-system/sw/bin/test ! -e /sys/class/net/eth0
-    """, "test", controller)
-    def plan(*opts):
-        return json.loads(guest(controller,"reconcile",*opts))["guests"]["demo"]
-    preview=plan("--dry-run")["plan"]
-    assert preview["action"]=="release-recovery" and preview["origin"]==hashlib.sha256(original["body"].encode()).hexdigest(),preview
-    result=plan()
-    assert result["plan"]==preview and result["outcome"]=="released",result
-    assert plan("--dry-run")["plan"]["action"]=="current"
-    record=json.loads(guest("/run/current-system/sw/bin/cat",path.replace("/state.json","/release.json")))
-    assert record["phase"]=="online" and record["point"]==point
-    print("verified host-driven recovery release, missing authorization and missing mirror gates")
+    return files,hashlib.sha256(original["body"].encode()).hexdigest(),path,point
 
 
 if __name__ == "__main__":
@@ -300,7 +329,7 @@ if __name__ == "__main__":
         inventory = json.loads(args.inventory.read_bytes())["vm"]
         service = inventory["runtime"]["guests"]["demo"]["service"]
         subjects=sorted(inventory["runtime"]["guests"])
-        assert subjects==["demo"] or (subjects==["demo","second"] and args.stage=="source" and args.action=="bind" and not args.first_install and service=="reference")
+        assert subjects==["demo"] or (subjects==["demo","second"] and (args.release_drill or (args.stage=="source" and args.action=="bind")) and not args.first_install and service=="reference")
     if args.action == "select":
         if not (args.runner and args.check
                 and re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", args.candidate_revision or "")
@@ -345,4 +374,5 @@ if __name__ == "__main__":
     elif args.action == "approve-release":
         approve_release()
     else:
-        witness()
+        for subject in subjects:
+            witness(subject)

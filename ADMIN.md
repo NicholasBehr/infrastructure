@@ -248,7 +248,7 @@ On a freshly installed, networkless, single-disk test VM use this **instead
 of** the standalone receive step. Create the same quarantine parent first.
 Supply a staged pair, the pinned witness key, the installed test host ID and
 the independently expected full reference image fingerprint. The command
-runs inside the disposable VM. Its local Incus project must be empty.
+runs inside the disposable VM. Start with an empty local Incus project.
 
 ```sh
 age -d -i recovery offline.age |
@@ -358,10 +358,16 @@ and initialization, pauses during the persist attachment, and signals
 the controller with the same marker. After reboot it tests UUID drift,
 interrupts the client after data attachment and checks finalization.
 
-The rehearsal supports only the reference container named `demo`, deployment
-`demo`, with protected persist on fast and data on bulk. By default both roles
-must be protected. It assumes 128 MiB
-shifted filesystem volumes, a 4096 MiB root, one CPU and 512 MiB memory.
+The single-guest fixture uses `demo` with a 4096 MiB root. The
+`multi-recovery` fixture uses two reference deployments, `demo` and
+`second`, with 2048 MiB roots. The signed manifest binds each name and
+root size. Both layouts use one CPU, 512 MiB memory and 128 MiB shifted
+filesystem volumes with persist on fast and data on bulk.
+
+Reconstruct both guests before starting either. The quarantine lock
+serializes reconstruction. The second restore accepts only a never-started,
+stopped sibling with the expected disks, no network or profiles, disabled
+autostart and a completed quarantine record matching its UUID and attempt.
 Use trusted test streams and a private scratch directory without concurrent
 writers. Only the test fixture has been qualified for this file copy procedure.
 

@@ -239,8 +239,11 @@ The next dry run must report `current`.
 
 Inside the networkless VM, stop the unused test Tailscale daemon and
 create a managed `br0` with both address families set to `none`. The
-runner requires an empty bridge and only loopback and br0 interfaces
-before shutdown and again before attachment. Never connect an uplink.
+runner checks the bridge before shutdown and again before attachment.
+A single guest requires an empty bridge. With two guests, the controller
+serializes the release steps and checks any attached sibling against its
+enrollment, instance UUID, configured NIC and actual bridge port. Never
+connect an uplink.
 
 The fixture treats destruction of the previous owner and revocation of its
 writer as separate facts. An unreachable machine might still be serving
@@ -286,6 +289,7 @@ nix run --max-jobs 1 --cores 1 path:.#infra-test -- native backup
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native selection
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native rotation
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native recovery
+nix run --max-jobs 1 --cores 1 path:.#infra-test -- native multi-recovery
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native host-gateway
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native host-incus
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native canary
@@ -340,6 +344,14 @@ obtain a new writer and installation identity, and complete another backup
 before release onto a bridge with no uplink. The test controller supplies
 the signed Git mirror and direct session. No hosted vault or live
 production publication is involved.
+
+The `multi-recovery` scenario applies this sequence to two deployments
+of the same service. Each has an independent escrow item, repository,
+witnessed manifest, writer and release permit. The test swaps both sets of
+signed permits and requires both guests to remain isolated. It then checks
+that each valid permit releases only its intended recovery point and that
+both deployments converge. Each guest has its own capture time. Applications
+requiring a shared transaction across guests need additional coordination.
 
 ## Replacing a hosted writer
 

@@ -36,7 +36,10 @@ pub(crate) fn planned(id: &str, row: &Value, generation: u64) -> Result<Option<S
         return Ok(None);
     }
     require!(
-        id == "demo" && row["name"] == id && row["status"] == "Running" && hex(origin, 64),
+        matches!(id, "demo" | "second")
+            && row["name"] == id
+            && row["status"] == "Running"
+            && hex(origin, 64),
         "unexpected recovery guest"
     );
     let scope = enrolled(id)?;
@@ -58,9 +61,13 @@ pub(crate) fn planned(id: &str, row: &Value, generation: u64) -> Result<Option<S
 #[cfg(feature = "native-test")]
 pub(crate) fn reconcile(id: &str, origin: &str, generation: u64) -> Result<()> {
     require!(
-        id == "demo" && hex(origin, 64),
+        matches!(id, "demo" | "second") && hex(origin, 64),
         "unexpected recovery deployment"
     );
+    // Both workers observe and mutate one isolated bridge. Serialize release
+    // so the next admission sees the previous guest fully online.
+    static BRIDGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _bridge = BRIDGE.lock().map_err(|_| "recovery bridge lock poisoned")?;
     let dir = root().join("var/lib/infrastructure-lifecycle").join(id);
     let _deployment = lifecycle_lock(&dir)?;
     require!(!held(&dir)?, "deployment held");
@@ -197,11 +204,22 @@ pub(super) fn run(
     );
     #[cfg(feature = "native-test")]
     {
-        isolated_bridge()?;
+        fenced_bridge(scope)?;
         let row = list(&["list", "local:", "--project", PROJECT, "--format=json"])?;
+        let fleet = fleet::verified_scope(scope)?;
+        let expected = fleet.runtime()["guests"]
+            .as_object()
+            .ok_or("guest inventory")?;
+        let guest = row
+            .iter()
+            .find(|r| r["name"] == *id)
+            .ok_or("missing recovery guest")?;
         require!(
-            row.len() == 1
-                && row[0]["expanded_config"]["user.infrastructure.recovery"]
+            row.len() == expected.len()
+                && row.iter().all(|r| r["name"]
+                    .as_str()
+                    .is_some_and(|name| expected.contains_key(name)))
+                && guest["expanded_config"]["user.infrastructure.recovery"]
                     == permit.prior_manifest_sha256,
             "guest was not reconstructed from the approved origin"
         );
@@ -227,7 +245,7 @@ pub(super) fn run(
     permit.current()?;
     #[cfg(feature = "native-test")]
     {
-        isolated_bridge()?;
+        fenced_bridge(scope)?;
         require!(
             fleet::recovery(scope, &release)? == generation,
             "fleet changed during recovery"

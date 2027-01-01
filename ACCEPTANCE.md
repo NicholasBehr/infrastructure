@@ -5,6 +5,35 @@ machine tests below used the restricted Incus test project, isolated machines
 and synthetic data. Only the explicitly authorized Storage Box exercise used
 hosted backup storage. No production secrets were used.
 
+## Two-guest disaster recovery
+
+`native multi-recovery` passed with two reference deployments, one local
+Borg slot, separate encrypted repositories and synthetic vault records.
+The harness removed the staged copies and source VM before installing a
+new VM from the ISO. Each restore used the witnessed image and two ZFS
+streams retrieved from Borg. Both guests passed offline checks with their
+original tokens and distinct payload hashes. Writes made after capture
+were absent. Each deployment has its own recovery point.
+
+The replacement used a new installation key. Both prior writers were
+revoked and each replacement writer completed a fresh isolated backup.
+Swapping escrow records failed before reconstruction. Missing permits,
+swapped signed permits and a missing publication each left both guests
+without a NIC. Correct permits allowed release to the isolated bridge.
+Both services came up with matching data and credentials and both plans
+reported current. Source teardown through final checks took 167.8 seconds
+in this run. This is a lab measurement with small synthetic payloads.
+
+Two earlier runs stopped during verification. An offline-only probe was
+used after release, then a transport timeout interrupted a read-only NIC
+check. The harness now separates online and offline checks and retries
+those reads on connection failure. All three runs verified cleanup.
+
+The original single-guest `native recovery` regression passed in 131.7
+seconds from teardown through final checks. Two prior attempts lost the
+lab connection during release verification or enrollment. Each attempt
+verified cleanup before the next fresh install.
+
 ## Native concurrency
 
 The first run lost its Incus connection during enrollment and verified

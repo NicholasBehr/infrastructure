@@ -139,7 +139,7 @@ impl CopyIdentity {
         Ok(Self { temporary, guid })
     }
 
-    fn published(&self, role: &str, pool: &str, attached: bool) -> Result<bool> {
+    fn published(&self, id: &str, role: &str, pool: &str, attached: bool) -> Result<bool> {
         let suffix = self
             .temporary
             .strip_prefix(&format!("recovery-{role}-"))
@@ -148,7 +148,7 @@ impl CopyIdentity {
             suffix.len() == 24 && suffix.bytes().all(|b| b.is_ascii_hexdigit()) && self.guid != 0,
             "invalid publication identity"
         );
-        let name = format!("demo-{role}");
+        let name = format!("{id}-{role}");
         let volumes: Vec<Value> = decode(&incus(&[
             "storage",
             "volume",
@@ -166,7 +166,7 @@ impl CopyIdentity {
                 && v["content_type"] == "filesystem"
                 && v["used_by"]
                     == if attached {
-                        json!(["/1.0/instances/demo?project=test"])
+                        json!([format!("/1.0/instances/{id}?project=test")])
                     } else {
                         json!([])
                     }
@@ -188,11 +188,11 @@ impl CopyIdentity {
     }
 }
 
-fn publish(parent: &str, copies: &[CopyIdentity; 2]) -> Result<()> {
+fn publish(id: &str, parent: &str, copies: &[CopyIdentity; 2]) -> Result<()> {
     let roles = [("persist", "fast"), ("data", "bulk")];
     let done = [
-        copies[0].published("persist", "fast", false)?,
-        copies[1].published("data", "bulk", false)?,
+        copies[0].published(id, "persist", "fast", false)?,
+        copies[1].published(id, "data", "bulk", false)?,
     ];
     check!(
         copies[0].guid != copies[1].guid && (done[0] || !done[1]),
@@ -206,11 +206,11 @@ fn publish(parent: &str, copies: &[CopyIdentity; 2]) -> Result<()> {
                 "rename",
                 &format!("local:{pool}"),
                 &copy.temporary,
-                &format!("demo-{role}"),
+                &format!("{id}-{role}"),
             ])?;
         }
         check!(
-            copy.published(role, pool, false)?,
+            copy.published(id, role, pool, false)?,
             "incomplete volume rename"
         );
     }
@@ -229,13 +229,13 @@ fn publish(parent: &str, copies: &[CopyIdentity; 2]) -> Result<()> {
     Ok(())
 }
 
-fn attach(role: &str, pool: &str) -> Result<()> {
-    let volume = format!("demo-{role}");
+fn attach(id: &str, role: &str, pool: &str) -> Result<()> {
+    let volume = format!("{id}-{role}");
     incus(&[
         "config",
         "device",
         "add",
-        "local:demo",
+        &format!("local:{id}"),
         role,
         "disk",
         &format!("pool={pool}"),
@@ -255,10 +255,15 @@ pub fn rebuild(
     mode: Mode,
 ) -> Result<String> {
     let scope = &m["scope"];
+    let id = scope["deployment"].as_str().ok_or("missing deployment")?;
+    let root_mib = scope["root_mib"]
+        .as_u64()
+        .ok_or("unexpected lab recovery plan")?;
     check!(
         matches!(scope["service"].as_str(), Some("reference" | "prowlarr"))
-            && scope["deployment"] == "demo"
-            && scope["instance"] == "demo"
+            && matches!((id, root_mib), ("demo", 4096) | ("demo" | "second", 2048))
+            && (root_mib == 4096 || scope["service"] == "reference")
+            && scope["instance"] == id
             && scope["host"] == target
             && m["release"]["image"] == pin
             && scope["volumes"]["data"]["backup"].as_bool() == Some(!empty_data)
@@ -273,8 +278,10 @@ pub fn rebuild(
     let parent = lease.dataset;
     let point = m["recovery_point"].as_str().ok_or("missing point")?;
     if mode != Mode::Reconstruct {
-        let empty: Vec<Value> = decode(&incus(&["list", "local:", "--format=json"])?)?;
-        check!(empty.is_empty(), "test project must be empty");
+        check!(
+            target_guest(id, root_mib)?.is_none(),
+            "recovery target occupied"
+        );
     }
     let copies: [CopyIdentity; 2] = if matches!(mode, Mode::Publish | Mode::Reconstruct) {
         let record = local(&parent, "infrastructure:publication")?;
@@ -312,7 +319,7 @@ pub fn rebuild(
         copies
     };
     if mode != Mode::Reconstruct {
-        publish(&parent, &copies)?;
+        publish(id, &parent, &copies)?;
     }
     let attempt = local(&parent, "infrastructure:attempt")?;
     check!(
@@ -320,6 +327,8 @@ pub fn rebuild(
         "invalid reconstruction attempt"
     );
     Reconstruction {
+        id,
+        root_mib,
         parent: &parent,
         digest,
         pin,
@@ -351,7 +360,63 @@ fn image_present(pin: &str) -> Result<bool> {
     Ok(found)
 }
 
+// The single-guest rehearsal still requires exclusive use of the project.
+// In the two-guest fixture only admit a completed, never-started sibling
+// whose UUID and attempt match its local quarantine record.
+fn target_guest(id: &str, root_mib: u64) -> Result<Option<Value>> {
+    let rows: Vec<Value> = decode(&incus(&["list", "local:", "--format=json"])?)?;
+    let mut target = None;
+    let mut sibling = false;
+    for row in rows {
+        if row["name"] == id {
+            check!(target.replace(row).is_none(), "duplicate recovery target");
+            continue;
+        }
+        let peer = if id == "demo" { "second" } else { "demo" };
+        let c = &row["expanded_config"];
+        let digest = c["user.infrastructure.recovery"]
+            .as_str()
+            .ok_or("unknown guest")?;
+        check!(
+            !sibling
+                && root_mib == 2048
+                && row["name"] == peer
+                && row["project"] == "test"
+                && row["type"] == "container"
+                && row["status"] == "Stopped"
+                && row["ephemeral"] == false
+                && row["profiles"] == json!([])
+                && row["last_used_at"] == "1970-01-01T00:00:00Z"
+                && c["boot.autostart"] == "false"
+                && digest.len() == 64
+                && digest.bytes().all(|b| b.is_ascii_hexdigit())
+                && row["expanded_devices"]
+                    == json!({
+                        "root":{"type":"disk","path":"/","pool":"fast","size":"2048MiB"},
+                        "persist":{"type":"disk","pool":"fast","source":format!("{peer}-persist"),"path":"/persist"},
+                        "data":{"type":"disk","pool":"bulk","source":format!("{peer}-data"),"path":"/data"}
+                    }),
+            "unexpected sibling during reconstruction"
+        );
+        let parent = format!("{ROOT}/{digest}");
+        let uuid = local(&parent, "infrastructure:guest")?;
+        let attempt = local(&parent, "infrastructure:attempt")?;
+        check!(
+            local(&parent, "infrastructure:state")? == "reconstructed"
+                && !uuid.is_empty()
+                && c["volatile.uuid"] == uuid
+                && attempt.len() == 64
+                && c["user.infrastructure.attempt"] == attempt,
+            "unverified sibling"
+        );
+        sibling = true;
+    }
+    Ok(target)
+}
+
 struct Reconstruction<'a> {
+    id: &'a str,
+    root_mib: u64,
     parent: &'a str,
     digest: &'a str,
     pin: &'a str,
@@ -364,20 +429,17 @@ impl Reconstruction<'_> {
     // Check both the guest view and Incus's reverse references before
     // adopting any completed step. Only the ordered disk prefix is valid.
     fn inspect(&self) -> Result<Option<(String, usize)>> {
-        let rows: Vec<Value> = decode(&incus(&["list", "local:", "--format=json"])?)?;
+        let id = self.id;
         let mut guest_state = None;
         let mut attached = 0;
-        if !rows.is_empty() {
-            let [guest] = rows.as_slice() else {
-                return Err("unexpected guest count".into());
-            };
+        if let Some(guest) = target_guest(id, self.root_mib)? {
             let config = &guest["expanded_config"];
             let devices = &guest["expanded_devices"];
             let uuid = config["volatile.uuid"]
                 .as_str()
                 .ok_or("missing guest UUID")?;
             check!(
-                guest["name"] == "demo"
+                guest["name"] == id
                     && guest["project"] == "test"
                     && guest["status"] == "Stopped"
                     && guest["type"] == "container"
@@ -397,7 +459,7 @@ impl Reconstruction<'_> {
                     && self.original != uuid
                     && guest["devices"] == *devices
                     && devices["root"]
-                        == json!({"type":"disk","path":"/","pool":"fast","size":"4096MiB"}),
+                        == json!({"type":"disk","path":"/","pool":"fast","size":format!("{}MiB", self.root_mib)}),
                 "unexpected or previously started recovery guest"
             );
             for (role, pool) in [("persist", "fast"), ("data", "bulk")] {
@@ -406,7 +468,7 @@ impl Reconstruction<'_> {
                 }
                 check!(
                     devices[role]
-                        == json!({"type":"disk","pool":pool,"source":format!("demo-{role}"),"path":format!("/{role}")}),
+                        == json!({"type":"disk","pool":pool,"source":format!("{id}-{role}"),"path":format!("/{role}")}),
                     "wrong recovery attachment"
                 );
                 attached += 1;
@@ -419,14 +481,15 @@ impl Reconstruction<'_> {
         }
         check!(
             self.copies[0].guid != self.copies[1].guid
-                && self.copies[0].published("persist", "fast", attached > 0)?
-                && self.copies[1].published("data", "bulk", attached > 1)?,
+                && self.copies[0].published(id, "persist", "fast", attached > 0)?
+                && self.copies[1].published(id, "data", "bulk", attached > 1)?,
             "missing published volume"
         );
         Ok(guest_state)
     }
 
     fn finish(&self, dir: &Path) -> Result<()> {
+        let id = self.id;
         let mut guest = self.inspect()?;
         let saved = local(self.parent, "infrastructure:guest")?;
         if !saved.is_empty() {
@@ -455,12 +518,12 @@ impl Reconstruction<'_> {
             incus(&[
                 "init",
                 &format!("local:{}", self.pin),
-                "local:demo",
+                &format!("local:{id}"),
                 "--no-profiles",
                 "-s",
                 "fast",
                 "-d",
-                "root,size=4096MiB",
+                &format!("root,size={}MiB", self.root_mib),
                 "-c",
                 "boot.autostart=false",
                 "-c",
@@ -487,7 +550,7 @@ impl Reconstruction<'_> {
             .enumerate()
             .skip(count)
         {
-            attach(role, pool)?;
+            attach(id, role, pool)?;
             check!(
                 self.inspect()?
                     .is_some_and(|(id, n)| id == uuid && n == index + 1),
