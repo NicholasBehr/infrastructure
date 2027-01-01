@@ -99,8 +99,10 @@ with both reference deployments on the same disposable host.
 
 The [two-guest recovery trial](ACCEPTANCE.md#two-guest-disaster-recovery)
 uses `native multi-recovery` to restore both deployments after deleting the
-source host. Aggregate provider capacity across hosts, hardware, production
-signing and live enrollment still need separate qualification.
+source host. The [cross-host trial](ACCEPTANCE.md#cross-host-backups)
+uses `native cross-host` to verify concurrent backup, independent failure
+and offline recovery with a local two-slot provider. Hosted provider limits,
+physical hardware, production signing and live enrollment remain open.
 
 ## Signed fleet transition
 

@@ -15,7 +15,7 @@ and recovery run in the restricted test harness. The [host controller](FLEET.md#
 per invocation. The test VM can schedule it with a systemd timer. The [native scenarios](BACKUPS.md#repeatable-native-harness)
 cover placement, backup, rotation, recovery, occupied host boot trials
 with one or two reference guests, replacement-host recovery for both
-guests and a two-host Prowlarr migration rehearsal.
+guests, concurrent backups across two hosts and a Prowlarr migration rehearsal.
 Production activation remains disabled.
 
 Git owns non-secret desired state. [The lab inventory](inventory/lab.nix)

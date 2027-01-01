@@ -45,6 +45,9 @@ let
     };
     missingRoot.guests.archive.rootMiB = 0;
     negativeData.guests.documents.volumes.data.sizeMiB = -1;
+    overallocated.hosts.vm.backupConnections = 2;
+    insufficientProvider.providerConnections = 1;
+    invalidProvider.providerConnections = 0;
     emptyConnectionBudget.hosts.vm.backupConnections = 0;
     unknownHost.guests.archive.host = "absent";
     wrongHost.guests.documents.host = "exit";

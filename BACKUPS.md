@@ -115,8 +115,24 @@ The runner cross-checks the enrollment against the generated runtime inventory
 from the signed fleet in the native VM and `/etc/infrastructure/runtime.json`
 for the older format. Host-wide writer slots enforce
 `backupConnections` across simultaneous invocations, including upgrade captures.
-An unavailable slot causes a retryable failure before guest shutdown.
-Sharing provider capacity between hosts requires an aggregate allocation.
+The single-slot native runner queues contenders before shutdown. A
+nonblocking slot search reports a retryable failure when all slots are busy.
+
+### Provider capacity
+
+Set `providerConnections` at the inventory root to the number of SSH
+sessions available for automated backup after reserving maintenance and
+recovery headroom. Each Incus host reserves `backupConnections`, including
+empty hosts. Both settings default to one. Gateways consume no slots.
+The compiler rejects a sum above the budget. The signed fleet verifier
+also rejects inconsistent limits, invalid allocations and overcommit.
+The isolated native runner supports one slot per host.
+
+To transfer a slot, publish a reduction first. Confirm that the old host
+has adopted it and drained old work, or fence its access and close existing
+sessions. Only then publish the increase on the receiving host. An offline
+host may retain an older allocation. A Git commit alone cannot reclaim live
+sessions. A stale allocation must never be counted as free capacity.
 
 Each capture checks the Borg repository ID and repokey-blake2 encryption. It
 exports the immutable split Incus image if absent, archives it separately and
@@ -290,12 +306,21 @@ nix run --max-jobs 1 --cores 1 path:.#infra-test -- native selection
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native rotation
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native recovery
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native multi-recovery
+nix run --max-jobs 1 --cores 1 path:.#infra-test -- native cross-host
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native host-gateway
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native host-incus
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native canary
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native occupied
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native multi
 ```
+
+The cross-host scenario runs two networkless VMs with one signed publication,
+two independent writers and a shared restricted SSH provider. Its first pass
+requires both uploads to reach 1 MiB while their sessions are open together.
+A second pass denies SSH access to one host. The other must still complete
+a fresh point. The denied host must preserve its last point, leave the
+window due and catch up once access returns. The harness then removes the
+sources and restores each deployment offline on a fresh installation.
 
 The multi scenario provisions two reference deployments on the same VM.
 Each has a separate writer, repository, token and pair of volumes. The

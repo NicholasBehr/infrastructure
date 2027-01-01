@@ -139,32 +139,17 @@
         labHostInventory = lib.genAttrs [ "incus" "gateway" ] (
           role: self.lib.compileInventory { } (import ./inventory/host-trial.nix role)
         );
-        labInventory =
-          (import ./lib/deployment-inventory.nix {
-            inherit lib;
-            services.reference = {
-              memoryMiB = 256;
-              rootMiB = 2048;
-              persistMiB = 128;
-              dataMiB = 128;
-            };
-          })
-            (import ./inventory/lab.nix);
-        labMultiInventory =
-          let
-            base = import ./inventory/lab.nix;
-            guest = base.guests.demo // {
-              rootMiB = 2048;
-            };
-          in
-          self.lib.compileInventory {
-            reference = {
-              memoryMiB = 256;
-              rootMiB = 2048;
-              persistMiB = 128;
-              dataMiB = 128;
-            };
-          } (base // { guests = lib.genAttrs [ "demo" "second" ] (name: guest // { inherit name; }); });
+        compileLab = self.lib.compileInventory {
+          reference = {
+            memoryMiB = 256;
+            rootMiB = 2048;
+            persistMiB = 128;
+            dataMiB = 128;
+          };
+        };
+        labInventory = self.lib.compileLab (import ./inventory/lab.nix);
+        labMultiInventory = self.lib.compileLab (import ./inventory/two-guests.nix false);
+        labCrossInventory = self.lib.compileLab (import ./inventory/two-guests.nix true);
         labCanaryInventory =
           let
             inventory = import ./inventory/lab.nix;
@@ -215,6 +200,7 @@
           publication = import ./tests/publication.nix {
             inherit pkgs admin;
             inventory = self.lib.labInventory;
+            crossInventory = self.lib.labCrossInventory;
           };
           lifecycle = lifecycleCheck;
           admin = import ./tests/admin.nix {

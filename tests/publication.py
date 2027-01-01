@@ -88,7 +88,24 @@ def setup(admin, inventory, host, base, candidate, revision, next_revision, repo
     return git, contents, enroll, publish
 
 
-def exercise(admin, runner, inventory):
+def cross_host(cli,inventory,host,receipt,revision,repos,writers,keys):
+    plans=json.loads(Path(inventory).read_bytes())
+    _,doc,_,publish=setup(cli,inventory,host,receipt,None,revision,None,
+        repos["vm"],writers["vm"],keys["vm"])
+    doc["hosts"]["peer"]=plans["peer"]["runtime"]
+    write("peer-runtime",doc["hosts"]["peer"])
+    for subject,extra in (("peer",[]),("second",[repos["peer"],writers["peer"]])):
+        doc["enrollments"][subject]=json.loads(call(cli,"fleet","enroll",
+            "peer-runtime",subject,keys["peer"],"1","active","admin",*extra))
+    generation=publish()
+    for field in ("backupConnections","providerConnections"):
+        bad=copy.deepcopy(doc)
+        bad["hosts"]["peer"][field]+=1
+        assert b"capacity" in publish(bad,reject=True)
+    return generation
+
+
+def exercise(admin, runner, inventory, cross_inventory):
     def receipt(file, target, char):
         path = "/nix/store/" + char*32 + "-test"
         item = dict(schema=1, target=target, kind="host" if target=="incus" else "container",
@@ -150,6 +167,10 @@ def exercise(admin, runner, inventory):
     assert pull()["action"]=="review"
     config["user.test.repository"]="6"*64
     write("rows",[row])
+    for field,value in (("backupConnections",2),("backupConnections",0),("providerConnections",0)):
+        bad=copy.deepcopy(doc)
+        bad["hosts"]["vm"][field]=value
+        publish(bad,reject=True)
     for field,value in (("memoryMiB",9999),("upgrade","minor"),("host","other"),("secret","no")):
         bad=copy.deepcopy(doc)
         bad["hosts"]["vm"]["guests"]["demo"][field]=value
@@ -208,6 +229,11 @@ def exercise(admin, runner, inventory):
     guests=json.loads(result.stdout)["guests"]
     assert guests["demo"]["outcome"]=="blocked" and guests["second"]["outcome"]=="deferred",guests
     print("independent outcomes for two deployments sharing one provider slot",flush=True)
+    Path("cross").mkdir()
+    os.chdir("cross")
+    cross_host(admin,cross_inventory,"../host","../base","4"*64,
+               dict(vm="6"*64,peer="8"*64),dict(vm="7"*64,peer="9"*64),dict(vm="a"*64,peer="b"*64))
+    print("two hosts sharing one signed provider budget passed",flush=True)
 
 
 if __name__=="__main__":

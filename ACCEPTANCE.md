@@ -5,6 +5,30 @@ machine tests below used the restricted Incus test project, isolated machines
 and synthetic data. Only the explicitly authorized Storage Box exercise used
 hosted backup storage. No production secrets were used.
 
+## Cross-host backups
+
+`native cross-host` passed with two independently installed Incus VMs,
+one signed Git publication and one restricted local SSH provider. Each
+host reserved one of two slots. CI and the VM harness used the same
+publication test to reject excess allocations and conflicting limits.
+
+Both Borg uploads crossed 1 MiB while their sessions were open together.
+The initial relay runs took 18.58 and 18.89 seconds. On the next simulated
+window the provider denied peer authentication. The peer retained its
+previous point with no completed window or pending incident. The other
+host advanced its point in 11.74 seconds. Restoring access let the peer
+catch up in 11.51 seconds. The refusal occurred before guest shutdown.
+
+After both source VMs and staged copies were removed, two fresh installations
+each restored their own image and both ZFS volumes from separate repositories.
+Original credentials and payload hashes matched. Post-capture writes were
+absent. The harness verified cleanup of all four VMs and ISO volumes.
+
+This trial tested static allocations, small synthetic payloads, a mock
+vault and offline recovery. It did not measure hosted storage performance,
+transfer slots between live generations, interrupt a transfer midstream
+or authorize production network release.
+
 ## Two-guest disaster recovery
 
 `native multi-recovery` passed with two reference deployments, one local

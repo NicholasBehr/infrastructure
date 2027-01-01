@@ -152,9 +152,11 @@ class VM:
         self.outer("start", self.vm)
         self.wait("command -v host-install")
         assert self.inspect() == "Running"
+        self.owner=plan["id"]
+        assert self.owner in ("vm","peer")
         Path("plan").write_text(json.dumps(plan))
         self.push("plan", "/run/plan")
-        self.guest("host-install /run/plan; host-install /run/plan --apply vm >/tmp/install.log 2>&1")
+        self.guest(f"host-install /run/plan; host-install /run/plan --apply {self.owner} >/tmp/install.log 2>&1")
         assert self.inspect() == "Running"
         self.outer("stop", self.vm, "--timeout", "120")
         assert self.inspect() == "Stopped"
@@ -166,7 +168,7 @@ class VM:
                    "test ! -e /etc/systemd/system/provision-pull.timer; "
                    "test ! -e /etc/systemd/system/provision-reconcile.timer; "
                    "if provision pull 2>/dev/null; then exit 1; fi")
-        assert self.guest("cat /etc/infrastructure/identity").split()[:3] == [b"test", b"vm", plan["system"].encode()]
+        assert self.guest("cat /etc/infrastructure/identity").split()[:3] == [b"test", self.owner.encode(), plan["system"].encode()]
         if plan["system"]=="gateway":
             return
         pools = self.guest("incus storage list local: --project test -c n --format csv")
@@ -192,7 +194,7 @@ class VM:
         name=spec["name"]
         assert name in ("demo","second")
         inside=INSIDE.replace("local:demo","local:"+name)
-        if name=="demo":
+        if name=="demo" or self.owner=="peer":
             for file in ["metadata.tar.xz", "rootfs.tar.xz"]:
                 self.push(Path(image["artifact"])/file, "/run/"+file)
             self.guest("incus image import /run/metadata.tar.xz /run/rootfs.tar.xz local: --project test")
@@ -324,10 +326,10 @@ def deliver_fleet(vm,runner,publish,installation,pair=False):
     cmd=f"{runner}/bin/infra-host reconcile --dry-run"
     if pair:
         cmd=(f"cd {directory}; {runner}/bin/infra-host fleet {directory}/remote {directory}"
-             f" vm {installation} admin.pub publisher.pub {generation} {oid}")
+             f" {vm.owner} {installation} admin.pub publisher.pub {generation} {oid}")
     result=json.loads(vm.guest(cmd))
     assert result["generation"]==int(generation)
-    return result["guests"]["demo"]["plan"]
+    return result["guests"]["second" if vm.owner=="peer" else "demo"]["plan"]
 
 
 def publish_source(vm,inventory,host,admin,runner,receipt,candidate,revision,next_revision):
@@ -370,12 +372,16 @@ def signed_fleet(vm,runner,candidate,rotation,publication_state):
         print("native fleet selection, withdrawal, writer mismatch and revocation passed", flush=True)
 
 
-def capture_guest(vm,runner,wrapper,controller=False):
+def prepare_capture(vm,runner,wrapper,controller=False):
     vm.guest("mkdir -p /run/infrastructure-lifecycle/client")
     vm.push(ROOT/"tests/native-borg.py", "/run/native-borg.py")
-    if Path("credential").exists():
+    if vm.owner=="vm" and Path("credential").exists():
         vm.push("credential", "/run/native-probe")
-    capture = [sys.executable, ROOT/"tests/native-borg.py", vm.vm, sys.executable, runner+("/bin/infra-host" if controller else "/bin/backup-guests"), wrapper]
+    return [sys.executable, ROOT/"tests/native-borg.py", vm.vm, sys.executable, runner+("/bin/infra-host" if controller else "/bin/backup-guests"), wrapper]
+
+
+def capture_guest(vm,runner,wrapper,controller=False):
+    capture=prepare_capture(vm,runner,wrapper,controller)
     subprocess.run(capture, check=True, timeout=300)
     return capture
 
@@ -404,7 +410,7 @@ def restore_guest(vm,admin,image,name):
         cd /run/recovery/{name}
         tar xf /run/pair.tar
         rm /run/pair.tar
-        {admin}/bin/admin recovery /run/witness.pub proof reconstruct-reference good vm {image}
+        {admin}/bin/admin recovery /run/witness.pub proof reconstruct-reference good {vm.owner} {image}
         rm -r good proof
     """,input=secret)
 
@@ -414,13 +420,27 @@ def direct_contract(vm,revision,image,inventory,admin,*options):
     def invoke(action,*extra):
         subprocess.run([sys.executable,"-B",ROOT/"tests/native-recovery.py",action,vm.stage,vm.vm,
                         revision,image["incusFingerprint"],"--admin",admin,
-                        "--inventory",inventory,*options,*extra],check=True,timeout=240)
+                        "--inventory",inventory,"--owner",vm.owner,*options,*extra],check=True,timeout=240)
     return invoke
 
 
 def vault_record(name="demo"):
     item=json.loads(run("op","item","get",("c" if name=="demo" else "d")*26,"--vault","v"*26,"--format=json"))
     return item["fields"][0]["value"].encode()
+
+
+def check_payload(vm,name,hashes,service,online):
+    inside=INSIDE.replace("local:demo","local:"+name)
+    vm.wait(inside+f"systemctl is-active {service}.service")
+    assert vm.guest(HASH.replace("local:demo","local:"+name),read_only=True)==hashes[name]
+    vm.guest(inside+"test ! -e /persist/after-capture",read_only=True)
+    vm.guest(inside+"test "+("" if online else "! ")+"-e /sys/class/net/eth0",read_only=True)
+    if service=="reference":
+        if online:
+            assert vm.guest(inside+"cat /persist/reference-token",read_only=True)==Path("credential"+suffix(name)).read_bytes()
+            assert vm.guest(inside+"cat /data/reference-ready",read_only=True)==b"reference-v1"
+        else:
+            vm.guest(inside+"reference-check verify data",input=Path("credential"+suffix(name)).read_bytes())
 
 
 def recovery(iso,plan,inventory,host,admin,runner,receipt,wrapper,candidate=None):
@@ -435,18 +455,9 @@ def recovery(iso,plan,inventory,host,admin,runner,receipt,wrapper,candidate=None
         assert names==["demo","second"] and service=="reference"
         Path("multi").touch()
     def verify(vm,name,online):
-        inside=INSIDE.replace("local:demo","local:"+name)
-        vm.wait(inside+f"systemctl is-active {service}.service")
-        assert vm.guest(HASH.replace("local:demo","local:"+name),read_only=True)==hashes[name]
-        vm.guest(inside+"test ! -e /persist/after-capture",read_only=True)
-        vm.guest(inside+"test "+("" if online else "! ")+"-e /sys/class/net/eth0",read_only=True)
+        check_payload(vm,name,hashes,service,online)
         if candidate:
             assert canary_state(vm)==expected
-        elif online:
-            assert vm.guest(inside+"cat /persist/reference-token",read_only=True)==Path("credential"+suffix(name)).read_bytes()
-            assert vm.guest(inside+"cat /data/reference-ready",read_only=True)==b"reference-v1"
-        else:
-            vm.guest(inside+"reference-check verify data",input=Path("credential"+suffix(name)).read_bytes())
     source=VM()
     for machine in (source,VM(source)):
         with machine.create(iso) as vm:
@@ -793,7 +804,10 @@ if __name__ == "__main__":
         import mock_vault
         mock_vault.install()
         Path("ack").touch()
-        if scenario in ("canary","recovery","multi-recovery"):
+        if scenario=="cross-host":
+            import runpy
+            runpy.run_path(ROOT/"tests/native-cross.py")["qualify"](iso,inventory,host,*tools)
+        elif scenario in ("canary","recovery","multi-recovery"):
             recovery(iso,plan,inventory,host,*tools)
         else:
             with VM().create(iso) as vm:

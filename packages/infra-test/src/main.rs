@@ -57,7 +57,9 @@ fn check(name: &str) -> Result<String> {
 }
 fn native(scenario: &str) -> Result<()> {
     let role = scenario.strip_prefix("host-");
-    let attr = if matches!(scenario, "multi" | "multi-recovery") {
+    let attr = if scenario == "cross-host" {
+        "path:.#lib.labCrossInventory".to_owned()
+    } else if matches!(scenario, "multi" | "multi-recovery") {
         "path:.#lib.labMultiInventory".to_owned()
     } else if scenario == "canary" {
         "path:.#lib.labCanaryInventory".to_owned()
@@ -138,11 +140,11 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        ["native", scenario @ ("install" | "backup" | "selection" | "rotation" | "occupied" | "multi" | "multi-recovery" | "recovery" | "host-incus" | "host-gateway" | "canary")] => {
+        ["native", scenario @ ("install" | "backup" | "selection" | "rotation" | "occupied" | "multi" | "multi-recovery" | "cross-host" | "recovery" | "host-incus" | "host-gateway" | "canary")] => {
             native(scenario)
         }
         _ => Err(
-            "usage: infra-test local [CHECK ...] | native install|backup|selection|rotation|occupied|multi|multi-recovery|recovery|host-incus|host-gateway|canary".into(),
+            "usage: infra-test local [CHECK ...] | native install|backup|selection|rotation|occupied|multi|multi-recovery|cross-host|recovery|host-incus|host-gateway|canary".into(),
         ),
     }
 }

@@ -160,16 +160,24 @@ pub(super) fn plan(args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-fn observe(fleet: &VerifiedHost, rows: &[Value]) -> Result<BTreeMap<String, Entry>> {
-    #[cfg(feature = "native-test")]
+#[cfg(feature = "native-test")]
+fn check_installation(fleet: &VerifiedHost) -> Result<()> {
+    let (id, hostname) = super::lab_host()?;
+    let runtime = fleet.runtime();
     require!(
-        fleet.installation()
-            == provision::digest(&read(Path::new("/var/lib/host-provision/keys/reader.pub"))?)
-            && fleet.runtime()["id"] == "vm"
-            && fleet.runtime()["system"] == "incus"
-            && fleet.runtime()["hostname"] == "lab-virtual",
+        runtime["id"] == id
+            && runtime["hostname"] == hostname
+            && runtime["system"] == "incus"
+            && fleet.installation()
+                == provision::digest(&read(Path::new("/var/lib/host-provision/keys/reader.pub"))?),
         "wrong test installation"
     );
+    Ok(())
+}
+
+fn observe(fleet: &VerifiedHost, rows: &[Value]) -> Result<BTreeMap<String, Entry>> {
+    #[cfg(feature = "native-test")]
+    check_installation(fleet)?;
     let mut decisions = BTreeMap::new();
     for (id, state) in fleet.observe(rows).map_err(|e| e.to_string())? {
         let d = decision(fleet, &id, state, rows).unwrap_or_else(|error| {
@@ -254,18 +262,12 @@ pub(super) fn verified_scope(plan: &Scope) -> Result<VerifiedHost> {
     );
     #[cfg(feature = "native-test")]
     {
+        check_installation(&fleet)?;
         require!(
-            plan.host == "vm"
-                && plan.instance == plan.deployment
+            plan.instance == plan.deployment
                 && matches!(plan.instance.as_str(), "demo" | "second")
                 && matches!(plan.service.as_str(), "reference" | "prowlarr")
-                && plan.network == "br0"
-                && runtime["hostname"] == "lab-virtual"
-                && runtime["system"] == "incus"
-                && fleet.installation()
-                    == provision::digest(&read(Path::new(
-                        "/var/lib/host-provision/keys/reader.pub"
-                    ))?),
+                && plan.network == "br0",
             "wrong lab installation"
         );
         backup::verify_writer(plan, writer)?;

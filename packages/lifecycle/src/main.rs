@@ -308,6 +308,18 @@ impl Run {
         self.persist(&mut j, Phase::PostBackup)
     }
 }
+#[cfg(feature = "native-test")]
+fn lab_host() -> Result<(&'static str, &'static str)> {
+    let identity = fs::read_to_string("/etc/infrastructure/identity")?;
+    match identity.split_whitespace().collect::<Vec<_>>().as_slice() {
+        ["test", "vm", "incus", "lab-virtual", "http://127.0.0.1:8080"] => {
+            Ok(("vm", "lab-virtual"))
+        }
+        ["test", "peer", "incus", "lab-peer", "http://127.0.0.1:8080"] => Ok(("peer", "lab-peer")),
+        _ => Err("unexpected test installation".into()),
+    }
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let words: Vec<_> = args.iter().map(String::as_str).collect();
@@ -329,10 +341,7 @@ fn main() -> Result<()> {
                 ["fleet", ..] | ["hold" | "unhold" | "held", "demo" | "second"]
             )
             || matches!(words.as_slice(), ["verify-capture", "demo", _, _]))
-            && fs::read_to_string("/etc/infrastructure/identity")?
-                .split_whitespace()
-                .take(3)
-                .eq(["test", "vm", "incus"]),
+            && lab_host().is_ok(),
         "native test runner requires the isolated test installation and an allowed action"
     );
     #[cfg(any(feature = "native-test", feature = "fixture"))]

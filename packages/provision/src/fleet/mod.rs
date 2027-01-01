@@ -235,7 +235,28 @@ impl Snapshot {
         }
         let mut subjects = BTreeSet::new();
         let mut names = BTreeSet::new();
+        // One provider per fleet. Older single-host plans reserved one slot.
+        let mut provider = None;
+        let mut reserved = 0u64;
         for (host, runtime) in &c.hosts {
+            let limit = match runtime.get("providerConnections") {
+                None => 1,
+                Some(value) => value.as_u64().ok_or("invalid provider capacity")?,
+            };
+            check!(
+                (1..=i32::MAX as u64).contains(&limit) && provider.get_or_insert(limit) == &limit,
+                "inconsistent provider capacity"
+            );
+            if runtime["system"] == "incus" {
+                let slots = runtime["backupConnections"]
+                    .as_u64()
+                    .ok_or("missing backup allocation")?;
+                check!(
+                    slots > 0 && slots <= limit - reserved,
+                    "backup allocation exceeds provider capacity"
+                );
+                reserved += slots;
+            }
             validate_runtime(host, runtime)?;
             let guests = runtime["guests"].as_object().ok_or("missing guests")?;
             for id in std::iter::once(host).chain(guests.keys()) {

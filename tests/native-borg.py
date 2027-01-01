@@ -1,5 +1,6 @@
 """Test-only SSH transport for an offline VM. No listener outside the VM."""
 import concurrent.futures
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -33,7 +34,7 @@ def receive(pipe):
     return exact(length)
 
 
-def bridge(reader, writer, sock):
+def bridge(reader, writer, sock, progress=None):
     # Use unbuffered frame reads with select. An empty frame closes one
     # direction. Drain both directions before accepting another connection.
     sent = received = 0
@@ -51,6 +52,9 @@ def bridge(reader, writer, sock):
         if reader in ready:
             data = receive(reader)
             received += len(data)
+            if progress and received >= 1024*1024:
+                progress()
+                progress=None
             if data:
                 sock.sendall(data)
             else:
@@ -116,7 +120,7 @@ def observe(token, ready, done, rotation):
 
 
 def guest(runner):
-    if Path("/etc/infrastructure/identity").read_text().split()[:3] != ["test", "vm", "incus"]:
+    if Path("/etc/infrastructure/identity").read_text().split()[:3] not in (["test", "vm", "incus"],["test", "peer", "incus"]):
         raise ValueError("requires the installed Incus test VM")
     probe = Path("/run/native-probe")
     if not probe.exists():
@@ -157,7 +161,7 @@ def run_capture(runner):
             return child.returncode
 
 
-def controller(vm, python, runner, wrapper):
+def controller(vm, python, runner, wrapper, *, slot=contextlib.nullcontext, deny=False):
     if not vm.startswith("lab-test:") or os.getuid() == 0:
         raise ValueError("requires restricted test remote and unprivileged provider")
     base = Path.cwd()
@@ -177,11 +181,12 @@ def controller(vm, python, runner, wrapper):
             if request != b"open":
                 raise ValueError("invalid session")
             client, server = socket.socketpair()
-            with client, server:
-                with subprocess.Popen([shutil.which("sshd"), "-i", "-e", "-f", base/"sshd.conf"],
+            with client, server, slot() as progress:
+                options=["-o","AuthorizedKeysFile=/dev/null"] if deny else []
+                with subprocess.Popen([shutil.which("sshd"), "-i", "-e", *options, "-f", base/"sshd.conf"],
                                       env=env, stdin=server, stdout=server) as ssh:
                     server.close()
-                    counts = bridge(remote.stdout, remote.stdin, client)
+                    counts = bridge(remote.stdout, remote.stdin, client, progress)
                     ssh.wait(timeout=30)
                     totals = [a+b for a,b in zip(totals, counts)]
         remote.stdin.close()

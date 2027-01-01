@@ -106,6 +106,7 @@ let
                 "test"
               ]
             );
+            providerConnections = optional positive 1;
             hosts = field (types.attrsOf host);
             guests = field (types.attrsOf guest);
           };
@@ -216,12 +217,18 @@ let
     );
   ids = builtins.attrNames hosts ++ builtins.attrNames guests;
   names = lib.mapAttrsToList (_: h: h.hostname) hosts ++ lib.mapAttrsToList (_: g: g.name) guests;
+  reserved = lib.foldl' (
+    total: h: total + (if h.system == "incus" then h.backupConnections else 0)
+  ) 0 (lib.attrValues hosts);
   valid =
     require (unique ids && lib.all name.check ids) "invalid or overlapping deployment IDs"
     && require (unique names) "duplicate hostname or instance name"
     && lib.all lib.id (lib.mapAttrsToList hostValid hosts)
     && lib.all lib.id (lib.mapAttrsToList guestValid guests)
-    && lib.all lib.id (lib.mapAttrsToList fits hosts);
+    && lib.all lib.id (lib.mapAttrsToList fits hosts)
+    && require (
+      reserved <= inventory.providerConnections
+    ) "backup connections exceed provider capacity";
   compile =
     id: h:
     let
@@ -234,6 +241,7 @@ let
     {
       install = identity // h.install // { inherit (h) hostname; };
       runtime = identity // {
+        inherit (inventory) providerConnections;
         inherit (h)
           hostname
           budget

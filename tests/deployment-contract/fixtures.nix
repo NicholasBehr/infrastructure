@@ -67,6 +67,7 @@ in
   declaration = {
     schema = 1;
     project = "test";
+    providerConnections = 2;
     hosts = {
       physical = incus "lab-metal" false;
       vm = incus "lab-virtual" true;

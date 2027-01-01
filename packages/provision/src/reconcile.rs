@@ -110,6 +110,7 @@ pub(super) fn validate_inventory(value: &Value, plan: &Plan) -> Result<()> {
             "guests",
             "budget",
             "backupConnections",
+            "providerConnections",
             "upgrade",
         ],
     )?;

@@ -47,6 +47,26 @@ capture. A verified off-host recovery pair still precedes root replacement.
 A process crash releases locks, so the durable incident and lifecycle journals
 remain mandatory. See [upgrade recovery](PRODUCTION.md#interruption).
 
+### Cross-host simplification review
+
+One signed fleet shares one provider budget. Git assigns fixed slots to
+each Incus host. The compiler and signed publication verifier reject
+overcommit. Each host enforces its share with its existing file locks.
+A failed host cannot retain another host's slots. A quiet host also cannot
+lend them. This tradeoff keeps scheduling local and removes the need for a
+distributed lease service, heartbeats or a coordinator in the backup path.
+
+A valid snapshot bounds one generation. Hosts can be on different
+generations. [Drain or fence the old allocation](BACKUPS.md#provider-capacity)
+before reassigning it. Provider enforcement is the last line of defense.
+Keep a separate headroom allowance for recovery and maintenance.
+
+The single-host and split-host tests use one two-guest declaration and
+the same compiler. CI and the VM trial publish the same two-host fixture.
+The SSH test relay measures overlap and injects refusal. It supplies no
+runtime scheduling policy. Keep the simulated fault suite for interruption
+coverage and the VM trial for real filesystem, process and transport behavior.
+
 ## Qualification boundaries
 
 The host code is shared between the fault suite and the installed test

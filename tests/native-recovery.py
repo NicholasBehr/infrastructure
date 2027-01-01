@@ -36,7 +36,7 @@ def setup():
     call("age-keygen", "-o", "disaster", stderr=subprocess.DEVNULL)
     plan = inventory["provisioning"]
     assert service in ("reference","prowlarr") and plan["guests"] == {name: dict(service=service, protected=roles) for name in subjects}
-    write("plans", dict(vm=dict(provisioning=plan)))
+    write("plans", {key:dict(provisioning=item["provisioning"]) for key,item in plans.items()})
     call("admin","init",root,"disaster","signer","--test-vault","v"*26)
     uid, gid = os.getuid(), os.getgid()
     Path("passwd").write_text(f"fixture:x:{uid}:{gid}::{root}:/run/current-system/sw/bin/bash\n")
@@ -61,15 +61,16 @@ def bind():
     admin=args.admin+"/bin/admin"
     scopes=[bind_one(directory,admin,name) for name in subjects]
     endpoint = dict(user="fixture", host="localhost", port=2222)
-    write(stage+".bindings", dict(endpoint=endpoint, deployments=scopes))
+    bindings=stage+("-peer" if owner=="peer" else "")+".bindings"
+    write(bindings, dict(endpoint=endpoint, deployments=scopes))
     body = b"".join(hashlib.sha256(Path(name).read_bytes()).digest()
-                    for name in (stage+".bindings", "known"))
+                    for name in (bindings, "known"))
     Path(stage+".sig").write_bytes(call("ssh-keygen", "-Y", "sign", "-q", "-f", "signer",
                                       "-n", "infrastructure-test-binding-v2", "-", data=body))
     push(stage+".sig", "/etc/infrastructure/backups.sig")
-    push(stage+".bindings", "/etc/infrastructure/backups.json")
+    push(bindings, "/etc/infrastructure/backups.json")
     push("known", "/etc/infrastructure/backup_known_hosts")
-    if service=="reference":
+    if service=="reference" and "demo" in subjects:
         push("credential", "/run/native-probe")
     print(stage,"bound",subjects)
     if "second" in subjects:
@@ -78,13 +79,13 @@ def bind():
 
 def bind_one(directory,admin,name):
     tag=suffix(name)
-    pin=guest(admin,"direct-init",directory,"vm",name,"/etc/infrastructure/backup-admin.pub")
+    pin=guest(admin,"direct-init",directory,owner,name,"/etc/infrastructure/backup-admin.pub")
     assert re.fullmatch("[0-9a-f]{64}",pin)
     peer=Path(stage)/name
     peer.mkdir(parents=True)
     (peer/"peer").write_bytes(call("incus","exec",vm,"--project","test","-T","--",
                                    "/run/current-system/sw/bin/cat",directory+"/"+name+"/peer"))
-    cmd=["admin","direct-session",root,"plans","signer","vm",name,stage,pin]
+    cmd=["admin","direct-session",root,"plans","signer",owner,name,stage,pin]
     if stage=="target":
         assert (evidence("source",name)/"good/VERIFIED").is_file()
         call("admin","revoke-writer",root,"signer",name)
@@ -114,7 +115,7 @@ def bind_one(directory,admin,name):
     policy = inventory["runtime"]["guests"][name]["upgrade"]
     assert policy=="patch"
     settings = ["user.service.revision="+args.revision, "user.infrastructure.version=1.0.0",
-                "user.infrastructure.service="+service, "user.infrastructure.host=vm",
+                "user.infrastructure.service="+service, "user.infrastructure.host="+owner,
                 "user.infrastructure.deployment="+name, "user.infrastructure.upgrade="+policy]
     if args.first_install:
         assert stage == "source" and guest(incus, "list", "local:", "--project", "test", "-c", "n", "--format", "csv") == ""
@@ -318,6 +319,7 @@ if __name__ == "__main__":
     parser.add_argument("--admin",required=True)
     parser.add_argument("--release-drill", action="store_true")
     parser.add_argument("--first-install", action="store_true")
+    parser.add_argument("--owner",default="vm",choices=["vm","peer"])
     parser.add_argument("--inventory", type=Path)
     parser.add_argument("--rotation",action="store_true")
     parser.add_argument("--runner")
@@ -326,10 +328,16 @@ if __name__ == "__main__":
     parser.add_argument("--candidate-revision")
     args = parser.parse_args()
     if args.inventory:
-        inventory = json.loads(args.inventory.read_bytes())["vm"]
-        service = inventory["runtime"]["guests"]["demo"]["service"]
+        owner=args.owner
+        plans=json.loads(args.inventory.read_bytes())
+        inventory=plans[owner]
         subjects=sorted(inventory["runtime"]["guests"])
-        assert subjects==["demo"] or (subjects==["demo","second"] and (args.release_drill or (args.stage=="source" and args.action=="bind")) and not args.first_install and service=="reference")
+        service=inventory["runtime"]["guests"][subjects[0]]["service"]
+        if owner=="peer":
+            assert subjects==["second"] and service=="reference" and args.stage=="source"
+            assert args.action in ("bind","witness") and not args.first_install
+        else:
+            assert subjects==["demo"] or (subjects==["demo","second"] and (args.release_drill or (args.stage=="source" and args.action=="bind")) and not args.first_install and service=="reference")
     if args.action == "select":
         if not (args.runner and args.check
                 and re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", args.candidate_revision or "")
@@ -361,7 +369,7 @@ if __name__ == "__main__":
             or machine["config"].get("user.infrastructure.operation") != name
             or set(machine["expanded_devices"]) != {"root"}):
         raise ValueError("unexpected test resource or attached device")
-    if not guest("/run/current-system/sw/bin/cat", "/etc/infrastructure/identity").startswith("test vm incus lab-virtual "):
+    if not guest("/run/current-system/sw/bin/cat", "/etc/infrastructure/identity").startswith(f"test {owner} incus {inventory['runtime']['hostname']} "):
         raise ValueError("unexpected installation")
     if args.release_drill and machine["expanded_devices"]["root"]["pool"] != "fast":
         raise ValueError("release drill expects the disposable fast pool")
