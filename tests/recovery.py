@@ -142,3 +142,29 @@ def exercise_recovery(run, record):
     for file in ("image", "image.root", "persist.zfs", "data.zfs"):
         assert Path(file).read_bytes() == (Path("recovered") / file).read_bytes()
     run(*cmd, *valid, "recovered", data=secret, fail=True)
+
+    # The replacement has no vault access and receives no Borg credentials.
+    m = json.loads(raw)
+    m["scope"].update(deployment="reference-01", service="reference")
+    del m["scope"]["volumes"]["data"], m["sha256"]["data.zfs"]
+    m["snapshots"] = [s for s in m["snapshots"] if s["role"] == "persist"]
+    m["snapshots"][0]["volume"] = "reference-01-persist"
+    m["binding"]["writer_sha256"] = "f"*64
+    body = json.dumps(m)
+    attest(body)
+    pin = hashlib.sha256(body.encode()).hexdigest()
+    target = Path("reference-stage")
+    target.mkdir()
+    for file in ("image", "image.root", "persist.zfs"):
+        (target/file).write_bytes(Path(file).read_bytes())
+    (target/"recovery.json").write_text(body)
+    (target/"VERIFIED").write_text(pin)
+    restore = ["infra", "restore-reference", "witness.pub", "proof"]
+    args = [pin, record["repository"], "verify", target]
+    assert json.loads(run(*restore, *args))["manifest_sha256"] == pin
+    run(*restore, "0"*64, *args[1:], fail=True)
+    run(*restore, pin, "0"*64, "verify", target, fail=True)
+    run(*restore, *args[:2], "stage", "offline", "new-stage", fail=True)
+    run(*restore, *args[:2], "reconstruct-reference", target, "peer", plan["release"]["image"], fail=True)
+    (target/"persist.zfs").write_bytes(b"changed")
+    run(*restore, *args, fail=True)

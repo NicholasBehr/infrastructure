@@ -5,6 +5,25 @@ machine tests below used the restricted Incus test project, isolated machines
 and synthetic data. Only the explicitly authorized Storage Box exercise used
 hosted backup storage. No production secrets were used.
 
+## Replacement with signed files only
+
+The paired lab rehearsal now supplies the replacement with the staged image,
+persist stream, manifest, signed proof, witness public key and independent
+pins. Only the extraction client reads the mock Borg recovery item. After
+source removal the replacement refused a missing or incorrect source host,
+reconstructed the isolated guest and passed the application probe, payload
+checksum and post-capture marker checks. Cleanup of both VMs and ISO volumes
+was verified. This run used a local Borg server.
+
+In the separate operator-run cloud test, the Mac recovered the original
+enrollment probe from local encrypted escrow, imported it into native
+1Password fields and verified the seed downloaded from hosted storage.
+The source captured the upgraded test guest. The operator restored the
+original authorization file and confirmed the writer was denied with no
+established port-23 session. The Mac verified the cold copy against the
+source journal digest and verified the signed files with the administrator
+agent key. Cloud reconstruction and replacement writer enrollment are open.
+
 ## Deployment escrow and cross-host recovery
 
 Two separate exercises cover handoff and reconstruction. The local provider

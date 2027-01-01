@@ -499,6 +499,9 @@ fn main() -> Result<()> {
         }
         ["direct-accept", dir] => return direct::accept(Path::new(dir)),
         ["serve-writer", root, id, key] => return storage::serve(Path::new(root), id, key),
+        ["restore-reference", key, record, manifest, repository, action @ ..] => {
+            return borg::restore_reference(key, record, manifest, repository, action);
+        }
         ["recovery", key, record, action @ ..] => {
             let r = escrow::input()?;
             return borg::witnessed(&r, key, record, action);

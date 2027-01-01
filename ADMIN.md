@@ -458,6 +458,31 @@ pinned image fingerprint as arguments, the test proof and escrow in that
 directory, staged files under `good` and the witness pin in `/run/witness.pub`.
 It deliberately leaves evidence in the disposable VM.
 
+## Restore a staged reference without transferring Borg credentials
+
+For the single-volume test deployment `reference-01`, first run the
+escrow-backed `recovery ... verify` on the Mac. Independently pin the witness
+public key, source manifest SHA-256, Borg repository ID and image fingerprint
+before accepting any files on the new test host. Keep the recovery item,
+private keys and encrypted repository on the Mac. Only transfer the witness
+public key, signed manifest and verified staging directory over a private link.
+The extracted volume contains plaintext. Use a private root-owned copy on
+the target and verify the witness fingerprint through the console.
+
+```sh
+infra restore-reference witness.pub point.json "$manifest" "$repository" verify recovered
+infra restore-reference witness.pub point.json "$manifest" "$repository" \
+  reconstruct-reference recovered "$target" "$fingerprint" --from-host "$source"
+```
+
+Use the same empty quarantine parent and explicit startup checks described
+below. The manifest digest must come from the source receipt, independently
+of the transfer. This command cannot extract archives. The pinned deployment
+contract requires a test reference guest with only a protected persist volume.
+It checks the same writer separation, release, volume and file evidence as the
+escrow-backed command. Reconstruction leaves the container stopped and
+isolated. It grants no backup access.
+
 ## Reconstruct the offline reference fixture
 
 On a freshly installed, networkless, single-disk test VM use this **instead

@@ -173,11 +173,31 @@ fn member(home: &Path, r: &Recovery, archive: &str, file: &str, dest: &Path) -> 
     output.sync_all()?;
     Ok(())
 }
-fn validate(r: &Recovery, point: &str, raw: &[u8]) -> Result<Value> {
+// Only the extraction step needs Borg key material.
+struct Claims<'a> {
+    project: &'a str,
+    deployment: &'a str,
+    repository: &'a str,
+    assignment: &'a Assignment,
+    legacy: Option<(&'a str, &'a str)>,
+}
+
+impl<'a> From<&'a Recovery> for Claims<'a> {
+    fn from(r: &'a Recovery) -> Self {
+        Self {
+            project: &r.project,
+            deployment: &r.deployment,
+            repository: &r.repository,
+            assignment: &r.assignment,
+            legacy: (r.schema == 1).then_some((&r.host, &r.writer_public)),
+        }
+    }
+}
+
+fn validate(r: &Claims<'_>, point: &str, raw: &[u8]) -> Result<Value> {
     check!(
         r.project == "test"
-            && matches!(r.schema, 1 | 2)
-            && name(&r.deployment)
+            && name(r.deployment)
             && point.starts_with("backup-guests-")
             && point.len() <= 128
             && point
@@ -210,7 +230,7 @@ fn validate(r: &Recovery, point: &str, raw: &[u8]) -> Result<Value> {
             && m["recovery_point"] == point
             && m["archive"] == archive
             && scope["host"].as_str().is_some_and(name)
-            && (r.schema == 2 || scope["host"] == r.host)
+            && r.legacy.is_none_or(|(host, _)| scope["host"] == host)
             && scope["deployment"] == r.deployment
             && scope["service"] == r.assignment.service
             && scope["repository_id"] == r.repository
@@ -275,7 +295,7 @@ fn validate(r: &Recovery, point: &str, raw: &[u8]) -> Result<Value> {
     Ok(m)
 }
 
-fn check_files(dir: &Path, r: &Recovery, m: &Value) -> Result<()> {
+fn check_files(dir: &Path, r: &Claims<'_>, m: &Value) -> Result<()> {
     let mut files = BTreeSet::from([
         "image".to_owned(),
         "image.root".to_owned(),
@@ -323,19 +343,62 @@ fn check_files(dir: &Path, r: &Recovery, m: &Value) -> Result<()> {
 // The witness signs the exact archived bytes. Its public key must be pinned
 // independently of both the writer and the repository being recovered.
 pub fn witnessed(r: &Recovery, key: &str, record: &str, action: &[&str]) -> Result<()> {
+    inspect(&r.into(), key, record, action, Evidence::Escrow(r))
+}
+
+// The operator pins the exact manifest verified against escrow on the Mac.
+// This entry point cannot decrypt archives or enroll a writer.
+pub fn restore_reference(
+    key: &str,
+    record: &str,
+    manifest: &str,
+    repository: &str,
+    action: &[&str],
+) -> Result<()> {
+    check!(
+        repository.len() == 64 && repository.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid repository pin"
+    );
+    let claims = Claims {
+        project: "test",
+        deployment: "reference-01",
+        repository,
+        assignment: &Assignment {
+            service: "reference".into(),
+            protected: vec!["persist".into()],
+        },
+        legacy: None,
+    };
+    inspect(&claims, key, record, action, Evidence::Pinned(manifest))
+}
+
+enum Evidence<'a> {
+    Escrow(&'a Recovery),
+    Pinned(&'a str),
+}
+
+fn inspect(
+    r: &Claims<'_>,
+    key: &str,
+    record: &str,
+    action: &[&str],
+    evidence: Evidence<'_>,
+) -> Result<()> {
     let signed: Signed = decode(&read(record)?)?;
     let pinned = String::from_utf8(read(key)?)?;
-    check!(
-        r.schema == 2 || public(&pinned)? != public(&r.writer_public)?,
-        "writer cannot witness its own backup"
-    );
+    if let Some((_, writer)) = r.legacy {
+        check!(
+            public(&pinned)? != public(writer)?,
+            "writer cannot witness its own backup"
+        );
+    }
     let document: Value = verify(&signed, "infrastructure-test-recovery-v1", &pinned)?;
     let point = document["recovery_point"]
         .as_str()
         .ok_or("missing recovery point")?;
     let raw = signed.body.as_bytes();
     let m = validate(r, point, raw)?;
-    if r.schema == 2 {
+    if r.legacy.is_none() {
         let writer = m["binding"]["writer_sha256"]
             .as_str()
             .ok_or("missing capture writer")?;
@@ -347,6 +410,9 @@ pub fn witnessed(r: &Recovery, key: &str, record: &str, action: &[&str]) -> Resu
         );
     }
     let expected = digest(raw);
+    if let Evidence::Pinned(pin) = evidence {
+        check!(pin == expected, "untrusted manifest digest");
+    }
     let verified = |dir: &Path| -> Result<()> {
         check_files(dir, r, &m)?;
         check!(
@@ -359,7 +425,16 @@ pub fn witnessed(r: &Recovery, key: &str, record: &str, action: &[&str]) -> Resu
     let mut quarantine = None;
     match action {
         ["plan"] => {}
-        ["stage", repo, dest] => stage(r, Path::new(repo), point, &expected, Path::new(dest))?,
+        ["stage", repo, dest] => stage(
+            match evidence {
+                Evidence::Escrow(record) => record,
+                Evidence::Pinned(_) => return Err("stage requires escrow".into()),
+            },
+            Path::new(repo),
+            point,
+            &expected,
+            Path::new(dest),
+        )?,
         ["verify", dest] => verified(Path::new(dest))?,
         [op @ ("receive" | "resume-receive"), dest, target] => {
             check!(m["scope"]["host"] == *target, "unexpected capture host");
@@ -376,7 +451,7 @@ pub fn witnessed(r: &Recovery, key: &str, record: &str, action: &[&str]) -> Resu
             let source = m["scope"]["host"].as_str().ok_or("missing capture host")?;
             let options = match options {
                 ["--from-host", from, rest @ ..]
-                    if *from == source && source != *target && r.schema == 2 =>
+                    if *from == source && source != *target && r.legacy.is_none() =>
                 {
                     rest
                 }
@@ -437,7 +512,7 @@ pub fn stage(r: &Recovery, repo: &Path, point: &str, expected: &str, dest: &Path
     member(home, r, point, "recovery.json", home)?;
     let raw = read(home.join("recovery.json"))?;
     check!(digest(&raw) == expected, "untrusted manifest digest");
-    let m = validate(r, point, &raw)?;
+    let m = validate(&r.into(), point, &raw)?;
     let image = m["release"]["image"].as_str().ok_or("missing image")?;
     fs::DirBuilder::new().mode(0o700).create(dest)?;
     for file in ["image", "image.root"] {
@@ -456,7 +531,7 @@ pub fn stage(r: &Recovery, repo: &Path, point: &str, expected: &str, dest: &Path
     manifest.write_all(&raw)?;
     manifest.sync_all()?;
     File::open(dest)?.sync_all()?;
-    check_files(dest, r, &m)?;
+    check_files(dest, &r.into(), &m)?;
     let mut ready = File::create_new(dest.join("VERIFIED"))?;
     ready.write_all(expected.as_bytes())?;
     ready.sync_all()?;

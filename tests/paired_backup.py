@@ -119,13 +119,15 @@ def recover(source, iso, plan, admin, proof, receipt):
         target.guest("""cd /root
         tar xf pair.tar
         zfs create -o canmount=off -o mountpoint=none system/host/recovery""")
-        command=f"{cli} recovery witness.pub proof reconstruct-reference good peer {image}"
+        repository = receipt["scope"]["repository_id"]
+        pin = receipt["manifest_sha256"]
+        command=f"{cli} restore-reference witness.pub proof {pin} {repository} reconstruct-reference good peer {image}"
         for option in ("", "--from-host wrong"):
-            target.guest(f"cd /root; if {command} {option}; then exit 1; fi",input=escrow)
+            target.guest(f"cd /root; if {command} {option}; then exit 1; fi")
         target.guest(f"""cd /root
         test "$(zfs list -Hr -o name system/host/recovery)" = system/host/recovery
         {command} --from-host vm
-        incus start local:{ID} --project test""", input=escrow)
+        incus start local:{ID} --project test""")
         target.wait(INSIDE + "systemctl is-active reference.service")
         target.guest(INSIDE + "reference-check verify persist", input=probe)
         target.guest(INSIDE + "test ! -e /persist/after-capture")
