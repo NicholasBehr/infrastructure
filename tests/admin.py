@@ -198,6 +198,29 @@ with tempfile.TemporaryDirectory() as tmp:
     run(*qualify, fail=True)
     assert Path("vault.json").read_bytes() == original
     Path("vault.json").unlink()
+    run("infra", "init", "import-state", "signer", "--test-vault", "v"*26)
+    source = Path("legacy")
+    source.mkdir()
+    Path("offline").rename(source/"repository")
+    Path("offline.age").rename(source/"recovery.age")
+    migrate = ("infra", "import-escrow", "import-state", "recovery", source, "archive", record["repository"])
+    run(*migrate[:-1], "0"*64, fail=True)
+    run(*migrate[:-2], "events", record["repository"], fail=True)
+    assert not Path("vault.json").exists()
+    Path("ack").unlink()
+    run(*migrate, fail=True)
+    imported = Path("vault.json").read_text()
+    assert "verified escrow for archive" in run(*migrate)
+    assert run(*migrate).startswith("verified escrow")
+    assert Path("vault.json").read_text() == imported
+    assert record["writer_public"] not in imported
+    assert run("infra","recover-json",source/"repository",data=imported) == "recovered probe for archive"
+    Path("vault.json").unlink()
+    run(*migrate, fail=True)
+    assert not Path("vault.json").exists()
+    Path("ack").touch()
+    (source/"repository").rename("offline")
+    (source/"recovery.age").rename("offline.age")
     run("admin", "init", root, "recovery", "signer", "--test-vault", "v"*26)
     with agent():
         init = ("infra", "init", "agent-state", "@1password", "--test-vault", "v"*26)

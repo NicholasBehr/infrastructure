@@ -101,7 +101,6 @@ fn recipient(path: &Path) -> Result<String> {
             .into(),
     )
 }
-#[cfg(feature = "legacy-fixture")]
 fn decrypt(identity: &Path, file: &Path) -> Result<String> {
     run(
         Command::new(env!("AGE")).arg("-d").arg("-i").arg(identity),
@@ -491,7 +490,9 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     let (root, plans) = match words.as_slice() {
-        ["storage-access", root] => (fs::canonicalize(root)?, ""),
+        ["storage-access", root] | ["import-escrow", root, _, _, _, _] => {
+            (fs::canonicalize(root)?, "")
+        }
         ["qualify-escrow", "--create-test-item"] => return vault::qualify(),
         ["direct-init", dir, host, id, admin] => {
             return direct::init(Path::new(dir), host, id, admin)
@@ -543,6 +544,17 @@ fn main() -> Result<()> {
             || (cfg.schema == 2 && cfg.vault.as_deref().is_some_and(vault::valid)),
         "unsupported config"
     );
+    if let ["import-escrow", _, identity, source, deployment, repository] = words.as_slice() {
+        check!(cfg.schema == 2, "use new test state");
+        return escrow::import(
+            &root,
+            cfg.vault.as_deref().ok_or("missing vault")?,
+            Path::new(identity),
+            Path::new(source),
+            deployment,
+            repository,
+        );
+    }
     if matches!(words.as_slice(), ["storage-access", _]) {
         return storage_box::qualify(&cfg);
     }

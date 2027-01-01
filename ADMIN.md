@@ -23,8 +23,28 @@ writer. Host writer private keys stay on the installation that generated them.
 **Test cutover.** Use a fresh provider directory and empty test vault. The
 direct client no longer accepts the old ledger, slash-separated item titles
 or concealed JSON records. Keep the previous client and its matching records
-for any old recovery points. No command converts, overwrites or deletes them.
+for any old recovery points. The one-way import below leaves all original records intact.
 The offline compatibility fixtures still exercise the old protocol.
+
+### Recover an existing test deployment from local escrow
+
+When the original vault item is unavailable, use the new test state with
+its pinned vault, the original age identity and the old deployment directory
+containing `recovery.age` and `repository`. Supply the deployment and the
+64-character Borg repository ID from an independent provisioning receipt.
+
+```sh
+infra import-escrow STATE IDENTITY OLD_DEPLOYMENT_DIR DEPLOYMENT REPOSITORY_ID
+```
+
+The client verifies the probe in a private copy using the exported key before
+creating the native Secure Note. It reads the item back and repeats recovery
+using only the saved fields and the repository. Host and writer authority
+stay with the original installation. No repository is uploaded or activated.
+Keep the original state and the new state's `import-DEPLOYMENT` receipt.
+After a lost response, repeat the same command to verify the saved item.
+If it is missing or conflicts with the receipt, stop and inspect the vault.
+The command never overwrites an item or retries an uncertain create.
 
 ## Keep the administrative signer in 1Password
 

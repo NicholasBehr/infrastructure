@@ -155,3 +155,44 @@ pub fn load(
     }
     Ok((item, r))
 }
+
+// One-way test migration. Never adopt the old writer or modify either provider.
+pub fn import(
+    root: &Path,
+    vault: &str,
+    identity: &Path,
+    source: &Path,
+    id: &str,
+    expected: &str,
+) -> Result<()> {
+    let mut r: Recovery = decode(decrypt(identity, &source.join("recovery.age"))?.as_bytes())?;
+    check!(
+        r.schema == 1 && r.project == "test" && r.deployment == id && r.repository == expected,
+        "wrong legacy recovery identity"
+    );
+    r.schema = 2;
+    r.host.clear();
+    r.writer_public.clear();
+    check!(parse(&fields(&r))? == r, "invalid legacy escrow");
+    let repo = source.join("repository");
+    borg::recover(&r, &repo)?;
+
+    let dir = root.join(format!("import-{id}"));
+    let hash = digest(&encode(&r)?);
+    let first = !dir.try_exists()?;
+    if first {
+        absent(vault, id)?;
+        fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        atomic(&dir, "creating", hash.as_bytes())?;
+    }
+    check!(
+        read(dir.join("creating"))? == hash.as_bytes(),
+        "different import already started"
+    );
+    // An ambiguous create must only retry readback, never create another item.
+    let (item, saved) = load(&dir, vault, id, first.then_some(&r))?;
+    drop(r);
+    borg::recover(&saved, &repo)?;
+    println!("verified escrow for {id}, repository {expected}, item {item}");
+    Ok(())
+}
