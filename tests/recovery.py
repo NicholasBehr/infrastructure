@@ -42,6 +42,7 @@ def point(record, repo, number, corrupt=False, guids=None, *, instance="offline"
                     archive="streams-"+name, scope=scope, release=release, snapshots=snapshots,
                     binding=dict(repository_id=record["repository"], service_id=scope["service_id"],
                                  revision=release["revision"], image=fp), sha256=hashes)
+    manifest["binding"]["writer_sha256"] = digest(record["writer_public"].encode())
     raw = json.dumps(manifest).encode()
     Path("recovery.json").write_bytes(raw)
     archive(name, "recovery.json")

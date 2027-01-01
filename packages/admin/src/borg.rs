@@ -173,6 +173,36 @@ fn member(home: &Path, r: &Recovery, archive: &str, file: &str, dest: &Path) -> 
     output.sync_all()?;
     Ok(())
 }
+// Bind the acknowledged revocation to an independently signed point in
+// the actual cold copy. This is not evidence that SSH sessions were drained.
+pub fn handoff(
+    r: &Recovery,
+    signer: &str,
+    old: &str,
+    proof: &str,
+    repo: &Path,
+    host: &str,
+) -> Result<String> {
+    let signed: Signed = decode(&read(proof)?)?;
+    let doc: Value = verify(&signed, "infrastructure-test-recovery-v1", signer)?;
+    let point = doc["recovery_point"].as_str().ok_or("missing point")?;
+    let raw = signed.body.as_bytes();
+    let manifest = validate(&r.into(), point, raw)?;
+    check!(
+        manifest["scope"]["host"] != host
+            && manifest["binding"]["writer_sha256"] == old
+            && digest(public(signer)?.as_bytes()) != old,
+        "wrong capture host or retired writer"
+    );
+    let tmp = verified_copy(r, repo)?;
+    member(tmp.path(), r, point, "recovery.json", tmp.path())?;
+    check!(
+        read(tmp.path().join("recovery.json"))? == raw,
+        "cold copy does not match witness"
+    );
+    Ok(digest(raw))
+}
+
 // Only the extraction step needs Borg key material.
 struct Claims<'a> {
     project: &'a str,

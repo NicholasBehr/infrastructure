@@ -215,6 +215,37 @@ with tempfile.TemporaryDirectory() as tmp:
     assert Path("vault.json").read_text() == imported
     assert record["writer_public"] not in imported
     assert run("infra","recover-json",source/"repository",data=imported) == "recovered probe for archive"
+    # The existing signed archive, not a newly initialized repository,
+    # authorizes the one destination chosen after external revocation.
+    body = Path("recovered/recovery.json").read_text()
+    signature = run("ssh-keygen", "-Y", "sign", "-n", "infrastructure-test-recovery-v1",
+                    "-f", "signer", data=body)
+    Path("old-point").write_text(json.dumps(dict(body=body,signature=signature+"\n")))
+    plan = dict(plans["vm"]["provisioning"], id="peer", hostname="peer",
+                guests={"archive":record["assignment"]})
+    Path("handoff-plans").write_text(json.dumps({"peer":{"provisioning":plan}}))
+    old = hashlib.sha256(record["writer_public"].encode()).hexdigest()
+    def destination(folder):
+        Path(folder).mkdir(mode=0o700)
+        pin = run("infra","direct-init",folder,"peer","archive","signer.pub")
+        return ["infra","direct","import-state","handoff-plans","signer","peer","archive",
+                folder,pin,"--replace-revoked",old,"--from-import","old-point",source/"repository"]
+    handoff = destination("successor")
+    run(*handoff[:10], "0"*64, *handoff[11:], fail=True)
+    assert not Path("successor/archive/binding").exists()
+    with agent():
+        run("ssh-add","signer")
+        result = run(*["@1password" if x=="signer" else x for x in handoff])
+    assert result == run(*handoff)
+    receipt = json.loads(result)
+    assert receipt["repository"] == record["repository"] and receipt["writer"] != old
+    assert receipt["provider_grant"] == "external"
+    assert hashlib.sha256(receipt["public_key"].encode()).hexdigest() == receipt["writer"]
+    assert record["passphrase"] not in result
+    assert not Path("import-state/deployments/archive").exists()
+    assert Path("vault.json").read_text() == imported
+    run(*destination("conflicting"), fail=True)
+    assert not Path("conflicting/archive/binding").exists()
     Path("vault.json").unlink()
     run(*migrate, fail=True)
     assert not Path("vault.json").exists()

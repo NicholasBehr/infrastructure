@@ -576,43 +576,19 @@ fn main() -> Result<()> {
             id,
             direct::Via::Ssh,
             installation,
-            match options {
-                [] => None,
-                ["--replace-revoked", old] => Some(*old),
-                _ => return Err("invalid replacement".into()),
-            },
+            options,
         );
     }
-    if let ["direct", _, _, key, host, id, dir, pin] = words.as_slice() {
-        return direct::send(
-            &root,
-            &cfg,
-            plans,
-            key,
-            host,
-            id,
-            direct::Via::Local(Path::new(dir)),
-            pin,
-            None,
-        );
-    }
-    if let ["direct-session", _, _, key, host, id, dir, pin, prior @ ..] = words.as_slice() {
-        let old = match prior {
-            [] => None,
-            ["--replace-revoked", old] => Some(*old),
-            _ => return Err("invalid replacement".into()),
+    if let [mode @ ("direct" | "direct-session"), _, _, key, host, id, dir, pin, options @ ..] =
+        words.as_slice()
+    {
+        let dir = Path::new(dir);
+        let via = if *mode == "direct" {
+            direct::Via::Local(dir)
+        } else {
+            direct::Via::Pipe(dir)
         };
-        return direct::send(
-            &root,
-            &cfg,
-            plans,
-            key,
-            host,
-            id,
-            direct::Via::Pipe(Path::new(dir)),
-            pin,
-            old,
-        );
+        return direct::send(&root, &cfg, plans, key, host, id, via, pin, options);
     }
     if let ["revoke-writer", _, key, id] = words.as_slice() {
         if *key == agent::SELECTOR {

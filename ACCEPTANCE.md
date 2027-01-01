@@ -22,7 +22,18 @@ The source captured the upgraded test guest. The operator restored the
 original authorization file and confirmed the writer was denied with no
 established port-23 session. The Mac verified the cold copy against the
 source journal digest and verified the signed files with the administrator
-agent key. Cloud reconstruction and replacement writer enrollment are open.
+agent key.
+
+With the source powered off, the operator installed a fresh cloud VM with
+an empty Incus test project and a new Tailscale identity. The console
+verified the tool digest and witness fingerprint, then reconstructed
+reference 1.0.1 from the signed files. The restore used no Borg credentials
+on the replacement. An early readiness poll reported command not found.
+The subsequent offline application check passed, the restored token matched
+the source checksum and the container was running without a NIC. The
+replacement has not yet demonstrated automatic reconciliation or a fresh
+backup using its own writer. Keep the source fenced and the recovery point
+retained until handoff is verified.
 
 ## Deployment escrow and cross-host recovery
 
@@ -43,7 +54,7 @@ the later marker was absent. Both VMs and the temporary ISO were removed.
 
 This run used a local provider and mock vault. The earlier hosted exercise
 below used the previous escrow format. The Mac checks below cover native fields and agent access separately.
-Hosted writer handoff and recovery with this format remain open.
+The cloud test above covers recovery. Hosted writer handoff remains open.
 
 ## Mac qualification with 1Password CLI 2.44.0
 

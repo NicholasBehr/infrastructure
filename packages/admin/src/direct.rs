@@ -156,8 +156,18 @@ pub fn send(
     id: &str,
     via: Via,
     pin: &str,
-    replace: Option<&str>,
+    options: &[&str],
 ) -> Result<()> {
+    let (replace, imported) = match options {
+        [] => (None, None),
+        ["--replace-revoked", old] if !matches!(via, Via::Local(_)) => (Some(*old), None),
+        ["--replace-revoked", old, "--from-import", proof, repo]
+            if !matches!(via, Via::Pipe(_)) =>
+        {
+            (None, Some((*old, *proof, Path::new(repo))))
+        }
+        _ => return Err("invalid replacement".into()),
+    };
     check!(
         cfg.vault.is_some()
             && name(id)
@@ -198,54 +208,83 @@ pub fn send(
     let mut initial = None;
     let parent = root.join("deployments");
     let path = parent.join(id);
-    if let Some(old) = replace {
+    let (item, r) = if let Some((old, proof, repo)) = imported {
+        let dir = root.join(format!("import-{id}"));
         let next = digest(peer.writer.as_bytes());
         check!(
-            old.len() == 64
+            !path.try_exists()?
+                && policy.active(id).is_none()
+                && dir.join("item").is_file()
+                && old.len() == 64
                 && old.bytes().all(|b| b.is_ascii_hexdigit())
-                && path.join("pin").is_file()
-                && next != old,
-            "invalid replacement"
+                && public(&peer.writer)? == peer.writer
+                && next != old
+                && peer.writer != cfg.signer,
+            "invalid imported replacement"
         );
-        let prior = path.join(format!("retired-{old}"));
-        check!(
-            !path.join(format!("retired-{next}")).try_exists()?,
-            "retired writer"
-        );
-        if policy.revoked(id) {
-            policy.verify(id, old)?;
-            storage::drained(root, id)?;
-            if prior.try_exists()? {
-                check!(read(prior)? == pin.as_bytes(), "conflicting replacement");
-            }
-        } else {
-            // Lost final response. Only the exact acknowledged replacement can resume.
-            policy.verify(id, &next)?;
-            check!(
-                read(prior)? == pin.as_bytes() && read(path.join("pin"))? == pin.as_bytes(),
-                "unexpected active writer"
-            );
+        let (item, r) = escrow::load(&dir, vault, id, None)?;
+        check!(&r.assignment == assignment, "escrow binding changed");
+        let manifest = borg::handoff(&r, &cfg.signer, old, proof, repo, host)?;
+        // Reserve before sending the passphrase. A lost reply must not permit
+        // a second destination to obtain the same credentials.
+        let claim = encode(&json!({"manifest":manifest,"peer":pin,"retired":old}))?;
+        let file = dir.join("handoff");
+        if !file.try_exists()? {
+            atomic(&dir, "handoff", &claim)?;
         }
-    } else if !path.try_exists()? {
-        let tmp = tempfile::tempdir_in(root)?;
-        escrow::absent(vault, id)?;
-        let record = borg::create(tmp.path(), id, assignment)?;
-        atomic(tmp.path(), "creating", digest(&encode(&record)?).as_bytes())?;
-        initial = Some(record);
-        atomic(tmp.path(), "pin", pin.as_bytes())?;
-        fs::rename(tmp.path(), &path)?;
-        File::open(parent)?.sync_all()?;
-    }
-    check!(
-        replace.is_some() || read(path.join("pin"))? == pin.as_bytes(),
-        "deployment already paired"
-    );
-    let (item, r) = escrow::load(&path, vault, id, initial.as_ref())?;
-    check!(
-        r.deployment == id && &r.assignment == assignment,
-        "escrow binding changed"
-    );
-    borg::recover(&r, &path.join("repository"))?;
+        check!(read(file)? == claim, "conflicting imported handoff");
+        (item, r)
+    } else {
+        if let Some(old) = replace {
+            let next = digest(peer.writer.as_bytes());
+            check!(
+                old.len() == 64
+                    && old.bytes().all(|b| b.is_ascii_hexdigit())
+                    && path.join("pin").is_file()
+                    && next != old,
+                "invalid replacement"
+            );
+            let prior = path.join(format!("retired-{old}"));
+            check!(
+                !path.join(format!("retired-{next}")).try_exists()?,
+                "retired writer"
+            );
+            if policy.revoked(id) {
+                policy.verify(id, old)?;
+                storage::drained(root, id)?;
+                if prior.try_exists()? {
+                    check!(read(prior)? == pin.as_bytes(), "conflicting replacement");
+                }
+            } else {
+                // Lost final response. Only the exact acknowledged replacement can resume.
+                policy.verify(id, &next)?;
+                check!(
+                    read(prior)? == pin.as_bytes() && read(path.join("pin"))? == pin.as_bytes(),
+                    "unexpected active writer"
+                );
+            }
+        } else if !path.try_exists()? {
+            let tmp = tempfile::tempdir_in(root)?;
+            escrow::absent(vault, id)?;
+            let record = borg::create(tmp.path(), id, assignment)?;
+            atomic(tmp.path(), "creating", digest(&encode(&record)?).as_bytes())?;
+            initial = Some(record);
+            atomic(tmp.path(), "pin", pin.as_bytes())?;
+            fs::rename(tmp.path(), &path)?;
+            File::open(parent)?.sync_all()?;
+        }
+        check!(
+            replace.is_some() || read(path.join("pin"))? == pin.as_bytes(),
+            "deployment already paired"
+        );
+        let (item, r) = escrow::load(&path, vault, id, initial.as_ref())?;
+        check!(
+            r.deployment == id && &r.assignment == assignment,
+            "escrow binding changed"
+        );
+        borg::recover(&r, &path.join("repository"))?;
+        (item, r)
+    };
     let d = Delivery {
         peer,
         repository: r.repository.clone(),
@@ -284,6 +323,13 @@ pub fn send(
     };
     let ack: String = verify(&decode(&reply)?, ACK, &d.peer.writer)?;
     check!(ack == digest(&encode(&d)?), "delivery mismatch");
+    if imported.is_some() {
+        println!(
+            "{}",
+            json!({"host":host,"deployment":id,"repository":r.repository,"writer":digest(d.peer.writer.as_bytes()),"public_key":d.peer.writer,"item":item,"provider_grant":"external"})
+        );
+        return Ok(());
+    }
     if let Some(old) = replace {
         policy.replace(id, old, &d.peer.writer)?;
         policy.validate_paths(root)?;

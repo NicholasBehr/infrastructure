@@ -316,6 +316,36 @@ ownership, a fresh backup and independent evidence before network release.
 6. Verify readiness, a fresh backup and independent evidence before network
    release. This test client does not implement automatic live cutover.
 
+### Hand off an imported deployment on an external provider
+
+An imported escrow receipt has no local provider or local writer record.
+Only after the old host is fenced, its provider grant removed, sessions
+drained and a new login denied, use the Mac's signed recovery proof and
+the encrypted cold copy downloaded after revocation. Keep the import
+receipt and use the same signer and test vault as the import state.
+Check the installation pin on the new console before running this command.
+
+```sh
+infra provision-ssh STATE PLANS @1password TARGET DEPLOYMENT INSTALLATION_PIN \
+  --replace-revoked OLD_WRITER_DIGEST --from-import SIGNED_POINT COLD_COPY
+```
+
+The old digest is an explicit operator acknowledgement of revocation.
+The client verifies it against the signed manifest and checks the exact
+archived bytes, repository key, probe, assignment and replacement peer.
+Before sending the Borg passphrase it reserves that specific peer and
+manifest under `STATE/import-DEPLOYMENT/handoff`. A retry must match them.
+This one-time import path refuses another handoff to a different installation.
+If the acknowledgement is lost, retry with identical inputs. Never remove
+the reservation to work around a mismatch.
+
+The signed delivery contains the Borg passphrase needed by the backup runner.
+The Storage Box management key and the administrator signing key remain
+with the agent. The receipt reports the new writer public key after proof
+of possession. An external grant still requires an independently checked
+provider change. The local policy and the downloaded repository stay
+unchanged. Never use a local serve-writer command on the Storage Box.
+
 ## Escrow contract
 
 The direct client creates one Secure Note with string fields for deployment,
