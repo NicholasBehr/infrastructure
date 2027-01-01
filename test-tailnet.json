@@ -1,0 +1,57 @@
+{
+  "tagOwners": {
+    "tag:infra-test-host": ["group:infra-admins"]
+  },
+  "grants": [
+    {
+      "src": ["group:infra-admins"],
+      "dst": ["tag:infra-test-host"],
+      "ip": ["tcp:22"]
+    }
+  ],
+  "ssh": [
+    {
+      "action": "check",
+      "src": ["group:infra-admins"],
+      "dst": ["tag:infra-test-host"],
+      "users": ["admin"]
+    }
+  ],
+  "tests": [
+    {
+      "src": "NicholasBehr@github",
+      "proto": "tcp",
+      "accept": ["tag:infra-test-host:22"],
+      "deny": ["tag:infra-test-host:443", "tag:infra-test-host:8443"]
+    },
+    {
+      "src": "tag:t3",
+      "proto": "tcp",
+      "deny": ["tag:infra-test-host:22", "tag:infra-test-host:443", "tag:infra-test-host:8443"]
+    },
+    {
+      "src": "tag:infra-test-host",
+      "proto": "tcp",
+      "deny": [
+        "tag:infra-test-host:22",
+        "tag:incus-host:22",
+        "tag:incus-host:443",
+        "tag:incus-host:8443",
+        "tag:t3:443",
+        "tag:kafka:9092",
+        "tag:kafka:9094",
+        "tag:media-library:2222",
+        "tag:nextcloud:443",
+        "tag:immich:443"
+      ]
+    }
+  ],
+  "sshTests": [
+    {
+      "src": "NicholasBehr@github",
+      "dst": ["tag:infra-test-host"],
+      "check": ["admin"],
+      "deny": ["root"]
+    }
+  ]
+}

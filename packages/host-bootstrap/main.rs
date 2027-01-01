@@ -158,11 +158,64 @@ fn verify_node(host: &str, server: &str) -> Result<String> {
     }
     Ok(id)
 }
-fn enrollment(host: &str, server: &str, apply: bool) -> Result<()> {
+#[derive(Clone, Copy, PartialEq)]
+enum Access {
+    Status,
+    PipedKey,
+    ConsoleSsh,
+}
+
+fn test_tag(node: &str) -> Result<()> {
+    json(node, r#".Self.Tags == ["tag:infra-test-host"]"#)
+        .map_err(|_| "expected only tag:infra-test-host")?;
+    Ok(())
+}
+
+fn console_access(host: &str, server: &str) -> Result<String> {
+    let id = verify_node(host, server)?;
+    test_tag(&output("tailscale", &["status", "--json"])?)?;
+    output("tailscale", &["set", "--ssh"])?;
+    if json(&output("tailscale", &["debug", "prefs"])?, ".RunSSH")? != "true" {
+        return Err("Tailscale SSH is not enabled".into());
+    }
+    Ok(id)
+}
+
+fn enrollment(host: &str, server: &str, access: Access) -> Result<()> {
     if server == "-" {
         return Err("no control server configured".into());
     }
+    let apply = access != Access::Status;
+    if access == Access::ConsoleSsh
+        && (!std::io::stdin().is_terminal()
+            || !std::io::stderr().is_terminal()
+            || !server.starts_with("https://"))
+    {
+        return Err(
+            "interactive SSH enrollment requires a terminal and HTTPS test controller".into(),
+        );
+    }
     match status()?.as_str() {
+        "NeedsLogin" if access == Access::ConsoleSsh && !Path::new(NODE).try_exists()? => {
+            // Interactive approval URL goes only to the attached console.
+            if !Command::new("tailscale")
+                .args([
+                    "up",
+                    "--advertise-tags=tag:infra-test-host",
+                    "--timeout=5m",
+                    "--accept-dns=false",
+                    "--accept-routes=false",
+                    &format!("--login-server={server}"),
+                    &format!("--hostname={host}"),
+                ])
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .status()?
+                .success()
+            {
+                return Err("interactive Tailscale enrollment failed".into());
+            }
+        }
         "Running" => {}
         "NeedsLogin" if apply && !Path::new(NODE).try_exists()? => {
             if std::io::stdin().is_terminal() {
@@ -189,7 +242,28 @@ fn enrollment(host: &str, server: &str, apply: bool) -> Result<()> {
         }
         _ => return Err("enrollment pending or existing node needs operator review".into()),
     }
-    let id = verify_node(host, server)?;
+    let id = if access == Access::ConsoleSsh {
+        match console_access(host, server) {
+            Ok(id) => id,
+            Err(e) => {
+                output("tailscale", &["down"]).map_err(|_| {
+                    "SSH verification failed and disconnect failed, revoke test node immediately"
+                })?;
+                return Err(e);
+            }
+        }
+    } else {
+        let id = verify_node(host, server)?;
+        if access == Access::Status
+            && json(
+                &output("tailscale", &["debug", "prefs"])?,
+                ".RunSSH | tostring",
+            )? == "true"
+        {
+            test_tag(&output("tailscale", &["status", "--json"])?)?;
+        }
+        id
+    };
     if !Path::new(NODE).try_exists()? {
         if !apply {
             return Err("no recorded enrollment".into());
@@ -224,11 +298,15 @@ fn main() -> Result<()> {
             println!("Prepared test/{id} ({role}, {host})");
             Ok(())
         }
-        [action] if action == "status" => enrollment(host, server, false),
+        [action] if action == "status" => enrollment(host, server, Access::Status),
         [action, expected] if action == "enroll" && expected == id => {
             output("systemctl", &["is-active", "host-bootstrap.service"])?;
-            enrollment(host, server, true)
+            enrollment(host, server, Access::PipedKey)
         }
-        _ => Err("expected prepare, status or enroll DEPLOYMENT_ID".into()),
+        [action, expected] if action == "login-ssh" && expected == id => {
+            output("systemctl", &["is-active", "host-bootstrap.service"])?;
+            enrollment(host, server, Access::ConsoleSsh)
+        }
+        _ => Err("expected prepare, status, enroll or login-ssh DEPLOYMENT_ID".into()),
     }
 }

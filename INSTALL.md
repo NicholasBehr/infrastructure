@@ -40,6 +40,97 @@ data. Signature checks cannot detect every form of raw data.
    target. Check `cat /etc/infrastructure/deployment`, `systemctl --failed`
    and, on Incus, `hostid`, `zpool status` and the mounts below.
 
+## Console takeover from Linux
+
+A role has one installed closure. The ISO and the optional `incus-kexec`
+or `gateway-kexec` bundle both carry it. The RAM installer takes over a
+disposable x86_64 KVM/QEMU VM already booted via UEFI with Secure Boot off.
+Use a trusted source OS with systemd, kexec-tools, GNU cpio and coreutils.
+Keep an independent graphical or serial console and a rescue boot available.
+The handoff disconnects SSH. No provider API, remote login daemon, or
+Tailscale credential is required to boot the installer.
+
+Build on a trusted x86_64 Linux builder. From a clean checkout, copy the
+bundle to a private writable directory on disk outside the checkout. The
+RAM image is large. Avoid tmpfs and budget space for two copies plus the
+build. For example, on the disposable source OS:
+
+```sh
+drv=$(nix path-info --derivation 'path:.#incus-kexec')
+bundle=$(nix-store --realise --option max-jobs 1 --option cores 1 "$drv")
+mkdir -m 700 /root/takeover
+cp "$bundle"/* /root/takeover/
+```
+
+Place only the selected host's validated, non-secret `install` JSON
+projection at `/root/takeover/plan.json`. Use a stable whole-disk by-id,
+the verified uplink MAC and an HTTPS controller for the isolated test
+tailnet. The checksum file catches corruption. Authenticate the source
+and transfer separately. Open the console before running:
+
+```sh
+cd /root/takeover && ./takeover --boot-installer
+```
+
+The launcher appends the public plan to the RAM image and requests an
+orderly kexec shutdown. If loading or shutdown fails, inspect
+`/sys/kernel/kexec_loaded` before another attempt. Never force a reboot
+with an unreviewed kernel staged. On the console, inspect `/proc/cmdline`,
+`/run/plan.json`, `lsblk` and `ip link`. Run `host-install /run/plan.json`.
+An occupied disk must fail this check. The launcher never erases it.
+A replacement requires a separate operator-reviewed reset of that exact
+disposable disk. Until then a normal firmware reboot returns to the old OS.
+
+After successful preflight on a blank disk, use
+`host-install /run/plan.json --apply-console DEPLOYMENT_ID` at the console.
+This interactive variant prompts for a new local root password after the
+offline install. Use a unique disposable password. Never put it in a plan.
+Existing unattended `--apply` behavior is unchanged. Reboot into the installed
+system, log in locally and check `systemctl status host-bootstrap`.
+
+### Operator-controlled Tailscale SSH
+
+For shared-tailnet qualification, [test-tailnet.json](test-tailnet.json)
+is an additive example for the operator's existing groups and tags.
+Merge the one new tag owner into `tagOwners` and append each array's
+entries to the corresponding array. Preserve every existing entry.
+Review the entire policy for broader matching grants and require the
+policy editor's network and SSH tests to pass. Tests assert behavior,
+they do not enforce denials. Only infrastructure admins should be able
+to initiate TCP 22 to the test tag. Give the test tag no source grants.
+This isolates tailnet connectivity only. Separately restrict public
+ingress and keep the out-of-band console available.
+
+Use `https://controlplane.tailscale.com` for hosted Tailscale. Never
+authenticate an untagged personal device first or reuse a production
+tag. Confirm that the login request is for the intended test deployment
+with only `tag:infra-test-host`. Cancel unexpected requests. After the
+trial remove the node from the admin console, including before reinstall.
+Tagged device keys can outlive the test.
+
+With the reviewed policy in place, run
+`host-bootstrap login-ssh DEPLOYMENT_ID` at that console. Approve the
+displayed URL privately in the intended account. This opts in to
+Tailscale SSH on the installed node. It does not enable public OpenSSH.
+The client checks the control URL, hostname, running state, SSH preference
+and node ID. It requires exactly the test tag before enabling SSH and
+attempts to disconnect on verification failure. The local `admin` user
+has no sudo grant. Use the console for root operations. Verify `host-bootstrap status` and a separate SSH login from
+the authorized Mac as `admin` before closing the console. A running node alone does
+not prove the tailnet permits login. Keep the existing piped `enroll`
+path for noninteractive enrollment without SSH.
+
+### Offline takeover rehearsal
+
+Run `python3 -B tests/takeover.py` from the repository root with the
+restricted lab-test enrollment. It uses the shared native fixture, one
+networkless 4 GiB VM and a synthetic occupied disk. It checks RAM boot,
+unchanged plan and disk contents, refusal of an occupied disk and a
+noninteractive password prompt, then installs with a random console
+password and boots from disk. It checks for an unprivileged admin account,
+inactive public SSH and no existing enrollment. This does not exercise a
+cloud provider, DHCP, live policy evaluation or Tailscale login.
+
 ## Safety and storage
 
 The [installer](packages/host-install/main.rs) requires a schema 1 test plan,

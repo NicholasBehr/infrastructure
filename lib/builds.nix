@@ -19,6 +19,12 @@ let
       ];
       closure = target.config.system.build.toplevel;
       medium = configure [ (import ../systems/medium.nix { inherit name closure; }) ];
+      ram = configure [
+        (import ../systems/medium.nix {
+          inherit name closure;
+          ram = true;
+        })
+      ];
       root = import ./container-image.nix {
         inherit pkgs;
         system = closure;
@@ -37,7 +43,14 @@ let
     assert target.config.boot.isContainer == (!host);
     {
       inherit target;
-      packages = lib.mapAttrs' (key: value: lib.nameValuePair "${name}-${key}" value) outputs;
+      packages =
+        lib.mapAttrs' (key: value: lib.nameValuePair "${name}-${key}" value) outputs
+        // lib.optionalAttrs host {
+          "${name}-kexec" = import ./takeover.nix {
+            inherit pkgs;
+            inherit (ram) config;
+          };
+        };
       contract = {
         inherit kind system;
         artifacts = lib.mapAttrs (key: value: {

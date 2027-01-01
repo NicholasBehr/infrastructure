@@ -1,5 +1,11 @@
 use std::{
-    collections::HashSet, env, error::Error, fs, io::Read, os::unix::fs::MetadataExt, path::Path,
+    collections::HashSet,
+    env,
+    error::Error,
+    fs,
+    io::{IsTerminal, Read},
+    os::unix::fs::MetadataExt,
+    path::Path,
     process::Command,
 };
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -119,8 +125,10 @@ fn pools(disks: &[&str], n: usize, shared: u64) -> Result<()> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
-    if !(args.len() == 1 || (args.len() == 3 && args[1] == "--apply")) {
-        return Err("usage: host-install PLAN.json [--apply DEPLOYMENT_ID]".into());
+    if !(args.len() == 1
+        || (args.len() == 3 && matches!(args[1].as_str(), "--apply" | "--apply-console")))
+    {
+        return Err("usage: host-install PLAN.json [--apply|--apply-console DEPLOYMENT_ID]".into());
     }
     let file = fs::canonicalize(&args[0])?;
     let plan = read(
@@ -196,6 +204,10 @@ fn main() -> Result<()> {
         )
     {
         return Err("requires matching deployment ID and a disposable KVM/QEMU VM".into());
+    }
+    let console = args[1] == "--apply-console";
+    if console && !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+        return Err("console setup requires an interactive terminal".into());
     }
     let _lock = fs::File::create_new("/run/host-install.started")?;
     fs::create_dir_all("/mnt")?;
@@ -304,6 +316,18 @@ fn main() -> Result<()> {
     )?;
     if !Path::new("/mnt/boot/EFI/BOOT/BOOTX64.EFI").exists() {
         return Err("missing EFI fallback loader".into());
+    }
+    if console {
+        println!("Set a fresh local test password for the installed root console.");
+        run(
+            "nixos-enter",
+            &[
+                "--root",
+                "/mnt",
+                "-c",
+                "/nix/var/nix/profiles/system/sw/bin/passwd root",
+            ],
+        )?;
     }
     run("umount", &["-R", "/mnt"])?;
     if incus {

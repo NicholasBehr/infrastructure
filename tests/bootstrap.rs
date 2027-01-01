@@ -18,3 +18,23 @@ fn absent_pool_is_distinct_from_drift() {
         assert!(check(&invalid).is_err());
     }
 }
+
+#[test]
+fn console_login_rejects_unconfigured_or_insecure_controller() {
+    for server in ["-", "http://127.0.0.1:8080"] {
+        assert!(enrollment("lab", server, Access::ConsoleSsh).is_err());
+    }
+}
+
+#[test]
+fn ssh_needs_exact_test_identity() {
+    assert!(test_tag(r#"{"Self":{"Tags":["tag:infra-test-host"]}}"#).is_ok());
+    for node in [
+        r#"{"Self":{}}"#,
+        r#"{"Self":{"Tags":[]}}"#,
+        r#"{"Self":{"Tags":["tag:incus-host"]}}"#,
+        r#"{"Self":{"Tags":["tag:infra-test-host","tag:incus-host"]}}"#,
+    ] {
+        assert!(test_tag(node).is_err());
+    }
+}

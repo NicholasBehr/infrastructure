@@ -73,5 +73,10 @@ in
       ExecStopPost = "${storage}/bin/host-storage stop";
     };
   };
+  # Unprivileged Tailscale SSH destination. No password, keys or sudo grant.
+  users.users.admin = {
+    isNormalUser = true;
+    hashedPassword = "!";
+  };
   services.tailscale.enable = true;
 }
