@@ -6,6 +6,13 @@ let
   compile = import ../../lib/deployment-inventory.nix { inherit lib services; };
   render = patch: compile (lib.recursiveUpdate declaration patch);
   baseline = render { };
+  dual = {
+    uplinkMac = "02:00:00:00:00:01";
+    ipv6 = {
+      address = "2001:db8::1/64";
+      gateway = "fe80::1";
+    };
+  };
   additional = declaration.guests.documents // {
     name = "docs-personal";
   };
@@ -32,6 +39,7 @@ let
     administrative.project = "default";
     unknownProject.project = "preview";
     insecureControl.hosts.vm.install.controlServer = "http://example.invalid";
+    missingUplink.hosts.vm.install.ipv6 = "auto";
     multicastMac.hosts.vm.install.uplinkMac = "01:00:00:00:00:00";
     unknownService.guests.events.service = "missing";
     multipleOwners.guests.documents.host = [
@@ -149,6 +157,13 @@ assert
 assert resized.vm.runtime != baseline.vm.runtime && resized.vm.install == baseline.vm.install;
 assert resized.vm.provisioning == baseline.vm.provisioning && resized.physical == baseline.physical;
 assert diskChange.vm.install != baseline.vm.install && diskChange.vm.runtime == baseline.vm.runtime;
+assert render { hosts.vm.install = dual; } == lib.recursiveUpdate baseline { vm.install = dual; };
+assert
+  (render {
+    hosts.vm.install = dual // {
+      ipv6 = "auto";
+    };
+  }).vm.install.ipv6 == "auto";
 assert exact.vm.runtime.guests == baseline.vm.runtime.guests;
 {
   rejected = builtins.length (builtins.attrNames invalid);

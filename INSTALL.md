@@ -253,6 +253,40 @@ HTTP endpoint. Run it inside the disposable VM before enrollment. No control
 server or credential is bundled with the target. Use only operator-owned
 synthetic test infrastructure.
 
+### Optional dual stack
+
+Keep `install.uplinkMac` and choose one IPv6 policy. Omit `install.ipv6` to
+preserve IPv4-only uplink configuration. Set `install.ipv6 = "auto";` for
+router advertisements and SLAAC on a trusted network. This mode ignores
+advertised DNS servers and search domains. It cannot discover a routed
+allocation on a network without advertisements.
+
+For a static assignment, use the provider's assigned address and next hop.
+The following example uses documentation space.
+
+```nix
+install.ipv6 = {
+  address = "2001:db8:1234::1/64";
+  gateway = "fe80::1";
+};
+```
+
+Before takeover, inspect `ip -6 addr show scope global` and
+`ip -6 route show default` on the source OS. Confirm the permanent address,
+prefix and on-link gateway against the allocation. Avoid copying temporary
+addresses or assuming that every provider uses the same gateway.
+
+The installer validates the setting before disk changes. The local
+`/etc/infrastructure/ipv6` file contains either `auto` or the CIDR and
+gateway separated by a space. At boot `host-network` renders a networkd
+drop-in under `/run` for the MAC-matched uplink. The IPv4 DHCP configuration
+stays intact. Older generations without the renderer ignore the setting.
+A closure upgrade alone does not update this host-local input. Verify
+`ip -6 address show scope global`, `ip -6 route show default` and an external
+IPv6 connection before confirming a trial boot.
+
+### Local preparation
+
 At each boot, `host-bootstrap.service` checks the test deployment, role and
 running hostname. Incus hosts wait for their local daemon and check both ZFS
 GUIDs and their expected dataset mappings. They register missing pools and

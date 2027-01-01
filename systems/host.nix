@@ -12,6 +12,7 @@ let
       ''
         mkdir -p "$out/bin"
         rustc --edition 2021 ${../packages/host-install/storage.rs} -o "$out/bin/host-storage"
+        rustc --edition 2021 ${../packages/host-install}/network.rs -o "$out/bin/host-network"
         wrapProgram "$out/bin/host-storage" --prefix PATH : ${
           lib.makeBinPath [
             pkgs.coreutils
@@ -29,6 +30,17 @@ in
     ./bootstrap.nix
     ./provision.nix
   ];
+  # Render only for this boot. An older generation ignores the setting.
+  systemd.services.host-network = {
+    wantedBy = [ "systemd-networkd.service" ];
+    before = [ "systemd-networkd.service" ];
+    unitConfig.DefaultDependencies = false;
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = "${storage}/bin/host-network";
+    };
+  };
   boot.loader.systemd-boot = {
     enable = true;
     configurationLimit = 2;

@@ -53,6 +53,12 @@ let
     );
     install = field (record {
       storage = field storage;
+      ipv6 = optional (types.nullOr (
+        types.either (types.enum [ "auto" ]) (record {
+          address = field (types.strMatching "[0-9a-fA-F:]+/([1-9]|[1-9][0-9]|1[01][0-9]|12[0-8])");
+          gateway = field (types.strMatching "[0-9a-fA-F:]+");
+        })
+      )) null;
       uplinkMac = optional (types.nullOr (types.strMatching "[0-9a-f][02468ace](:[0-9a-f]{2}){5}")) null;
       controlServer = optional (types.nullOr (types.strMatching "(http://127[.]0[.]0[.]1:8080|https://[a-z0-9][a-z0-9.-]*[a-z0-9])")) null;
     });
@@ -134,6 +140,7 @@ let
         ;
     in
     require ((h.system == "incus") == (h.budget != null)) "${id} needs a budget only for Incus"
+    && require (h.install.ipv6 == null || h.install.uplinkMac != null) "${id} IPv6 requires an uplink"
     && (
       if layout == "single" then
         require (disk != null && fast == [ ] && bulk == [ ]) "${id} requires one disk"
@@ -239,7 +246,12 @@ let
       children = assigned id;
     in
     {
-      install = identity // h.install // { inherit (h) hostname; };
+      install =
+        identity
+        // lib.filterAttrs (key: v: v != null || key != "ipv6") h.install
+        // {
+          inherit (h) hostname;
+        };
       runtime = identity // {
         inherit (inventory) providerConnections;
         inherit (h)
