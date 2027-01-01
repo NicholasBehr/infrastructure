@@ -16,7 +16,6 @@ path = "src/main.rs"
 
 [features]
 identity = []
-lab = []
 fleet = []
 
 [lib]

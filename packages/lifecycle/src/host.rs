@@ -16,11 +16,22 @@ struct Trial {
     after: String,
     boot: String,
     guest: Option<String>,
+    profile: String,
 }
 
 fn invoke(exe: &str, args: &[&str]) -> Result<()> {
     if !tool(exe).args(args).status()?.success() {
         return Err(format!("{exe} {} failed", args[0]).into());
+    }
+    Ok(())
+}
+
+pub(super) fn ensure_idle() -> Result<()> {
+    for marker in ["preparing.json", "trial.json"] {
+        require!(
+            !Path::new(STATE).join(marker).try_exists()?,
+            "host trial pending"
+        );
     }
     Ok(())
 }
@@ -91,7 +102,8 @@ fn verify(role: &str, pins: &[&str]) -> Result<VerifiedHost> {
 struct Occupant {
     _deployment: File,
     _instance: File,
-    plan: Plan,
+    scope: Scope,
+    release: Release,
     binding: String,
 }
 
@@ -104,22 +116,22 @@ fn occupant(fleet: &VerifiedHost) -> Result<Option<Occupant>> {
     let instance = backup::instance_lock("demo")?;
     instance.try_lock()?;
     require!(!held(&dir)?, "guest held");
-    let journal: Journal = serde_json::from_slice(&read(&dir.join("current.json"))?)?;
-    let plan = journal.plan.ok_or("missing guest plan")?;
+    let current = dir.join("current.json");
+    if current.try_exists()? {
+        let journal: Journal = serde_json::from_slice(&read(&current)?)?;
+        let plan = journal.plan.ok_or("missing guest plan")?;
+        require!(
+            journal.phase == Phase::Committed && journal.binding == plan.binding()?,
+            "unresolved guest transaction"
+        );
+    }
     let (scope, release) = backup::installed("demo")?;
     require!(
-        journal.phase == Phase::Committed
-            && journal.binding == plan.binding()?
-            && plan.after == release
-            && serde_json::to_value(&scope)? == serde_json::to_value(&plan.scope)?
-            && fleet::verified_scope(&scope)?.generation() == fleet.generation()
+        fleet::verified_scope(&scope)?.generation() == fleet.generation()
             && fleet::choose(fleet, &scope.service, &scope.upgrade, Some(&release))?.is_none(),
         "guest not converged"
     );
-    plan.recovery(
-        journal.post.as_deref().ok_or("missing recovery point")?,
-        &release,
-    )?;
+    let binding = backup::host_point(&scope, &release)?;
     invoke(
         "incus",
         &[
@@ -138,8 +150,9 @@ fn occupant(fleet: &VerifiedHost) -> Result<Option<Occupant>> {
     Ok(Some(Occupant {
         _deployment: deployment,
         _instance: instance,
-        plan,
-        binding: journal.binding,
+        scope,
+        release,
+        binding,
     }))
 }
 
@@ -250,8 +263,26 @@ fn confirm(role: &str, trial: &Trial) -> Result<()> {
     );
     invoke("host-storage", &["verify"])?;
     let next = entry(&trial.after)?;
-    invoke("nix-env", &["--profile", PROFILE, "--set", &trial.after])?;
-    invoke("bootctl", &["set-default", &next])
+    // Reuse the exact generation whose entry was booted. Creating another
+    // profile link for the same closure makes subsequent trials ambiguous.
+    let link = format!("{PROFILE}-{}-link", trial.profile.parse::<u64>()?);
+    require!(
+        fs::canonicalize(link)? == Path::new(&trial.after),
+        "trial profile changed"
+    );
+    let previous = profile_generation()?;
+    let switch = |generation: &str| {
+        invoke(
+            "nix-env",
+            &["--profile", PROFILE, "--switch-generation", generation],
+        )
+    };
+    switch(&trial.profile)?;
+    if let Err(error) = invoke("bootctl", &["set-default", &next]) {
+        switch(&previous)?;
+        return Err(error);
+    }
+    Ok(())
 }
 
 pub(super) fn run(args: &[&str]) -> Result<()> {
@@ -277,6 +308,7 @@ pub(super) fn run(args: &[&str]) -> Result<()> {
     let lock = lifecycle_lock(dir)?;
     let pending = dir.join("trial.json");
     let failed = dir.join("rejected.json");
+    let preparing = dir.join("preparing.json");
     if args == ["host-confirm"] {
         let trial = serde_json::from_slice(&read(&pending)?)?;
         let result = confirm(role, &trial);
@@ -288,6 +320,9 @@ pub(super) fn run(args: &[&str]) -> Result<()> {
                 failed
             },
         )?;
+        if result.is_ok() && dir.join("rejected.json").try_exists()? {
+            fs::remove_file(dir.join("rejected.json"))?;
+        }
         lock.sync_all()?;
         return result;
     }
@@ -296,13 +331,11 @@ pub(super) fn run(args: &[&str]) -> Result<()> {
         verify(role, pins)?;
         return Ok(());
     }
+    ensure_idle()?;
     let retry = args == ["host-stage", "retry"];
     let reboot = retry || args == ["host-stage", "reboot"];
     require!(
-        (args == ["host-stage"] || reboot)
-            && !pending.try_exists()?
-            && !dir.join("confirmed.json").try_exists()?
-            && retry == failed.try_exists()?,
+        (args == ["host-stage"] || reboot) && retry == failed.try_exists()?,
         "trial requires inspection"
     );
     let fleet = verify(role, &[])?;
@@ -317,7 +350,8 @@ pub(super) fn run(args: &[&str]) -> Result<()> {
     let after = select(&fleet, role, &before)?;
     invoke("nix-store", &["--verify-path", &after])?;
     let guest = occupant(&fleet)?;
-    let trial = Trial {
+    let mut trial = Trial {
+        profile: String::new(),
         guest: binding(&guest),
         generation: fleet.generation(),
         before,
@@ -326,6 +360,7 @@ pub(super) fn run(args: &[&str]) -> Result<()> {
     };
     if retry {
         let prior: Trial = serde_json::from_slice(&read(&failed)?)?;
+        trial.profile = prior.profile.clone();
         require!(
             trial.boot != prior.boot
                 && Trial {
@@ -336,9 +371,23 @@ pub(super) fn run(args: &[&str]) -> Result<()> {
         );
     } else {
         let runner = dir.join("trial-runner");
-        std::os::unix::fs::symlink(env::current_exe()?, runner)?;
+        let previous = dir.join("confirmed.json");
+        if previous.try_exists()? {
+            let last: Trial = serde_json::from_slice(&read(&previous)?)?;
+            require!(
+                last.after == trial.before && last.generation < trial.generation,
+                "unexpected previous confirmation"
+            );
+        }
+        // A power loss during bootloader preparation must leave evidence
+        // before any profile or boot entry can change.
+        backup::save(&preparing, &serde_json::to_value(&trial)?)?;
+        let link = dir.join("trial-runner.next");
+        std::os::unix::fs::symlink(env::current_exe()?, &link)?;
+        fs::rename(link, runner)?;
         let old = profile_generation()?;
         invoke("nix-env", &["--profile", PROFILE, "--set", &trial.after])?;
+        trial.profile = profile_generation()?;
         invoke(
             "nix-env",
             &["--profile", PROFILE, "--switch-generation", &old],
@@ -363,11 +412,13 @@ pub(super) fn run(args: &[&str]) -> Result<()> {
             && select(&current, role, &trial.before)? == trial.after,
         "stale host selection"
     );
-    backup::save(&pending, &serde_json::to_value(&trial)?)?;
+    backup::save(&preparing, &serde_json::to_value(&trial)?)?;
+    fs::rename(&preparing, &pending)?;
+    lock.sync_all()?;
     if let Some(g) = &guest {
-        g.plan.check(&g.plan.after, State::Online)?;
-        g.plan.stop()?;
-        g.plan.check(&g.plan.after, State::StoppedOnline)?;
+        g.scope.check(&g.release, State::Online)?;
+        g.scope.stop()?;
+        g.scope.check(&g.release, State::StoppedOnline)?;
     }
     invoke("bootctl", &["set-oneshot", &candidate])?;
     println!("armed one-shot host trial");

@@ -5,6 +5,50 @@ machine tests below used the restricted Incus test project, isolated machines
 and synthetic data. Only the explicitly authorized Storage Box exercise used
 hosted backup storage. No production secrets were used.
 
+## Milestone 6 consolidation
+
+The signed two-deployment fixture reported a revoked deployment as blocked
+and its sibling as eligible for placement with a single writer slot. It used
+simulated observations. Concurrent mutation of multiple guests on a physical
+host remains unqualified.
+
+The occupied VM rejected a damaged publication, a replay and incomplete
+image delivery. The systemd timer failed closed without its publisher.
+After publication resumed, the missing Borg relay left the admitted plan
+at PreBackup. A fresh invocation resumed that binding and committed both
+recovery points. The observed rotation probe gap was bounded by 53.96 s
+in this run. A hold was observed on the next timer pass.
+
+A Git-only increase from 512 to 768 MiB kept the writer peer, UUID and
+payload hashes. A scheduled capture refreshed the recovery evidence.
+The VM drained the guest, rejected a candidate without its mirror and
+returned to the prior root. Retry promoted the signed candidate. After
+another cold boot the timer converged, the old staging key was unavailable
+and a fresh encrypted capture succeeded. The test removed the VM and ISO.
+
+The gateway refused a simulated interrupted preparation. It fell back
+when the signed mirror was withheld, promoted the retry and accepted two
+more distinct signed patches on that installation. The installation key
+remained unchanged. The VM and ISO were removed. This covers userspace
+rejection and a preparation marker. It does not prove automatic recovery
+from a firmware hang or arbitrary power loss.
+
+The Prowlarr rehearsal used the inspected test images and synthetic
+credentials with the same Rust backup, reconstruction, release and
+rotation paths. The source rejected startup without persistence. Three
+API tags and the configuration digest survived destruction of the first
+VM and restoration from a witnessed image and two encrypted Borg-backed
+ZFS streams. After writer rotation and replacement capture the new VM
+released the application onto an isolated bridge. The hardened image
+committed with distinct pre- and post-upgrade points. SQLite integrity,
+configuration, tags and the replacement persist GUID were checked again.
+The measured 206.1 seconds includes teardown, replacement and the upgrade.
+Both machines and their installation media were removed.
+
+This is a synthetic two-volume layout for the same upstream application
+version. No live vault, tailnet, hosted repository, public cache upload,
+physical firmware or production workload participated.
+
 ## Milestone 5 delivery, host maintenance and migration
 
 The isolated reference VM rejected a damaged bundle and an older signed
@@ -499,7 +543,7 @@ that continues renewing an old administrator approval.
 ## Local publication and withdrawal
 
 All four hosted checks passed at `3e29ddd`. The subsequent
-[local publisher test](packages/provision/src/publish.rs) paired a test
+historical local publisher test paired a test
 receiver and published a withdrawal. It recreated the state after the
 private checkpoint commit but before the reader rename. Retrying restored
 the exact signed bytes without advancing generation 2. The publisher
@@ -522,7 +566,7 @@ independent evidence. No hosted publisher or SFTP delivery was exercised.
 ## Synthetic SFTP delivery
 
 All four hosted checks passed at `ec522c6`. The next local Linux check ran
-[the transport](packages/provision/src/sftp.rs) against OpenSSH in inetd
+the retired transport against OpenSSH in inetd
 mode over pipes. It used synthetic credentials without opening a listener.
 The reader downloaded the originally paired bundle. An unrelated client
 key failed, an incorrect host pin blocked both roles and a read-only
@@ -546,7 +590,7 @@ The server must enforce directory isolation and exclusive publisher access.
 ## Signed inventory publication
 
 All four hosted checks passed at `6e944af`. The next local
-[publisher rehearsal](tests/publisher.py) used the compiled gateway and
+historical publisher rehearsal used the compiled gateway and
 two Incus host fixtures. It signed each runtime alongside the assignments
 and encrypted records, removed the administrator private key and published
 two generations per host. Bundles retained the exact runtime and omitted

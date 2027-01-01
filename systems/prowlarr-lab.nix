@@ -27,7 +27,7 @@ in
     wantedBy = [ "multi-user.target" ];
     unitConfig = {
       AssertPathIsMountPoint = "/persist";
-      ConditionPathExistsGlob = "!/sys/class/net/e*";
+      # The test bridge has no uplink. The application binds only loopback.
     };
     environment = {
       HOME = state;

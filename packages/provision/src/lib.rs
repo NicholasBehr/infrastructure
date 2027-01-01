@@ -30,9 +30,7 @@ $vis struct $name {$( $(#[$attr])* $vis $k:$v),*}
 }}
 #[cfg(feature = "fleet")]
 pub mod fleet;
-mod publish;
 mod reconcile;
-mod sftp;
 record!(pub Assignment{service:String,protected:Vec<String>});
 record!(pub Plan{schema:u32,project:String,id:String,system:String,hostname:String,guests:BTreeMap<String,Assignment>});
 record!(pub Peer {
@@ -591,14 +589,6 @@ fn consume(dir: &Path, identity: &str, cp: &Checkpoint) -> Result<()> {
     );
     Ok(())
 }
-fn fetch(dir: &Path) -> Result<Vec<u8>> {
-    sftp::Connection::new(
-        Path::new("/etc/infrastructure"),
-        "reader",
-        &dir.join("keys/reader"),
-    )?
-    .fetch(dir)
-}
 fn receiver(dir: &Path, identity: &str, args: &[String]) -> Result<()> {
     let lock = File::open(dir)?;
     lock.try_lock()?;
@@ -626,14 +616,10 @@ fn receiver(dir: &Path, identity: &str, args: &[String]) -> Result<()> {
         ["reconcile"] => {
             reconcile::reconcile(dir, identity, Path::new("/etc/infrastructure/runtime.json"))
         }
-        ["status"] | ["pull"] | ["receive", _] => {
+        ["status"] | ["receive", _] => {
             let mut cp: Checkpoint = decode(&read(path)?)?;
             if words[0] != "status" {
-                let new: Bundle = decode(&if words[0] == "pull" {
-                    fetch(dir)?
-                } else {
-                    read(words[1])?
-                })?;
+                let new: Bundle = decode(&read(words[1])?)?;
                 checked(&new, &cp.admin, &cp.publisher, now()?)?;
                 advance(&cp.bundle, &new)?;
                 cp.bundle = new;
@@ -641,7 +627,7 @@ fn receiver(dir: &Path, identity: &str, args: &[String]) -> Result<()> {
             consume(dir, identity, &cp)
         }
         _ => Err(
-            "expected init, pair ADMIN.pub INDEX.pub SHA256 FILE, receive FILE, pull, reconcile or status"
+            "expected init, pair ADMIN.pub INDEX.pub SHA256 FILE, receive FILE, reconcile or status"
                 .into(),
         ),
     }
@@ -667,8 +653,6 @@ pub fn cli() -> Result<()> {
                 prior.first().map(Path::new),
             )?)?
         }
-        #[cfg(feature = "lab")]
-        ["lab", dir, args @ ..] => return reconcile::executor::dispatch(Path::new(dir), args),
         ["inspect", runtime, observed] => reconcile::inspect(runtime, observed)?,
         ["plan", plan] => {
             let (p, _) = input_plan(&read(plan)?)?;
@@ -679,14 +663,6 @@ pub fn cli() -> Result<()> {
                 }
                 Ok(())
             };
-        }
-        ["deliver", state, host, config] => {
-            let config = Path::new(config);
-            let writer = sftp::Connection::new(config, "writer", &config.join("upload"))?;
-            return publish::upload(Path::new(state), host, &writer);
-        }
-        ["publish", state, host, approval, key, pins @ ..] => {
-            return publish::run(Path::new(state), host, approval, key, pins);
         }
         ["renew", approval, admin, generation, key] => {
             encode(&renew(approval, &pin(admin)?, generation.parse()?, key)?)?

@@ -94,7 +94,16 @@ class VM:
         preflight()
         assert not self.machines() and not self.volumes()
         print("creating", self.vm, self.iso, flush=True)
-        self.outer("storage", "volume", "import", "lab-test:fast", iso, self.iso, "--type=iso")
+        try:
+            self.outer("storage", "volume", "import", "lab-test:fast", iso, self.iso, "--type=iso")
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            # A lost acknowledgement may leave a finished import. Never
+            # replay it or boot an image whose import was not confirmed.
+            preflight()
+            operations=json.loads(self.outer("operation","list","lab-test:","--format=json"))
+            if self.volumes() and not any(self.iso in str(op["resources"]) for op in operations):
+                self.cleanup_iso()
+            raise
         try:
             self.outer("init", self.vm, "--empty", "--vm", "--no-profiles", "-s", "fast",
                        "-c", "limits.cpu=2", "-c", "limits.memory=4GiB", "-c", "security.secureboot=false",
@@ -110,14 +119,18 @@ class VM:
                     self.outer("stop", self.vm, "--timeout", "120")
                 assert self.inspect() == "Stopped"
                 self.outer("delete", self.vm)
-            preflight()
-            volume, = self.volumes()
-            assert (volume["project"] == "test" and volume["type"] == "custom"
-                    and volume["content_type"] == "iso" and volume["name"] == self.iso
-                    and not volume["used_by"])
-            self.outer("storage", "volume", "delete", "lab-test:fast", self.iso)
-            assert not self.machines() and not self.volumes()
-            print("verified cleanup", self.prefix, flush=True)
+            self.cleanup_iso()
+
+    def cleanup_iso(self):
+        preflight()
+        assert not self.machines()
+        volume, = self.volumes()
+        assert (volume["project"] == "test" and volume["type"] == "custom"
+                and volume["content_type"] == "iso" and volume["name"] == self.iso
+                and not volume["used_by"])
+        self.outer("storage", "volume", "delete", "lab-test:fast", self.iso)
+        assert not self.machines() and not self.volumes()
+        print("verified cleanup", self.prefix, flush=True)
 
     def guest(self, script, **kw):
         return run("incus", "exec", self.vm, *TEST, "-T", "--", BASH, "-lc",
@@ -184,6 +197,11 @@ class VM:
         nested("init", "local:"+image["incusFingerprint"], "local:demo", "--no-profiles", "-s", "fast",
                "-d", f"root,size={spec['rootMiB']}MiB", "-c", f"limits.cpu={spec['cpu']}",
                "-c", f"limits.memory={spec['memoryMiB']}MiB", "-c", "boot.autostart=false")
+        if spec["service"]=="prowlarr":
+            nested("start","local:demo")
+            self.wait(INSIDE+"systemctl is-active multi-user.target")
+            self.guest("if "+INSIDE+"systemctl is-active prowlarr; then exit 1; fi")
+            nested("stop","local:demo","--timeout","90")
         for role in ("persist", "data"):
             disk = spec["volumes"][role]
             nested("storage", "volume", "create", "local:"+disk["pool"], "demo-"+role,
@@ -191,10 +209,11 @@ class VM:
             nested("config", "device", "add", "local:demo", role, "disk", "pool="+disk["pool"],
                    "source=demo-"+role, "path=/"+role)
         nested("start", "local:demo")
-        self.wait(INSIDE+"systemctl is-active reference.service")
-        token = secrets.token_hex(32).encode()
-        Path("credential").write_bytes(token)
-        self.guest(INSIDE+"reference-check enroll data", input=token)
+        self.wait(INSIDE+f"systemctl is-active {spec['service']}.service")
+        if spec["service"]=="reference":
+            token = secrets.token_hex(32).encode()
+            Path("credential").write_bytes(token)
+            self.guest(INSIDE+"reference-check enroll data", input=token)
         for role, size in (("persist", 2), ("data", 8)):
             self.guest(INSIDE+f"dd if=/dev/urandom of=/{role}/kept bs=1M count={size} status=none")
         return self.guest(HASH)
@@ -204,57 +223,13 @@ INSIDE = "incus exec local:demo --project test -T -- /run/current-system/sw/bin/
 HASH = INSIDE+"sha256sum /persist/kept /data/kept"
 
 
-def canary(iso, plan, check, next_check):
-    images = [json.loads(Path(path).read_bytes()) for path in (check, next_check)]
-    parts = ["metadata.tar.xz", "rootfs.tar.xz"]
-    for image in images:
-        assert image["target"] == "prowlarr" and image["kind"] == "container"
-        assert len(bytes.fromhex(image["incusFingerprint"])) == 32
-    legacy, candidate = images
-    assert legacy["incusFingerprint"] != candidate["incusFingerprint"]
-    inside = "incus exec local:prowlarr --project test -T -- /run/current-system/sw/bin/"
-    stop = "incus stop local:prowlarr --project test --timeout 90"
-
-    def import_image(directory):
-        for name in parts:
-            vm.push(directory/name, "/run/"+name)
-        vm.guest("incus image import /run/metadata.tar.xz /run/rootfs.tar.xz local: --project test")
-
-    def install(directory, recovering=False):
-        vm.install(plan)
-        import_image(directory)
-        vm.guest(f"""
-            incus init local:{legacy['incusFingerprint']} local:prowlarr --project test --no-profiles -s fast \
-              -d root,size=4096MiB -c limits.cpu=1 -c limits.memory=1024MiB -c boot.autostart=false
-            incus storage volume create local:fast prowlarr-persist size=256MiB security.shifted=true --project test
-        """)
-        if recovering:
-            # Keep the restored volume outside the application's mount point
-            # until extraction completes. Startup must fail without /persist.
-            vm.guest("""
-                incus config device add local:prowlarr restored disk pool=fast source=prowlarr-persist path=/restore --project test
-                incus start local:prowlarr --project test
-            """)
-            vm.wait(inside+"systemctl is-active multi-user.target")
-            vm.guest("if "+inside+"systemctl is-active prowlarr; then exit 1; fi")
-            vm.guest(inside+"mountpoint -q /restore")
-            vm.guest(inside+"tar --numeric-owner -C /restore -xf -", input=restored)
-            vm.guest(stop)
-            vm.guest("incus config device remove local:prowlarr restored --project test")
-        vm.guest("incus config device add local:prowlarr persist disk pool=fast source=prowlarr-persist path=/persist --project test")
-        return check_state()
-
-    def check_state():
-        vm.guest("incus start local:prowlarr --project test")
-        vm.wait(inside+"curl -fsS http://127.0.0.1:9696/ping")
-        assert json.loads(vm.guest(inside+"curl -fsS http://127.0.0.1:9696/ping"))["status"] == "OK"
-        vm.guest(inside+"mountpoint -q /persist")
-        assert vm.guest(inside+"ls /sys/class/net").split() == [b"lo"]
-        assert vm.guest(inside+"sqlite3 -readonly /persist/prowlarr/prowlarr.db 'PRAGMA quick_check;'").strip() == b"ok"
-        return vm.guest(inside+"sha256sum /persist/prowlarr/config.xml"), vm.guest(
-            f"zfs get -Hp -o value guid system/incus/fast/custom/test_prowlarr-persist")
+def canary_state(vm, populate=False):
+    vm.wait(INSIDE+"curl -fsS http://127.0.0.1:9696/ping")
+    assert json.loads(vm.guest(INSIDE+"curl -fsS http://127.0.0.1:9696/ping"))["status"]=="OK"
+    vm.guest(INSIDE+"mountpoint -q /persist")
+    assert vm.guest(INSIDE+"sqlite3 -readonly /persist/prowlarr/prowlarr.db 'PRAGMA quick_check;'").strip()==b"ok"
     # Keep generated credentials inside the disposable guest.
-    api = inside+"""bash -lc 'set -eu
+    api = INSIDE+"""bash -lc 'set -eu
         key=$(sed -n "s:.*<ApiKey>\\(.*\\)</ApiKey>.*:\\1:p" /persist/prowlarr/config.xml)
         test -n "$key"
         curl -fsS -H "X-Api-Key: $key" -H "Content-Type: application/json" http://127.0.0.1:9696/api/v1/tag """
@@ -262,62 +237,48 @@ def canary(iso, plan, check, next_check):
     def tags():
         return json.loads(vm.guest(api+"'"))
 
-    def upgrade(state):
-        import_image(Path(candidate["artifact"]))
-        vm.guest(stop)
-        vm.guest(f"incus rebuild local:{candidate['incusFingerprint']} local:prowlarr --project test")
-        assert check_state() == state
-        assert vm.guest(inside+"cat /etc/service-release") == b"infrastructure/prowlarr/1.0.0"
-        assert vm.guest(inside+"systemctl show prowlarr -p ProtectSystem --value").strip() == b"strict"
-        assert tags() == populated
-
-    machine = VM()
-    with machine.create(iso) as vm:
-        before = install(Path(legacy["artifact"]))
+    if populate:
         for n in range(3):
             payload = json.dumps({"label": f"rehearsal-{n}"}).encode()
             result = json.loads(vm.guest(api+"--data-binary @-'", input=payload))
             assert result["label"] == f"rehearsal-{n}"
-        populated = tags()
-        assert len(populated) == 3
-        vm.guest(inside+"systemctl stop prowlarr")
-        archive = vm.guest(inside+"tar --numeric-owner -C /persist -cf - prowlarr")
-        repo = str(Path("canary.borg").absolute())
-        env = dict(os.environ, BORG_BASE_DIR=str(Path("borg-home").absolute()),
-                   BORG_PASSPHRASE=secrets.token_hex(32))
-        def borg(*args, **kw):
-            return run("borg", *args, env=env, timeout=600, **kw)
-        borg("init", "--encryption=repokey-blake2", repo)
-        for name in parts:
-            shutil.copyfile(Path(legacy["artifact"])/name, name)
-        borg("create", "--compression=none", repo+"::image", *parts)
-        borg("create", repo+"::persist", "-", input=archive)
-        borg("check", "--verify-data", repo)
-        Path("recovered").mkdir()
-        borg("extract", repo+"::image", cwd="recovered")
-        digest = hashlib.sha256()
-        for name in parts:
-            with (Path("recovered")/name).open("rb") as part:
-                while chunk := part.read(1024*1024):
-                    digest.update(chunk)
-        assert digest.hexdigest() == legacy["incusFingerprint"]
-        restored = borg("extract", "--stdout", repo+"::persist", "stdin")
-        assert restored == archive
-        upgrade(before)
-        print("verified populated offline service migration with verified pre-upgrade pair", flush=True)
+    result=tags()
+    assert len(result)==3
+    return result,vm.guest(INSIDE+"sha256sum /persist/prowlarr/config.xml")
 
-    with VM(machine).create(iso) as vm:
-        recovered = install(Path("recovered"), recovering=True)
-        assert machine.uuid != vm.uuid and recovered[0] == before[0] and recovered[1] != before[1]
-        assert tags() == populated
-        upgrade(recovered)
-        print("verified archived root and data on new host and repeated application upgrade", flush=True)
+
+def upgrade_canary(vm,capture,candidate,doc,publish,expected):
+    build=json.loads(Path(candidate).read_bytes())
+    assert build["target"]=="prowlarr"
+    revision=run("git","-C",ROOT,"rev-parse","HEAD").decode().strip()
+    tree=run("git","-C",ROOT,"rev-parse","HEAD^{tree}").decode().strip()
+    doc["catalog"]["prowlarr"]["releases"].append(dict(version="1.0.1",revision=revision,build=build))
+    with contextlib.chdir("fleet"):
+        deliver_bundle(vm,publish,False)
+    folder="/var/lib/host-provision/artifacts/"+build["incusFingerprint"]+"/"
+    vm.guest(f"mkdir -p /etc/infrastructure/lifecycle {folder}")
+    deliver_build(vm.push,candidate,"1.0.1",revision,tree)
+    for file in ("metadata.tar.xz","rootfs.tar.xz"):
+        vm.push(Path(build["artifact"])/file,folder+file)
+    guid="zfs get -Hp -o value guid system/incus/fast/custom/test_demo-persist"
+    before=vm.guest(guid,read_only=True)
+    # Reuse the relay and client directory installed for the replacement backup.
+    command=capture.copy()
+    command[-2]=str(Path(command[-2]).with_name("infra-host"))
+    subprocess.run(command,check=True,timeout=480)
+    journal=json.loads(vm.guest("cat /var/lib/infrastructure-lifecycle/demo/current.json"))
+    assert journal["phase"]=="Committed" and journal["pre"]!=journal["post"]
+    assert journal["plan"]["after"]["image"]==build["incusFingerprint"]
+    assert vm.guest(guid,read_only=True)==before and canary_state(vm)==expected
+    assert vm.guest(INSIDE+"cat /etc/service-release")==b"infrastructure/prowlarr/1.0.0"
+    assert vm.guest(INSIDE+"systemctl show prowlarr -p ProtectSystem --value").strip()==b"strict"
+    print("verified populated Prowlarr migration with the shared Rust lifecycle",flush=True)
 
 
 def deliver_build(push, check, version, revision, tree):
     """One disposable builder signs both releases. Only its public evidence leaves."""
     receipt=json.loads(Path(check).read_bytes())
-    assert receipt["target"]=="reference" and receipt["kind"]=="container"
+    assert receipt["target"] in ("reference","prowlarr") and receipt["kind"]=="container"
     combined=hashlib.sha256()
     for part in ("metadata","rootfs"):
         digest=hashlib.sha256()
@@ -398,20 +359,17 @@ def signed_fleet(vm,runner,candidate,rotation,publication_state):
         print("native fleet selection, withdrawal, writer mismatch and revocation passed", flush=True)
 
 
-def capture_guest(vm,runner,wrapper,controller=False,stage="staging"):
-    vm.guest("umask 077; head -c 32 /dev/urandom >/run/staging-key; "
-             "zfs create -o encryption=aes-256-gcm -o keyformat=raw -o keylocation=file:///run/staging-key "
-             f"-o mountpoint=/var/lib/incus-backup/staging -o canmount=noauto -o quota=1G system/host/{stage}; "
-             f"zfs mount system/host/{stage}; "
-             "chmod 700 /var/lib/incus-backup/staging; mkdir -p /run/infrastructure-lifecycle/client")
+def capture_guest(vm,runner,wrapper,controller=False):
+    vm.guest("mkdir -p /run/infrastructure-lifecycle/client")
     vm.push(ROOT/"tests/native-borg.py", "/run/native-borg.py")
-    vm.push("credential", "/run/native-probe")
+    if Path("credential").exists():
+        vm.push("credential", "/run/native-probe")
     capture = [sys.executable, ROOT/"tests/native-borg.py", vm.vm, sys.executable, runner+("/bin/infra-host" if controller else "/bin/backup-guests"), wrapper]
     subprocess.run(capture, check=True, timeout=300)
     return capture
 
 
-def restore_guest(vm,admin,image):
+def restore_guest(vm,admin,image,service):
     # Only the witnessed recovery pair enters this fresh installation.
     vm.push("witness.pub","/run/witness.pub")
     vm.guest("zfs create -o canmount=off -o mountpoint=none system/host/recovery; mkdir -m700 /run/recovery")
@@ -423,8 +381,9 @@ def restore_guest(vm,admin,image):
              f"{admin}/bin/admin recovery /run/witness.pub proof reconstruct-reference good vm {image}",
              input=Path("source-stage/escrow").read_bytes())
     vm.guest("incus start local:demo --project test")
-    vm.wait(INSIDE+"systemctl is-active reference.service")
-    vm.guest(INSIDE+"reference-check verify data",input=Path("credential").read_bytes())
+    vm.wait(INSIDE+f"systemctl is-active {service}.service")
+    if service=="reference":
+        vm.guest(INSIDE+"reference-check verify data",input=Path("credential").read_bytes())
     vm.guest(INSIDE+"test ! -e /persist/after-capture")
 
 
@@ -442,10 +401,12 @@ def vault_record():
     return item["fields"][0]["value"].encode()
 
 
-def recovery(iso,plan,inventory,host,admin,runner,receipt,wrapper):
+def recovery(iso,plan,inventory,host,admin,runner,receipt,wrapper,candidate=None):
     os.environ["PATH"]=f"{admin}/bin:"+os.environ["PATH"]
     image=json.loads(Path(receipt).read_bytes())
-    revision=run("git","-C",ROOT,"rev-parse","HEAD").decode().strip()
+    service=plan["runtime"]["guests"]["demo"]["service"]
+    assert service==image["target"]==("prowlarr" if candidate else "reference")
+    revision=run("git","-C",ROOT,"rev-parse","HEAD^" if candidate else "HEAD").decode().strip()
     source=VM()
     for machine in (source,VM(source)):
         with machine.create(iso) as vm:
@@ -454,6 +415,8 @@ def recovery(iso,plan,inventory,host,admin,runner,receipt,wrapper):
             vm.tools(runner)
             if vm is source:
                 hashes=vm.demo(image,plan["runtime"]["guests"]["demo"])
+                if candidate:
+                    expected=canary_state(vm,populate=True)
             else:
                 assert vm.uuid!=source.uuid
                 # Re-stage after destruction from Borg with the independent vault record.
@@ -462,7 +425,9 @@ def recovery(iso,plan,inventory,host,admin,runner,receipt,wrapper):
                 run("admin","recovery","witness.pub",folder/"proof","stage",
                     "provider/deployments/demo/repository",folder/"good",input=secret)
                 (folder/"escrow").write_bytes(secret)
-                restore_guest(vm,admin,image["incusFingerprint"])
+                restore_guest(vm,admin,image["incusFingerprint"],service)
+                if candidate:
+                    assert canary_state(vm)==expected
                 assert vm.guest(HASH,read_only=True)==hashes
                 print("reconstructed the witnessed image and both volumes on a fresh host",flush=True)
             contract("bind")
@@ -476,7 +441,7 @@ def recovery(iso,plan,inventory,host,admin,runner,receipt,wrapper):
                     for subject in ("vm","demo"):
                         doc["enrollments"][subject]=enroll(subject,"2",writer_id=writer,installation_id=installation)
                     deliver_fleet(vm,runner,publish,installation,pair=True)
-            capture_guest(vm,runner,wrapper)
+            capture=capture_guest(vm,runner,wrapper)
             contract("witness")
             if vm is source:
                 vm.guest(INSIDE+"touch /persist/after-capture")
@@ -489,11 +454,15 @@ def recovery(iso,plan,inventory,host,admin,runner,receipt,wrapper):
             vm.guest('systemctl stop tailscaled.service; test "$(ls /sys/class/net)" = lo; '
                      "incus network create local:br0 --project test ipv4.address=none ipv6.address=none")
             contract("approve-release","--runner",runner+"/bin/lifecycle")
-            vm.wait(INSIDE+"systemctl is-active reference.service")
+            vm.wait(INSIDE+f"systemctl is-active {service}.service")
             assert vm.guest(HASH,read_only=True)==hashes
-            assert vm.guest(INSIDE+"cat /persist/reference-token",read_only=True)==Path("credential").read_bytes()
+            if candidate:
+                assert canary_state(vm)==expected
+                upgrade_canary(vm,capture,candidate,doc,publish,expected)
+            else:
+                assert vm.guest(INSIDE+"cat /persist/reference-token",read_only=True)==Path("credential").read_bytes()
             vm.guest(INSIDE+"test -e /sys/class/net/eth0")
-            print("seconds from source teardown through release",round(time.monotonic()-loss,1),flush=True)
+            print("seconds from source teardown through final checks",round(time.monotonic()-loss,1),flush=True)
             print("verified replacement capture, writer rotation, fenced release and persistent identity",flush=True)
 
 
@@ -636,29 +605,32 @@ def qualify(vm, plan, inventory, host, admin, runner, receipt, wrapper, candidat
             # The test provider is absent until the relay starts. Only the signed
             # admission can complete. A fresh process must resume that same plan.
             command=f"{runner}/bin/infra-host reconcile"
-            # Start with no valid publication. Restore the forge while the
-            # same watcher is running, then interrupt it after admission.
+            # One process per tick. Speed up only the disposable timer.
             reports=vm.guest(f"""
+                trap 'echo "timer failure at line $LINENO" >&2; systemctl status infra-reconcile.timer infra-reconcile.service --no-pager >&2 || true; journalctl -b -u infra-reconcile.service -n 12 --no-pager >&2' ERR
                 cd /var/lib/lab-forge
                 mv fleet.bundle unavailable
-                work=$(mktemp -d)
-                {runner}/bin/infra-host watch >"$work/out" 2>"$work/log" &
-                watcher=$!
-                trap 'kill "$watcher" || true' EXIT
-                for i in {{1..25}}; do
-                    grep -q 'reconciliation:' "$work/log" && break
+                mkdir -p /run/systemd/system/infra-reconcile.{{service,timer}}.d
+                printf '%s\n' '[Service]' 'StandardError=journal' 'StandardOutput=append:/run/reports' >/run/systemd/system/infra-reconcile.service.d/test.conf
+                printf '%s\n' '[Timer]' 'OnBootSec=' 'OnActiveSec=1s' 'OnUnitInactiveSec=8s' >/run/systemd/system/infra-reconcile.timer.d/test.conf
+                ln -s {runner}/bin/infra-host /var/lib/infrastructure-lifecycle/controller
+                systemctl daemon-reload
+                systemctl start infra-reconcile.timer
+                for i in {{1..35}}; do
+                    systemctl is-failed --quiet infra-reconcile.service && break
                     sleep 1
                 done
-                grep -q 'reconciliation:' "$work/log"
-                test ! -s "$work/out"
+                systemctl is-failed --quiet infra-reconcile.service
+                test ! -s /run/reports
                 test ! -e /var/lib/infrastructure-lifecycle/demo/current.json
                 mv unavailable fleet.bundle
                 for i in {{1..150}}; do
-                    test -s "$work/out" && break
+                    test -s /run/reports && break
                     sleep 1
                 done
-                cat "$work/log" >&2
-                cat "$work/out"
+                systemctl stop infra-reconcile.timer
+                test -s /run/reports
+                cat /run/reports
             """, timeout=200)
             interrupted=json.loads(reports)["guests"]["demo"]
             assert interrupted["outcome"]=="failed",interrupted
@@ -690,30 +662,28 @@ def qualify(vm, plan, inventory, host, admin, runner, receipt, wrapper, candidat
             assert vm.guest(INSIDE+"cat /persist/reference-token",read_only=True)==Path("credential").read_bytes()
             assert vm.guest(HASH,read_only=True)==hashes
             assert b"received from VM 0 0 " in run(*capture)
-            # A single foreground controller must re-observe even at the same generation.
             reports=vm.guest(f"""
                 host={runner}/bin/infra-host
-                work=$(mktemp -d)
-                "$host" watch >"$work/reports" &
-                pid=$!
-                trap 'kill "$pid" || true' EXIT
+                : >/run/reports
+                systemctl start infra-reconcile.timer
                 for i in {{1..45}}; do
-                    test -s "$work/reports" && break
+                    test -s /run/reports && break
                     sleep 1
                 done
-                test -s "$work/reports"
-                if "$host" reconcile; then exit 1; fi
+                test -s /run/reports
                 "$host" hold demo >/dev/null
                 for i in {{1..45}}; do
-                    test "$(wc -l < "$work/reports")" -ge 2 && break
+                    test "$(wc -l < /run/reports)" -ge 2 && break
                     sleep 1
                 done
+                systemctl stop infra-reconcile.timer
                 "$host" unhold demo >/dev/null
-                cat "$work/reports"
+                test -s /run/reports
+                cat /run/reports
             """,timeout=110)
             assert [json.loads(line)["guests"]["demo"]["plan"]["action"]
                     for line in reports.splitlines()][:2]==["current","held"],reports
-            print("verified autonomous re-observation, singleton lock and hold",flush=True)
+            print("verified autonomous timer re-observation and hold",flush=True)
             print("verified signed rotation, pre/post backups, persistent data and no-op retry",flush=True)
             if host_patch:
                 # The loopback forge lives on the machine about to reboot.
@@ -724,21 +694,35 @@ def qualify(vm, plan, inventory, host, admin, runner, receipt, wrapper, candidat
                 vm.tools(after["closure"])
                 key=vm.guest("cat /var/lib/host-provision/keys/reader.pub",read_only=True)
                 doc["catalog"]["incus"]["releases"].append(dict(version="1.0.1",revision=git("HEAD"),build=after))
+                doc["hosts"]["vm"]["guests"]["demo"]["memoryMiB"]=768
                 with contextlib.chdir("fleet"):
                     assert deliver_bundle(vm,publish,False)[0]=="3"
+                old_stage=vm.guest("findmnt -n -o SOURCE /var/lib/incus-backup/staging",read_only=True).decode().strip()
+                assert old_stage.startswith("system/host/staging-")
                 vm.guest("systemctl stop lab-forge; mv /var/lib/host-provision/fleet/pull /run/forge-disabled; "
-                         "zfs unmount system/host/staging")
+                         "mv /var/lib/infrastructure-lifecycle/controller /var/lib/infrastructure-lifecycle/disabled")
+                report=json.loads(vm.guest(command))
+                assert report["guests"]["demo"]["outcome"]=="resized",report
+                assert vm.guest(check,read_only=True)==before
+                assert vm.guest("incus config get local:demo limits.memory --project test").strip()==b"768MiB"
+                assert vm.guest(HASH,read_only=True)==hashes
+                subprocess.run(capture,check=True,timeout=300)
+                print("verified Git-only resource growth and refreshed recovery point",flush=True)
                 trial(vm,runner+"/bin/infra-host host-stage",json.loads(Path(host).read_bytes())["closure"],after["closure"],key,True)
                 vm.wait(INSIDE+"systemctl is-active reference.service")
                 assert vm.guest(HASH,read_only=True)==hashes
                 assert vm.guest(INSIDE+"cat /persist/reference-token",read_only=True)==Path("credential").read_bytes()
+                vm.guest("cd /var/lib/infrastructure-lifecycle; mv disabled controller")
+                vm.outer("restart",vm.vm,"--timeout","120")
+                vm.wait("systemctl is-active infra-reconcile.timer && journalctl -b -u infra-reconcile.service -o cat | grep -q unchanged")
+                vm.guest("systemctl stop infra-reconcile.timer")
                 report=json.loads(vm.guest(runner+"/bin/infra-host reconcile"))
                 assert report["guests"]["demo"]["outcome"]=="unchanged",report
                 # The old encrypted spool must be inaccessible after reboot.
-                vm.guest("test $(zfs get -Hp -o value keystatus system/host/staging) = unavailable; "
+                vm.guest(f"test $(zfs get -Hp -o value keystatus {old_stage}) = unavailable; "
                          "test ! -e /run/staging-key; "
                          "cd /var/lib/incus-backup/journals; mv demo.window demo.window.before-host")
-                capture_guest(vm,runner,wrapper,controller=True,stage="after-boot")
+                capture_guest(vm,runner,wrapper,controller=True)
                 vm.guest("test -s /var/lib/incus-backup/journals/demo.window")
                 print("verified occupied host drain, recovery pair, autonomous guest restart and reconciliation",flush=True)
             return
@@ -763,9 +747,7 @@ if __name__ == "__main__":
         import mock_vault
         mock_vault.install()
         Path("ack").touch()
-        if scenario == "canary":
-            canary(iso, plan["install"], *tools)
-        elif scenario=="recovery":
+        if scenario in ("canary","recovery"):
             recovery(iso,plan,inventory,host,*tools)
         else:
             with VM().create(iso) as vm:

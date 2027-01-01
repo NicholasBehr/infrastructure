@@ -66,11 +66,54 @@ pub(super) fn save(path: &Path, data: &Value) -> Result<()> {
 fn nanos() -> Result<u128> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos())
 }
+// The key exists only during creation on tmpfs. Never mount a stale
+// dataset or hide an existing directory with a second mount.
+#[cfg(feature = "native-test")]
+fn boot_spool(dir: &Path) -> Result<String> {
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+    require!(hex(&boot.trim().replace('-', ""), 32), "invalid boot id");
+    let dataset = format!("system/host/staging-{}", boot.trim());
+    let _lock = lifecycle_lock(Path::new("/run/infrastructure-spool"))?;
+    private(dir)?;
+    require!(dir.canonicalize()? == dir, "invalid staging directory");
+    if dir.metadata()?.dev() == dir.parent().ok_or("missing parent")?.metadata()?.dev() {
+        require!(
+            fs::read_dir(dir)?.next().is_none(),
+            "occupied staging directory"
+        );
+        let mut key = tempfile::NamedTempFile::new_in("/run")?;
+        let mut buf = [0; 32];
+        File::open("/dev/urandom")?.read_exact(&mut buf)?;
+        key.write_all(&buf)?;
+        zfs(&[
+            "create",
+            "-o",
+            "encryption=aes-256-gcm",
+            "-o",
+            "keyformat=raw",
+            "-o",
+            &format!("keylocation=file://{}", key.path().display()),
+            "-o",
+            &format!("mountpoint={}", dir.display()),
+            "-o",
+            "canmount=noauto",
+            "-o",
+            "quota=1G",
+            &dataset,
+        ])?;
+        key.close()?;
+        zfs(&["mount", &dataset])?;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(dataset)
+}
 // Require a dedicated, private encrypted spool. A missing mount must never
 // silently redirect a send stream onto the host root filesystem.
 fn spool(instance: &str) -> Result<tempfile::TempDir> {
     const MOUNT: &str = "/var/lib/incus-backup/staging";
     let dir = root().join(&MOUNT[1..]);
+    #[cfg(feature = "native-test")]
+    let expected = boot_spool(&dir)?;
     let table = fs::read_to_string(root().join("proc/self/mountinfo"))?;
     let mut mounts = table
         .lines()
@@ -86,6 +129,8 @@ fn spool(instance: &str) -> Result<tempfile::TempDir> {
         "unsafe spool mount"
     );
     let dataset = fsinfo.next().ok_or("missing spool dataset")?;
+    #[cfg(feature = "native-test")]
+    require!(dataset == expected, "foreign staging dataset");
     require!(
         dataset.starts_with("system/host/")
             && !dataset.contains('@')
@@ -159,7 +204,7 @@ pub(super) fn enrolled(id: &str) -> Result<Scope> {
         .ok_or("unregistered deployment")?;
     Ok(scope)
 }
-pub(super) fn installed(id: &str) -> Result<(Scope, Release)> {
+fn idle(id: &str) -> Result<Scope> {
     let scope = enrolled(id)?;
     require!(
         !journals()
@@ -167,9 +212,59 @@ pub(super) fn installed(id: &str) -> Result<(Scope, Release)> {
             .try_exists()?,
         "unresolved incident"
     );
+    Ok(scope)
+}
+pub(super) fn installed(id: &str) -> Result<(Scope, Release)> {
+    let scope = idle(id)?;
     let (release, state) = scope.live()?;
     require!(state == State::Online, "expected online guest");
     Ok((scope, release))
+}
+
+#[cfg(feature = "native-test")]
+pub(super) fn growth(id: &str, generation: u64, config: &Value) -> Result<Scope> {
+    let desired = idle(id)?;
+    let mut observed = desired.clone();
+    observed.cpu = config["limits.cpu"].as_str().ok_or("cpu")?.parse()?;
+    observed.memory_mib = config["limits.memory"]
+        .as_str()
+        .and_then(|s| s.strip_suffix("MiB"))
+        .ok_or("memory")?
+        .parse()?;
+    require!(
+        observed.cpu > 0
+            && observed.cpu <= desired.cpu
+            && observed.memory_mib > 0
+            && observed.memory_mib <= desired.memory_mib
+            && (observed.cpu, observed.memory_mib) != (desired.cpu, desired.memory_mib),
+        "unsafe resize"
+    );
+    // Match every other property, including the disk quotas and volume identities.
+    let (release, state) = observed.live()?;
+    let fleet = fleet::verified_scope(&desired)?;
+    require!(
+        state == State::Online && fleet.generation() == generation,
+        "stale resize"
+    );
+    fleet::choose(&fleet, &desired.service, &desired.upgrade, Some(&release))?;
+    Ok(desired)
+}
+
+#[cfg(feature = "native-test")]
+pub(super) fn host_point(scope: &Scope, release: &Release) -> Result<String> {
+    let point: String = serde_json::from_slice(&read(
+        &journals().join(format!("{}.latest", scope.instance)),
+    )?)?;
+    scope.recovery(&point, release)?;
+    let file = journals().join(format!("{PROJECT}-{}-{point}/state.json", scope.instance));
+    let raw = read(&file)?;
+    let digest = format!("{:x}", Sha256::digest(&raw));
+    let receipt = scope.receipt(&point, &digest)?;
+    require!(
+        receipt["release"] == json!(release),
+        "wrong host recovery release"
+    );
+    Ok(digest)
 }
 
 impl Scope {
@@ -554,12 +649,7 @@ pub fn run(args: &[&str]) -> Result<()> {
         lock.lock()?;
     }
     #[cfg(feature = "native-test")]
-    require!(
-        !root()
-            .join("var/lib/infrastructure-lifecycle/trial.json")
-            .try_exists()?,
-        "host trial pending"
-    );
+    host::ensure_idle()?;
     let pending = journals().join(format!("{id}.pending"));
     if let ["resolve", _, operation] = args {
         let record: Value = serde_json::from_slice(&read(&pending)?)?;
@@ -643,7 +733,7 @@ pub(super) fn scheduled(
     if matches!(decision, fleet::Decision::Activate) {
         require!(placement::ready(id, generation)?, "no initial release");
         recovery_release::isolated_bridge()?;
-        recovery_release::health()?;
+        recovery_release::health(scope)?;
         let slot = runtime
             .policy(scope)?
             .due(now()?)
@@ -656,7 +746,7 @@ pub(super) fn scheduled(
             scope.fresh_capture(since, &digest, CaptureUse::IsolatedDrill)? == point,
             "initial backup changed"
         );
-        recovery_release::health()?;
+        recovery_release::health(scope)?;
         require!(placement::ready(id, generation)?, "initial release changed");
         let (release, state) = scope.live()?;
         require!(state == State::Isolated, "expected isolated guest");

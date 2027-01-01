@@ -101,11 +101,11 @@ def exercise_recovery(run, record):
     run(*proof, "stage", "offline", "recovered", data=secret)
     run(*proof, "verify", "recovered", data=secret)
     # A signed recovery point alone cannot turn another deployment into
-    # the isolated reference fixture. Reject it before consulting the host.
+    # an isolated lab fixture. Reject it before consulting the host.
     for pin in ("0"*64, plan["release"]["image"]):
         rejected = subprocess.run([*proof, "reconstruct-reference", "recovered", "vm", pin],
                                   input=secret, text=True, capture_output=True)
-        assert rejected.returncode and "unexpected reference recovery plan" in rejected.stderr
+        assert rejected.returncode and "unexpected lab recovery plan" in rejected.stderr
     for file in ("image", "image.root", "persist.zfs", "recovery.json", "VERIFIED"):
         path = Path("recovered") / file
         saved = path.read_bytes()

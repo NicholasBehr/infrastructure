@@ -1,5 +1,27 @@
 { lib, config, ... }:
 {
+  # Only the disposable VM harness installs this isolated test executable.
+  systemd.timers.infra-reconcile = {
+    wantedBy = [ "timers.target" ];
+    unitConfig.ConditionFileIsExecutable = "/var/lib/infrastructure-lifecycle/controller";
+    timerConfig = {
+      OnBootSec = "15s";
+      OnUnitInactiveSec = "30s";
+      AccuracySec = "1s";
+    };
+  };
+  systemd.services.infra-reconcile = {
+    after = [
+      "host-bootstrap.service"
+      "host-trial.service"
+      "incus.service"
+    ];
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "/var/lib/infrastructure-lifecycle/controller reconcile";
+      TimeoutStartSec = "infinity";
+    };
+  };
   networking.nftables.enable = true;
   virtualisation.incus.enable = true;
   # NixOS requires the option for ZFS. Suppress both generated files so only

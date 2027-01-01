@@ -256,7 +256,7 @@ pub fn rebuild(
 ) -> Result<String> {
     let scope = &m["scope"];
     check!(
-        scope["service"] == "reference"
+        matches!(scope["service"].as_str(), Some("reference" | "prowlarr"))
             && scope["deployment"] == "demo"
             && scope["instance"] == "demo"
             && scope["host"] == target
@@ -267,7 +267,7 @@ pub fn rebuild(
                 .is_some_and(|v| v.len() == if empty_data { 1 } else { 2 })
             && scope["volumes"]["persist"]["pool"] == "fast"
             && scope["volumes"]["data"]["pool"] == "bulk",
-        "unexpected reference recovery plan"
+        "unexpected lab recovery plan"
     );
     let lease = quarantine(dir, m, digest, target, mode)?;
     let parent = lease.dataset;

@@ -36,13 +36,9 @@ jobs:
           src="$RUNNER_TEMP/source"
           mkdir "$src"
           git archive HEAD | tar -x -C "$src"
-          build() { nix build --no-update-lock-file --print-out-paths --out-link "$RUNNER_TEMP/$1" "path:$src#$2"; }
-          build contract checks.x86_64-linux.publication
-          admin=$(build admin admin)
-          iso=$(build iso checks.x86_64-linux.artifact-incus)
-          image=$(build image checks.x86_64-linux.artifact-reference)
-          nix eval --json --no-update-lock-file "path:$src#lib.labInventory" > "$RUNNER_TEMP/inventory"
-          pins=$(python3 -B tests/github-publication.py publish "$RUNNER_TEMP/fleet.bundle" "$admin/bin/infra" "$RUNNER_TEMP/inventory" "$iso" "$image")
+          inputs="$RUNNER_TEMP/inputs"
+          nix build --no-update-lock-file --out-link "$inputs" "path:$src#lab-fleet-inputs"
+          pins=$(python3 -B tests/github-publication.py publish "$RUNNER_TEMP/fleet.bundle" "$inputs/admin/bin/infra" "$inputs/inventory" "$inputs/artifact-incus" "$inputs/artifact-reference")
           echo "pins=$pins" >> "$GITHUB_OUTPUT"
           # Only the small public test records cross jobs. Keep the encoded
           # value below the runner's per-environment-variable limit.

@@ -94,7 +94,17 @@ After pairing, the isolated host accepts these controller commands.
 | --- | --- |
 | `infra-host reconcile --dry-run` | Verify the mirror, advance the replay checkpoint and report observed state and decisions without changing guests or lifecycle journals. |
 | `infra-host reconcile` | Run one host pass and emit a JSON report with an outcome for each deployment. |
-| `infra-host watch` | Hold the controller lock and repeat in the foreground. Wait 15 seconds after success or 30 to 300 seconds after consecutive failures. |
+
+The test VM enables `infra-reconcile.timer` by installing the native
+controller at `/var/lib/infrastructure-lifecycle/controller`. The timer
+starts 15 seconds after boot and runs again 30 seconds after each pass
+finishes. Each pass acquires the controller lock and exits. No executable
+is installed there by the ISO. Host boot trials remain explicitly staged.
+
+A new publication may grow CPU and memory without a new enrollment.
+The controller verifies the original guest and disk identities under the
+deployment and instance locks, then applies the two Incus limits together.
+Shrinks, storage drift and changes during a hold require review.
 
 Use `infra-host hold demo`, `held demo` and `unhold demo` to control
 upgrades under the deployment lock. A held healthy guest remains eligible
@@ -104,7 +114,8 @@ A held missing or fenced guest and a pending transition remain paused.
 Each pass reads the signed local mirror and observes Incus again even at the
 same generation. A missing mirror stops the pass. The host accepts no plan
 JSON or deployment selector. Workers share the backup runner's bounded queue
-implementation and respect the signed host connection limit. A failed guest
+implementation. Two to four workers can progress independently of the
+provider session budget. The native lab allows a single Borg writer slot. A failed guest
 does not cancel its siblings. A current guest
 takes a backup only when its policy window lacks a verified receipt.
 Review, blocked and failed outcomes make the pass fail. Only the pre-backup
@@ -179,8 +190,11 @@ an upgrade while an active deployment remains eligible for backup.
 ## GitHub test publication
 
 The branch-restricted `fleet-test` environment runs the isolated workflow
-on selected pushes to `decentralized-backups`. The job validates the
-publication contract and inspects the Incus ISO and reference image.
+on selected pushes to `decentralized-backups`. One Nix build of
+`lab-fleet-inputs` roots the publication contract, administrative tool,
+inventory and inspected Incus and reference receipts on that runner.
+The publisher never imports unsigned PR artifacts. Unchanged dependencies
+can be reused in that store. A separate clean runner may rebuild them.
 It uses fresh disposable signers and synthetic enrollments. The tag
 targets a synthetic merge. Its release records carry the checked-out
 GitHub commit. The publisher passes a Git bundle of at most 64 KiB

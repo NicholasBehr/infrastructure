@@ -16,7 +16,6 @@ const CHECKS: &[&str] = &[
     "admin",
     "lifecycle",
     "fleet",
-    "publisher",
     "publication",
     "artifact-incus",
     "artifact-gateway",
@@ -58,9 +57,12 @@ fn check(name: &str) -> Result<String> {
 }
 fn native(scenario: &str) -> Result<()> {
     let role = scenario.strip_prefix("host-");
-    let attr = role
-        .map(|r| format!("path:.#lib.labHostInventory.{r}"))
-        .unwrap_or_else(|| "path:.#lib.labInventory".into());
+    let attr = if scenario == "canary" {
+        "path:.#lib.labCanaryInventory".to_owned()
+    } else {
+        role.map(|r| format!("path:.#lib.labHostInventory.{r}"))
+            .unwrap_or_else(|| "path:.#lib.labInventory".into())
+    };
     let inventory =
         output(Command::new("nix").args(["eval", "--json", "--no-update-lock-file", &attr]))?;
     let plans: Value = serde_json::from_str(&inventory)?;
@@ -83,7 +85,10 @@ fn native(scenario: &str) -> Result<()> {
     .arg(&plan)
     .arg(check(&format!("artifact-{}", role.unwrap_or("incus")))?);
     if scenario == "canary" {
-        cmd.arg(build("lab-prowlarr-check")?)
+        cmd.arg(build("admin")?)
+            .arg(build("lab-backup")?)
+            .arg(build("lab-prowlarr-check")?)
+            .arg(env!("NSS"))
             .arg(build("lab-upgraded-check")?);
     } else if scenario != "install" {
         for package in ["admin", "lab-backup"] {
@@ -91,6 +96,11 @@ fn native(scenario: &str) -> Result<()> {
         }
         if let Some(role) = role {
             cmd.arg(build(&format!("lab-{role}-check"))?);
+            if role == "gateway" {
+                for number in [2, 3] {
+                    cmd.arg(build(&format!("lab-gateway-{number}"))?);
+                }
+            }
         } else {
             cmd.arg(check("artifact-reference")?).arg(env!("NSS"));
         }

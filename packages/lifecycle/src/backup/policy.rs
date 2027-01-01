@@ -61,11 +61,16 @@ struct Disk {
 impl Runtime {
     pub fn load() -> Result<(Registry, Self)> {
         let etc = root().join("etc/infrastructure");
+        #[cfg(feature = "native-test")]
+        let inventory = serde_json::to_vec(fleet::local()?.runtime())?;
+        #[cfg(not(feature = "native-test"))]
         let inventory = read(&etc.join("runtime.json"))?;
         let bindings = read(&etc.join("backups.json"))?;
         let known = read(&etc.join("backup_known_hosts"))?;
         approve_inventory(&etc, &inventory, &bindings, &known)?;
         let runtime: Self = serde_json::from_slice(&inventory)?;
+        #[cfg(feature = "native-test")]
+        require!(runtime.connections == 1, "test provider connection limit");
         let mut enrollment: Enrollment = serde_json::from_slice(&bindings)?;
         enrollment.endpoint.known_hosts = known;
         #[cfg(feature = "fixture")]

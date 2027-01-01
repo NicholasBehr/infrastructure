@@ -132,7 +132,7 @@ fn authorization(
                 .all(|&i| permit.prior_uuid.as_bytes()[i] == b'-')
             && hex(&permit.prior_uuid.replace('-', ""), 32)
             && scope.network == "br0"
-            && scope.service == "reference",
+            && matches!(scope.service.as_str(), "reference" | "prowlarr"),
         "prior owner not fenced or unexpected target"
     );
     require!(
@@ -205,7 +205,7 @@ pub(super) fn run(
                     == permit.prior_manifest_sha256,
             "guest was not reconstructed from the approved origin"
         );
-        health()?;
+        health(scope)?;
     }
     #[cfg(feature = "fixture")]
     incus(&[
@@ -298,7 +298,46 @@ pub(crate) fn test_bridge(attached: Option<&str>) -> Result<()> {
 }
 
 #[cfg(feature = "native-test")]
-pub(crate) fn health() -> Result<()> {
+pub(crate) fn health(scope: &Scope) -> Result<()> {
+    if scope.service == "prowlarr" {
+        let probe = |args: &[&str]| -> Result<Vec<u8>> {
+            let out = tool("incus")
+                .args(["exec", "local:demo", "--project", PROJECT, "-T", "--"])
+                .args(args)
+                .output()?;
+            require!(out.status.success(), "application probe failed");
+            Ok(out.stdout)
+        };
+        probe(&["/run/current-system/sw/bin/mountpoint", "-q", "/persist"])?;
+        for attempt in 0..60 {
+            if let Ok(body) = probe(&[
+                "/run/current-system/sw/bin/curl",
+                "-fsS",
+                "--max-time",
+                "2",
+                "http://127.0.0.1:9696/ping",
+            ]) {
+                require!(
+                    serde_json::from_slice::<Value>(&body)?["status"] == "OK",
+                    "application unavailable"
+                );
+                break;
+            }
+            require!(attempt < 59, "application startup timed out");
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        require!(
+            probe(&[
+                "/run/current-system/sw/bin/sqlite3",
+                "-readonly",
+                "/persist/prowlarr/prowlarr.db",
+                "PRAGMA quick_check;"
+            ])? == b"ok\n",
+            "database integrity failure"
+        );
+        return Ok(());
+    }
+    require!(scope.service == "reference", "unsupported health probe");
     let token = Path::new("/run/native-probe");
     let meta = token.symlink_metadata()?;
     require!(

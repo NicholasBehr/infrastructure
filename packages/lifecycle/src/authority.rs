@@ -310,14 +310,20 @@ pub fn approve_inventory(etc: &Path, runtime: &[u8], bindings: &[u8], known: &[u
         "prod"
     };
     let mut body = Vec::with_capacity(96);
-    for file in [runtime, bindings, known] {
+    let namespace = if cfg!(feature = "native-test") {
+        format!("infrastructure-{domain}-binding-v2")
+    } else {
+        body.extend_from_slice(&Sha256::digest(runtime));
+        format!("infrastructure-{domain}-backup-v1")
+    };
+    for file in [bindings, known] {
         body.extend_from_slice(&Sha256::digest(file));
     }
     verify_signature(
         &body,
         "admin",
         &pin(&etc.join("backup-admin.pub"))?,
-        &format!("infrastructure-{domain}-backup-v1"),
+        &namespace,
         &etc.join("backups.sig"),
     )
 }

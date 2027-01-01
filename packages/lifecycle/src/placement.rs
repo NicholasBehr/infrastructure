@@ -77,7 +77,7 @@ fn enroll(scope: &Scope, release: &Release) -> Result<()> {
         .stdin(File::open(token)?)
         .output()?;
     require!(out.status.success(), "offline enrollment failed");
-    backup::recovery_release::health()?;
+    backup::recovery_release::health(scope)?;
     scope.check(release, State::Isolated)
 }
 
@@ -106,7 +106,8 @@ pub(super) fn install(id: &str, generation: u64, selected: &Release) -> Result<(
     };
     let fleet = verify()?;
     require!(
-        pending.volumes.len() == 2
+        pending.service == "reference"
+            && pending.volumes.len() == 2
             && pending.volumes.contains_key("persist")
             && pending.volumes.contains_key("data")
             && pending

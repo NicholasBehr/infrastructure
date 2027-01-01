@@ -36,6 +36,7 @@ original release and recovery authority until a separately approved cutover.
 | 3. Guest lifecycle | Exercise the same controller through real root mutation, interruption, recovery and compatible rollback. Retire the standalone offline executor once covered. |
 | 4. Disposable hosts | Rebuild an empty host, restore guests, rotate host identities and prove self-upgrade fallback on VM and physical layouts. |
 | 5. Migration | Qualify each real workload and recovery pair, then cut over individually with operator approval. |
+| 6. Consolidation | Retire the duplicate executor and publisher, separate bindings from Git allocations, bound builds and transfers, schedule reconciliation, qualify independent guests, recurring host updates, encrypted staging and shared application recovery. |
 
 The numbered workstreams below retain the detailed evidence and open
 requirements. They can span several milestones. A passing contract suite
@@ -59,7 +60,7 @@ Use the [native harness](BACKUPS.md#repeatable-native-harness) for each gate.
 The isolated VM gate uses synthetic credentials and a local mirror. Physical
 firmware, live provider freshness, production activation, guest draining on
 occupied hosts and recovery from a pre-userspace boot hang remain rollout
-requirements. Only the test reference workload is eligible for mutation.
+requirements. At this stage only the test reference workload was eligible for mutation.
 
 ## Milestone 5 qualification
 
@@ -77,14 +78,30 @@ requirements. Only the test reference workload is eligible for mutation.
    upgrade and paired recovery on a replacement VM. Require separate approval for
    each workload before migration. This fixture never enters the release catalog.
 
+## Milestone 6 consolidation
+
+| Gate | Evidence required |
+| --- | --- |
+| 6.1 | One Rust executor for native rotation. Remove the old SFTP publisher, standalone executor and their build edges. Preserve escrow and revocation regressions. |
+| 6.2 | Change an allocation through the verified Git snapshot while the administrative binding, writer, instance and storage stay intact. Refuse unsafe drift. |
+| 6.3 | Build the trusted publication inputs together, keep PR jobs read-only and do not expand the public cache allowlist. |
+| 6.4 | Run a one-shot controller from systemd. Withhold publication, resume a pinned transition and reconcile after cold boot. |
+| 6.5 | Separate worker concurrency from writer slots. Exercise independent outcomes with two signed deployments and one slot. |
+| 6.6 | Reject interrupted preparation, test fallback and confirm three successive patches on one gateway. Use the current recovery pair on an occupied Incus host. |
+| 6.7 | Let the VM prepare encrypted staging. Prove a cold boot cannot unlock the prior dataset and can back up again. |
+| 6.8 | Use the same backup, reconstruction and upgrade code for populated Prowlarr and the reference fixture. |
+
+The two-deployment check uses simulated Incus observations. Multiple active
+guests on one native host, aggregate provider capacity, hardware, production
+signing and live enrollment still need separate qualification.
+
 ## Signed fleet transition
 
 The new [publication contract](FLEET.md) replaces the proposed hosted
 SFTP control plane. Keep the Storage Box for backup and recovery. The
 older workstreams below describe the paired test system and historical
 evidence. Live SFTP publication, recurring approval renewals and Kafka
-delivery are outside the new rollout path. Retain the old tests through
-cutover. The Git transport is restricted to disposable remotes while
+delivery are outside the new rollout path. Keep compatibility coverage for historical escrow and recovery formats. The Git transport is restricted to disposable remotes while
 qualifying it against the same installed test VM.
 
 ## Implementation sequence

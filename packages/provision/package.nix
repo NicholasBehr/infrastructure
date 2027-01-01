@@ -8,16 +8,11 @@
   stdenv,
   age,
   identityOnly ? false,
-  referenceFingerprint ? null,
-  original ? null,
-  candidate ? null,
-  borgbackup,
 }:
 rustPlatform.buildRustPackage (
   (import ../workspace.nix {
     inherit lib;
     name = "provision";
-    lab = referenceFingerprint != null;
   })
   // {
     pname = "provision";
@@ -36,12 +31,7 @@ rustPlatform.buildRustPackage (
     SSH = "${openssh}/bin/ssh";
     AGE = "${age}/bin/age";
     AGE_KEYGEN = "${age}/bin/age-keygen";
-    buildFeatures =
-      lib.optional identityOnly "identity" ++ lib.optional (referenceFingerprint != null) "lab";
-    REFERENCE_FINGERPRINT = if referenceFingerprint == null then "" else referenceFingerprint;
-    ORIGINAL = original;
-    CANDIDATE = candidate;
-    BORG = if candidate == null then null else "${borgbackup}/bin/borg";
+    buildFeatures = lib.optional identityOnly "identity";
     meta.mainProgram = "provision";
   }
 )

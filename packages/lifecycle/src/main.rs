@@ -323,10 +323,7 @@ fn main() -> Result<()> {
     #[cfg(feature = "native-test")]
     require!(
         (words == ["capture-due"]
-            || matches!(
-                words.as_slice(),
-                ["reconcile"] | ["reconcile", "--dry-run"] | ["watch"]
-            )
+            || matches!(words.as_slice(), ["reconcile"] | ["reconcile", "--dry-run"])
             || matches!(
                 words.as_slice(),
                 ["fleet", ..] | ["hold" | "unhold" | "held", "demo"]
@@ -353,7 +350,7 @@ fn main() -> Result<()> {
     }
     let (action, id) = match words.as_slice() {
         #[cfg(any(feature = "fixture", feature = "native-test"))]
-        ["reconcile"] | ["reconcile", "--dry-run"] | ["watch"] => return fleet::control(&words),
+        ["reconcile"] | ["reconcile", "--dry-run"] => return fleet::control(&words),
         ["status" | "hold" | "unhold" | "held", id] => (words[0], *id),
         #[cfg(feature = "fixture")]
         ["select" | "apply", id] | ["cancel-prebackup", id, _] => (words[0], *id),

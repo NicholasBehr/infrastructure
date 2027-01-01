@@ -33,6 +33,27 @@
           environment.etc."reference-generation".text = "candidate";
         };
       };
+      gatewayTrial =
+        number:
+        let
+          trial = import ./lib/builds.nix {
+            inherit nixpkgs pkgs;
+            guests = { };
+            hosts.gateway = {
+              imports = [
+                ./systems/gateway.nix
+                ./systems/host-trial.nix
+              ];
+              environment.etc."trial-generation".text = toString number;
+            };
+          };
+        in
+        import ./tests/artifact.nix {
+          inherit pkgs;
+          name = "gateway";
+          contract = trial.contracts.gateway;
+          inherit (trial) packages;
+        };
       upgradedApp = import ./lib/builds.nix {
         inherit nixpkgs pkgs;
         hosts = { };
@@ -49,23 +70,10 @@
       trialCheck =
         name:
         import ./tests/artifact.nix {
-          inherit pkgs name labExecutor;
+          inherit pkgs name;
           contract = candidateBuilds.contracts.${name};
           inherit (candidateBuilds) packages;
         };
-      candidate = candidateBuilds.packages.reference-image;
-      labExecutor = pkgs.callPackage ./packages/provision/package.nix {
-        inherit candidate;
-        original = builds.packages.reference-image;
-        referenceFingerprint =
-          pkgs.runCommand "reference-fingerprint"
-            {
-              image = builds.packages.reference-image;
-            }
-            ''
-              cat "$image/metadata.tar.xz" "$image/rootfs.tar.xz" | sha256sum | cut -d' ' -f1 > "$out"
-            '';
-      };
       lifecycleCheck = import ./tests/lifecycle.nix {
         inherit pkgs lifecycle;
         admin = legacyAdmin;
@@ -88,16 +96,22 @@
         inherit lifecycle;
         cachix-client = pkgs.cachix;
         infra-test = pkgs.callPackage ./packages/infra-test/package.nix { };
+        # One trusted build graph. Receipts and tools stay rooted on this runner.
+        lab-fleet-inputs = pkgs.linkFarm "lab-fleet-inputs" {
+          inherit admin;
+          inherit (self.checks.x86_64-linux) publication artifact-incus artifact-reference;
+          inventory = pkgs.writeText "lab-inventory.json" (builtins.toJSON self.lib.labInventory);
+        };
         lab-planner = pkgs.callPackage ./packages/lifecycle/package.nix { fixture = true; };
         lab-backup = pkgs.callPackage ./packages/lifecycle/package.nix { nativeTest = true; };
-        lab-executor = labExecutor;
         lab-inspection = lifecycleCheck.inspection;
-        lab-candidate = candidate;
         lab-incus-check = trialCheck "incus";
         lab-gateway-check = trialCheck "gateway";
+        lab-gateway-2 = gatewayTrial 2;
+        lab-gateway-3 = gatewayTrial 3;
         lab-candidate-check = trialCheck "reference";
         lab-upgraded-check = import ./tests/artifact.nix {
-          inherit pkgs labExecutor;
+          inherit pkgs;
           name = "prowlarr";
           contract = upgradedApp.contracts.prowlarr;
           inherit (upgradedApp) packages;
@@ -119,6 +133,27 @@
             };
           })
             (import ./inventory/lab.nix);
+        labCanaryInventory =
+          let
+            inventory = import ./inventory/lab.nix;
+          in
+          self.lib.compileInventory
+            {
+              prowlarr = {
+                memoryMiB = 512;
+                rootMiB = 2048;
+                persistMiB = 128;
+                dataMiB = 128;
+              };
+            }
+            (
+              inventory
+              // {
+                guests.demo = inventory.guests.demo // {
+                  service = "prowlarr";
+                };
+              }
+            );
         testPlans = import ./tests/deployment-contract { inherit lib; };
         lifecyclePlans = import ./tests/deployment-contract/lifecycle.nix { inherit lib; };
         inherit catalog;
@@ -135,7 +170,6 @@
                 pkgs
                 name
                 contract
-                labExecutor
                 ;
               inherit (builds) packages;
             }
@@ -151,24 +185,6 @@
             inventory = self.lib.labInventory;
           };
           lifecycle = lifecycleCheck;
-          publisher =
-            let
-              plans = import ./tests/deployment-contract { inherit lib; };
-              inventory = pkgs.writeText "publisher-inventory.json" (builtins.toJSON plans);
-            in
-            pkgs.runCommand "publisher-rehearsal"
-              {
-                nativeBuildInputs = [
-                  provision
-                  pkgs.python3
-                  pkgs.openssh
-                  pkgs.age
-                ];
-              }
-              ''
-                python3 ${./tests/publisher.py} ${inventory}
-                touch "$out"
-              '';
           admin = import ./tests/admin.nix {
             inherit pkgs provision;
             admin = legacyAdmin;

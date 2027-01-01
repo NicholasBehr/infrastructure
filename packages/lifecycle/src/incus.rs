@@ -433,7 +433,7 @@ impl Plan {
         #[cfg(feature = "native-test")]
         {
             backup::recovery_release::isolated_bridge()?;
-            backup::recovery_release::health()?;
+            backup::recovery_release::health(&self.scope)?;
         }
         #[cfg(not(feature = "native-test"))]
         incus(&[

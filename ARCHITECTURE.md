@@ -23,8 +23,9 @@ change a specific deployment, independent of the right to publish a build.
    on the receiving host. Its private key never crosses the channel.
 3. The signed backup registry pins SSH host keys and either binds observed
    Incus UUIDs and ZFS GUIDs or explicitly permits the named installation to
-   record them once on first placement. The host compares it with the active fleet, including
-   policy, resources, repository and writer. An independently signed build
+   record them once on first placement. The signed Git inventory supplies
+   policy and allocations. The registry binds provider and installation facts.
+   The controller checks repository, writer and observed storage identities. An independently signed build
    receipt must match the selected image before mutation.
 4. Recovery requires proof of the previous owner's removal, a new writer and
    a verified replacement backup. A separate administrator and fence witness
@@ -50,9 +51,8 @@ remain mandatory. See [upgrade recovery](PRODUCTION.md#interruption).
 
 The host code is shared between the fault suite and the installed test
 runner. The native build fixes the project at compile time and permits
-an explicit subset of commands. It refuses online root mutation. The
-older offline reference trial remains an opt-in regression fixture for
-overlap and compatible rollback until those behaviors are qualified on
-the host executor. It is never a production fallback. The test harness
+an explicit subset of commands. It refuses online root mutation. The standalone
+offline executor has been retired. The shared transaction keeps the pre-upgrade
+pair and shutdown snapshots. Automatic root rollback remains disabled. The test harness
 uses the same inventory and packages across scenarios. Fixture code
 provides external systems and fault injection only.

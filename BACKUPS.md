@@ -25,7 +25,14 @@ also requires active enrollment and signed release evidence.
 
 The runner requires an independently installed Ed25519 administrator pin
 in `backup-admin.pub` and a detached OpenSSH signature in `backups.sig`,
-both under `/etc/infrastructure`. The signed message is exactly 96 bytes.
+both under `/etc/infrastructure`. The native VM reads policy and allocations
+from the verified Git publication. Its `infrastructure-test-binding-v2`
+signature covers the raw SHA-256 digests of `backups.json` and
+`backup_known_hosts` in that order (64 bytes). It refuses more than one
+provider session. Never translate a v1 signature into a v2 binding.
+
+The compatibility fixture and inactive production build use the original
+96-byte message.
 Concatenate the three raw SHA-256 digests of the following files in order.
 
 1. `runtime.json` defines placement, resources and policy.
@@ -34,7 +41,7 @@ Concatenate the three raw SHA-256 digests of the following files in order.
 3. `backup_known_hosts` pins the SSH server.
 
 All file bytes count, including trailing newlines. The signature namespace
-is `infrastructure-test-backup-v1` for simulated and native test runners
+is `infrastructure-test-backup-v1` for the compatibility fixture
 and `infrastructure-prod-backup-v1` for the production build. A missing or
 mismatched signature prevents capture. SSH uses a private copy of the
 verified host keys. Install the signature last when replacing these files.
@@ -105,7 +112,8 @@ in isolation. The native test executable has no credential fallback.
   The public worker and lock-handoff commands have been removed.
 
 The runner cross-checks the enrollment against the generated runtime inventory
-in `/etc/infrastructure/runtime.json`. Host-wide writer slots enforce
+from the signed fleet in the native VM and `/etc/infrastructure/runtime.json`
+for the older format. Host-wide writer slots enforce
 `backupConnections` across simultaneous invocations, including upgrade captures.
 An unavailable slot causes a retryable failure before guest shutdown.
 Sharing provider capacity between hosts requires an aggregate allocation.
@@ -124,7 +132,11 @@ roots, external mounts and unprotected data. Nested datasets are unsupported.
 Each protected snapshot becomes a full, non-recursive ZFS send stream. Streams
 are staged on a dedicated encrypted ZFS dataset below `system/host/` mounted
 directly at `/var/lib/incus-backup/staging`. Use private root-owned directories
-(mode 0700). Key provisioning and unlocking remain installer integration work.
+(mode 0700). The native VM creates one 1 GiB dataset per boot. A random
+raw key is generated under /run and removed after creation. The runner
+checks the mount source against the current boot ID and rejects stale or
+foreign mounts. Prior boot datasets remain locked until VM disposal.
+Production key management and reclamation remain open.
 Files are readable while unlocked. Interrupted staging blocks that instance
 until its files have been inspected and cleared.
 
@@ -280,14 +292,13 @@ nix run --max-jobs 1 --cores 1 path:.#infra-test -- native canary
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native occupied
 ```
 
-The canary creates three tags through the Prowlarr API on a legacy-layout
-fixture. It verifies the encrypted recovery pair before upgrading to a
-distinct hardened service image. After source removal, a new VM imports
-the extracted root and restores the archived state before application
-startup. It repeats the upgrade, checking the tags, configuration digest,
-volume identity, loopback isolation and SQLite integrity on both machines.
-The two packages use the same upstream application version. The harness owns the ephemeral Borg repository and
-passphrase. This scenario requires no hosted account.
+The canary creates three Prowlarr tags using its loopback API. It uses
+the same signed inventory, deployment writer, ZFS streams, Borg recovery
+pair and replacement release gates as the reference scenario. A replacement
+VM verifies the restored application and then applies a signed hardening
+update through the Rust controller. The test checks configuration, tags,
+volume identity and SQLite integrity. Both images use the same upstream
+version. The provider and vault are disposable local fixtures.
 
 The Rust driver realizes one target at a time. The disposable fixture checks
 the restricted lab endpoint, creates a randomly named networkless VM,

@@ -40,8 +40,8 @@ def setup(admin, inventory, host, base, candidate, revision, next_revision, repo
     git("update-ref", "refs/heads/main", tip)
     runtime = json.loads(Path(inventory).read_bytes())[owner]["runtime"]
     write("runtime", runtime)
-    def enroll(subject, gen="1", state="active", signer="admin", writer_id=writer, installation_id=installation):
-        extra = [] if subject == owner else [repo, writer_id]
+    def enroll(subject, gen="1", state="active", signer="admin", writer_id=writer, installation_id=installation, repo_id=repo):
+        extra = [] if subject == owner else [repo_id, writer_id]
         return json.loads(call(admin, "fleet", "enroll", "runtime", subject,
                                installation_id, gen, state, signer, *extra))
     def release(path, version, rev):
@@ -51,10 +51,11 @@ def setup(admin, inventory, host, base, candidate, revision, next_revision, repo
     subjects = [owner]
     if base is not None:
         subjects.append("demo")
-        catalog["reference"]=dict(releases=[release(base,"1.0.0",revision)],withdrawn=[])
+        service=runtime["guests"]["demo"]["service"]
+        catalog[service]=dict(releases=[release(base,"1.0.0",revision)],withdrawn=[])
     contents = dict(hosts={owner:runtime}, enrollments={i:enroll(i) for i in subjects}, catalog=catalog)
     if candidate is not None:
-        catalog["reference" if base else role]["releases"].append(release(candidate,"1.0.1",next_revision))
+        catalog[service if base else role]["releases"].append(release(candidate,"1.0.1",next_revision))
     merged={}
     def merge(records, reservation=None):
         changes={k:v for k,v in records.items() if merged.get(k)!=v}
@@ -189,6 +190,24 @@ def exercise(admin, runner, inventory):
     git("update-ref",ref,last[1])
     assert pull()["action"]=="blocked"
     print("signed tags, replay, capacity, drift, hold, withdrawal and revocation passed",flush=True)
+
+    # A revoked guest must not suppress its independently enrolled sibling.
+    runtime=doc["hosts"]["vm"]
+    runtime["budget"]["diskMiB"]["fast"]*=2
+    runtime["guests"]["second"]=dict(runtime["guests"]["demo"],name="second")
+    write("runtime",runtime)
+    doc["enrollments"]["demo"]=enroll("demo","2","revoked")
+    doc["enrollments"]["second"]=enroll("second",repo_id="8"*64,writer_id="9"*64)
+    publish()
+    Path("fleet").mkdir()
+    Path("checkpoint/fleet.json").rename("fleet/fleet.json")
+    Path("fleet/remote").symlink_to(Path("remote").resolve())
+    write("fleet/rows",[row])
+    result=subprocess.run([runner,"reconcile"],capture_output=True,timeout=30)
+    assert result.returncode!=0
+    guests=json.loads(result.stdout)["guests"]
+    assert guests["demo"]["outcome"]=="blocked" and guests["second"]["outcome"]=="deferred",guests
+    print("independent outcomes for two deployments sharing one provider slot",flush=True)
 
 
 if __name__=="__main__":

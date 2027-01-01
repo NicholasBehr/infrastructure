@@ -258,15 +258,17 @@ For an occupied Incus VM run `nix run path:.#infra-test -- native occupied`.
 This extends the rotation scenario with one enrolled reference guest.
 The fixture switches from the disposable loopback server to a signed
 local publication for boot. The worker locks the controller, deployment
-and instance in order. It requires a committed upgrade, matching protected
-volumes and recovery point, an active enrollment, a current release and a
+and instance in order. It requires any existing upgrade journal to be committed, matching protected
+volumes and the latest verified recovery point, an active enrollment, a current release and a
 healthy guest. An upgrade hold blocks draining. The worker records the
 binding and stops the guest gracefully with autostart retained. A pending
 trial blocks competing captures and reconciliation. Promotion requires
 the same binding and a healthy guest after Incus autostart.
 
-This is a one-update VM rehearsal. It exercises a userspace health
-failure. A boot hang before systemd runs still needs an external reset.
+The gateway rehearsal follows the retry with two more signed patches.
+Each promotion selects the profile generation that actually booted. A
+preparation marker precedes profile changes and blocks guest operations
+after an interruption. The test covers userspace health failure. A boot hang before systemd runs still needs an external reset.
 The previous entry remains available from the boot menu. Multi-guest
 drain, remote cache transport, Secure Boot and physical firmware require
 separate qualification.

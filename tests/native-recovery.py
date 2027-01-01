@@ -33,7 +33,7 @@ def setup():
         call("ssh-keygen", "-qt", "ed25519", "-N", "", "-f", key)
     call("age-keygen", "-o", "disaster", stderr=subprocess.DEVNULL)
     plan = inventory["provisioning"]
-    assert plan["guests"] == {"demo": dict(service="reference", protected=roles)}
+    assert service in ("reference","prowlarr") and plan["guests"] == {"demo": dict(service=service, protected=roles)}
     write("plans", dict(vm=dict(provisioning=plan)))
     call("admin","init",root,"disaster","signer","--test-vault","v"*26)
     uid, gid = os.getuid(), os.getgid()
@@ -92,7 +92,7 @@ def bind():
     incus = "/run/current-system/sw/bin/incus"
     policy = "patch"
     settings = ["user.service.revision="+args.revision, "user.infrastructure.version=1.0.0",
-                "user.infrastructure.service=reference", "user.infrastructure.host=vm",
+                "user.infrastructure.service="+service, "user.infrastructure.host=vm",
                 "user.infrastructure.deployment=demo", "user.infrastructure.upgrade="+policy]
     if args.first_install:
         assert stage == "source" and guest(incus, "list", "local:", "--project", "test", "-c", "n", "--format", "csv") == ""
@@ -112,16 +112,15 @@ def bind():
     endpoint = dict(user="fixture", host="localhost", port=2222)
     write(stage+".bindings", dict(endpoint=endpoint, deployments=[scope]))
     assert inventory["runtime"]["guests"]["demo"]["upgrade"]==policy
-    write("runtime",inventory["runtime"])
     body = b"".join(hashlib.sha256(Path(name).read_bytes()).digest()
-                    for name in ("runtime", stage+".bindings", "known"))
+                    for name in (stage+".bindings", "known"))
     Path(stage+".sig").write_bytes(call("ssh-keygen", "-Y", "sign", "-q", "-f", "signer",
-                                      "-n", "infrastructure-test-backup-v1", "-", data=body))
+                                      "-n", "infrastructure-test-binding-v2", "-", data=body))
     push(stage+".sig", "/etc/infrastructure/backups.sig")
-    push("runtime", "/etc/infrastructure/runtime.json")
     push(stage+".bindings", "/etc/infrastructure/backups.json")
     push("known", "/etc/infrastructure/backup_known_hosts")
-    push("credential", "/run/native-probe")
+    if service=="reference":
+        push("credential", "/run/native-probe")
     print(stage, uuid, guids)
 
 
@@ -291,6 +290,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.inventory:
         inventory = json.loads(args.inventory.read_bytes())["vm"]
+        service = inventory["runtime"]["guests"]["demo"]["service"]
     if args.action == "select":
         if not (args.runner and args.check
                 and re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", args.candidate_revision or "")

@@ -11,9 +11,8 @@ See the [delivery plan](ROADMAP.md) and [acceptance evidence](ACCEPTANCE.md) for
 
 The [signed fleet](FLEET.md) drives the isolated native test runner.
 The installed host initializes its own identity. Provisioning, reconciliation
-and recovery run in the restricted test harness. The foreground
-[host controller](FLEET.md#reconciliation-and-execution) can run once or watch
-a signed mirror or an isolated loopback publisher. The [native scenarios](BACKUPS.md#repeatable-native-harness)
+and recovery run in the restricted test harness. The [host controller](FLEET.md#reconciliation-and-execution) runs one pass
+per invocation. The test VM can schedule it with a systemd timer. The [native scenarios](BACKUPS.md#repeatable-native-harness)
 cover placement, backup, rotation, recovery, occupied host boot trials
 and a two-host Prowlarr migration rehearsal.
 Production activation remains disabled.
@@ -167,7 +166,7 @@ Run it from the repository root with Python 3.9+ and Nix after the checks.
 
 ```sh
 package=$(nix build --no-link --print-out-paths --no-update-lock-file --max-jobs 1 --cores 1 path:.#provision)
-variant=$(nix eval --raw --no-update-lock-file path:.#packages.x86_64-linux.lab-executor.outPath)
+variant=$(nix eval --raw --no-update-lock-file path:.#packages.x86_64-linux.lab-backup.outPath)
 python3 tests/cache.py "$package" "$variant"
 ```
 

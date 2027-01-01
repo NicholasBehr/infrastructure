@@ -14,7 +14,7 @@ STATE = "/var/lib/infrastructure-lifecycle"
 FLEET = "/var/lib/host-provision/fleet"
 
 
-def rehearse(vm, inventory, receipt, admin, runner, patch):
+def rehearse(vm, inventory, receipt, admin, runner, patch, *successors):
     before, after = [json.loads(Path(p).read_bytes())["closure"] for p in (receipt, patch)]
     assert before != after
     vm.tools(runner)
@@ -23,7 +23,7 @@ def rehearse(vm, inventory, receipt, admin, runner, patch):
     installation = hashlib.sha256(key).hexdigest()
     revisions = [run("git", "-C", ROOT, "rev-parse", ref).decode().strip()
                  for ref in ("HEAD^", "HEAD")]
-    _, _, _, publish = setup(admin+"/bin/infra", inventory, receipt, None, patch,
+    _, doc, _, publish = setup(admin+"/bin/infra", inventory, receipt, None, patch,
                               *revisions, None, None, installation)
     generation,oid=deliver_bundle(vm,publish,True)
     stage = runner+"/bin/infra-host host-stage"
@@ -41,7 +41,27 @@ def rehearse(vm, inventory, receipt, admin, runner, patch):
             incus delete local:occupied --project test
         """)
         print("verified refusal while a stopped guest occupied the test host", flush=True)
+    vm.guest(f"touch {STATE}/preparing.json; if {stage}; then exit 1; fi; "
+             f"test $(readlink -f /nix/var/nix/profiles/system) = {before}; "
+             f"test ! -e {STATE}/trial.json; rm {STATE}/preparing.json")
     trial(vm,stage,before,after,key)
+    for number, path in enumerate(successors, 2):
+        receipt=json.loads(Path(path).read_bytes())
+        assert receipt["target"]=="gateway"
+        before, after = after, receipt["closure"]
+        vm.tools(after)
+        revision=run("git","-C",ROOT,"rev-parse",f"HEAD~{number}").decode().strip()
+        doc["catalog"]["gateway"]["releases"].append(dict(
+            version=f"1.0.{number}", revision=revision, build=receipt))
+        assert deliver_bundle(vm,publish,False)[0]==str(number)
+        vm.guest(f"systemd-run --unit=next-host-trial --on-active=3s {stage} reboot")
+        vm.wait(f"test $(readlink -f /run/booted-system) = {after} && "
+                f"test $(readlink -f /nix/var/nix/profiles/system) = {after} && "
+                f"test $(cat /etc/trial-generation) = {number} && systemctl is-active host-trial")
+        confirmed=json.loads(vm.guest(f"cat {STATE}/confirmed.json",read_only=True))
+        assert (confirmed["generation"],confirmed["before"],confirmed["after"])==(number,before,after)
+        assert vm.guest("cat /var/lib/host-provision/keys/reader.pub",read_only=True)==key
+        print("verified recurring host promotion",number,flush=True)
 
 
 def trial(vm,stage,before,after,key,occupied=False):
@@ -82,10 +102,10 @@ if __name__ == "__main__":
     if not __debug__ or os.getuid() == 0:
         raise ValueError("unprivileged fixture with assertions required")
     os.umask(0o077)
-    scenario, inventory, host, admin, runner, candidate = sys.argv[1:]
+    scenario, inventory, host, admin, runner, candidate, *successors = sys.argv[1:]
     plan = json.loads(Path(inventory).read_bytes())["vm"]["install"]
     assert plan["project"] == "test" and scenario == "host-"+plan["system"]
     iso, = (Path(json.loads(Path(host).read_bytes())["artifact"])/"iso").glob("*.iso")
     with tempfile.TemporaryDirectory() as scratch, contextlib.chdir(scratch), VM().create(iso) as vm:
         vm.install(plan)
-        rehearse(vm, inventory, host, admin, runner, candidate)
+        rehearse(vm, inventory, host, admin, runner, candidate, *successors)

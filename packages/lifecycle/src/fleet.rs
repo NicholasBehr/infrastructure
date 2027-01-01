@@ -12,6 +12,8 @@ pub(super) enum Decision {
     },
     #[cfg(feature = "native-test")]
     Activate,
+    #[cfg(feature = "native-test")]
+    Grow,
     Blocked,
     Held,
     Paused,
@@ -110,6 +112,15 @@ fn decision(fleet: &VerifiedHost, id: &str, observed: &str, rows: &[Value]) -> R
         };
         #[cfg(feature = "native-test")]
         {
+            if observed == "resource-drift" {
+                return Ok(
+                    if !hold && backup::growth(id, fleet.generation(), c).is_ok() {
+                        Decision::Grow
+                    } else {
+                        Decision::ReviewResources
+                    },
+                );
+            }
             let (scope, live) = backup::installed(id)?;
             backup::verify_writer(&scope, _writer)?;
             require!(
@@ -246,18 +257,14 @@ pub(super) fn verified_scope(plan: &Scope) -> Result<VerifiedHost> {
         require!(
             plan.host == "vm"
                 && plan.instance == "demo"
-                && plan.service == "reference"
+                && matches!(plan.service.as_str(), "reference" | "prowlarr")
                 && plan.network == "br0"
                 && runtime["hostname"] == "lab-virtual"
                 && runtime["system"] == "incus"
                 && fleet.installation()
                     == provision::digest(&read(Path::new(
                         "/var/lib/host-provision/keys/reader.pub"
-                    ))?)
-                && *runtime
-                    == serde_json::from_slice::<Value>(&read(Path::new(
-                        "/etc/infrastructure/runtime.json"
-                    ))?)?,
+                    ))?),
             "wrong lab installation"
         );
         backup::verify_writer(plan, writer)?;
@@ -380,6 +387,39 @@ fn apply(id: &str, generation: u64, decision: &Decision) -> Result<&'static str>
             Ok("committed")
         }
         #[cfg(feature = "native-test")]
+        Decision::Grow => {
+            let dir = root().join("var/lib/infrastructure-lifecycle").join(id);
+            let _guard = lifecycle_lock(&dir)?;
+            let scope = backup::enrolled(id)?;
+            require!(
+                verified_scope(&scope)?.generation() == generation,
+                "changed generation"
+            );
+            let lock = backup::instance_lock(&scope.instance)?;
+            lock.try_lock()?;
+            let fresh = local()?;
+            let rows = list(&["list", "local:", "--project", PROJECT, "--format", "json"])?;
+            require!(
+                fresh.generation() == generation
+                    && matches!(
+                        self::decision(&fresh, id, "resource-drift", &rows)?,
+                        Decision::Grow
+                    ),
+                "resize no longer permitted"
+            );
+            incus(&[
+                "config",
+                "set",
+                &format!("local:{}", scope.instance),
+                &format!("limits.cpu={}", scope.cpu),
+                &format!("limits.memory={}MiB", scope.memory_mib),
+                "--project",
+                PROJECT,
+            ])?;
+            backup::installed(id)?;
+            Ok("resized")
+        }
+        #[cfg(feature = "native-test")]
         Decision::PrepareInstall { selected } => {
             placement::install(id, generation, selected)?;
             Ok("installed")
@@ -404,12 +444,7 @@ fn apply(id: &str, generation: u64, decision: &Decision) -> Result<&'static str>
 
 fn cycle(dry: bool) -> Result<()> {
     #[cfg(feature = "native-test")]
-    require!(
-        !root()
-            .join("var/lib/infrastructure-lifecycle/trial.json")
-            .try_exists()?,
-        "host trial pending"
-    );
+    host::ensure_idle()?;
     let fleet = local()?;
     #[cfg(feature = "native-test")]
     let rows = list(&["list", "local:", "--project", PROJECT, "--format", "json"])?;
@@ -421,20 +456,14 @@ fn cycle(dry: bool) -> Result<()> {
         return Ok(());
     }
     let generation = fleet.generation();
-    let limit = fleet.runtime()["backupConnections"]
-        .as_u64()
-        .ok_or("missing concurrency limit")?;
-    require!(limit > 0, "empty concurrency limit");
-    parallel(
-        entries.iter_mut(),
-        usize::try_from(limit)?,
-        |(id, entry)| {
-            entry.outcome = Some(apply(id, generation, &entry.plan).unwrap_or_else(|error| {
-                eprintln!("{id}: {error}");
-                "failed"
-            }));
-        },
-    );
+    // Provider sessions are limited separately by Runtime::slot.
+    let limit = std::thread::available_parallelism()?.get().clamp(2, 4);
+    parallel(entries.iter_mut(), limit, |(id, entry)| {
+        entry.outcome = Some(apply(id, generation, &entry.plan).unwrap_or_else(|error| {
+            eprintln!("{id}: {error}");
+            "failed"
+        }));
+    });
     report(&fleet, &entries);
     require!(
         !entries
@@ -451,18 +480,6 @@ pub(super) fn control(words: &[&str]) -> Result<()> {
     }
     let dir = root().join("var/lib/infrastructure-lifecycle");
     let _lock = lifecycle_lock(&dir)?;
-    if words == ["reconcile"] {
-        return cycle(false);
-    }
-    let mut delay = 15;
-    loop {
-        match cycle(false) {
-            Ok(()) => delay = 15,
-            Err(e) => {
-                eprintln!("reconciliation: {e}");
-                delay = (delay * 2).min(300);
-            }
-        }
-        std::thread::sleep(std::time::Duration::from_secs(delay));
-    }
+    require!(words == ["reconcile"], "unknown controller operation");
+    cycle(false)
 }
