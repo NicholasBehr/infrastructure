@@ -221,16 +221,40 @@ with tempfile.TemporaryDirectory() as tmp:
     for value in ("invalid", "u123455.your-storagebox.de"):
         run(*storage, data=value+"\n", fail=True)
         assert Path("vault.json").read_bytes()==pending
-    Path("lost-edit").touch()
-    run(*storage, data="u123456.your-storagebox.de\n", fail=True)
-    Path("lost-edit").unlink()
+    # The Mac app saves the two fields while the client waits for confirmation.
+    hostname = "u123456.your-storagebox.de"
+    run(*storage, data=hostname+"\n\n", fail=True)
+    assert Path("vault.json").read_bytes()==pending
+    def complete(**changes):
+        Path("vault.json").write_bytes(pending)
+        with subprocess.Popen(storage, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as client:
+            client.stdin.write(hostname+"\n")
+            client.stdin.flush()
+            line = client.stderr.readline()
+            while line and "SFTP verified" not in line:
+                line = client.stderr.readline()
+            assert line and "infrastructure-storage-box-v1" in line
+            fields = client.stderr.readline()
+            assert hostname in fields and "username to u123456" in fields
+            item = json.loads(pending)
+            item.update(hostname=hostname, username="u123456")
+            item.update(changes)
+            Path("vault.json").write_text(json.dumps(item))
+            out, _ = client.communicate("\n", timeout=10)
+            if changes:
+                assert client.returncode and not out
+            else:
+                assert client.returncode==0 and out.startswith("Verified test Storage Box")
+    complete(id="z"*26)
+    complete(**{"public key": Path("publisher.pub").read_text()})
+    complete(hostname="u123455.your-storagebox.de", username="u123455")
+    complete()
+    assert not Path("unsupported-edit").exists()
     saved = Path("vault.json").read_bytes()
     assert json.loads(saved)["public key"] == Path("storage.pub").read_text()
     assert json.loads(saved)["id"] == json.loads(pending)["id"]
     assert run(*storage).startswith("Verified test Storage Box")
-    assert Path("vault.json").read_bytes() == saved
-    Path("vault.json").unlink()
-    assert run(*storage, data="u123456.your-storagebox.de\n").startswith("Verified test Storage Box")
     assert Path("vault.json").read_bytes() == saved
     for marker in ("duplicate", "bad"):
         Path(marker).touch()

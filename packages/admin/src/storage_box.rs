@@ -127,18 +127,15 @@ pub fn qualify(cfg: &Config) -> Result<()> {
                 pk == current && assigned.is_none(),
                 "storage item changed during enrollment"
             );
-            agent::write(
-                vault,
-                &[
-                    "edit",
-                    &id,
-                    &format!("hostname={host}"),
-                    &format!("username={user}"),
-                ],
-            )?;
+            // op supports SSH key creation but cannot edit existing SSH items.
+            eprintln!("SFTP verified. In the 1Password app, edit {TITLE} in vault {vault}.\nSet hostname to {host} and username to {user}. Keep port 23 and the existing key.");
+            check!(
+                prompt("Save in 1Password, then press Enter to verify.")?.is_empty(),
+                "enrollment cancelled"
+            );
             check!(
                 endpoint(vault, &id)? == (pk, Some(host)),
-                "storage enrollment readback mismatch"
+                "saved endpoint or key differs, check the existing item and rerun storage-access"
             );
         }
         Some(host) => {

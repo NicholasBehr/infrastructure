@@ -86,9 +86,13 @@ infra storage-access state
    public identity with the agent and pins the provider's
    [Ed25519 host key](https://docs.hetzner.com/storage/storage-box/general/).
    It lists the access file over SFTP. This establishes read access only.
-4. After success the client checks that the same item and public key are
-   still pending, updates the endpoint fields in place and verifies readback.
-   A failed connection leaves the original key pending.
+4. After SFTP succeeds, open the existing item in the 1Password app.
+   The CLI cannot edit SSH Key items. Update the two existing fields
+   `hostname` and `username` using the displayed values. Leave `port` and
+   the SSH key unchanged. Save, then press Enter in the terminal.
+   The client rechecks the item ID, public key and endpoint. If interrupted
+   after saving, rerun the same command. A failed connection leaves the
+   original key pending.
 
 Later runs recheck access first. Successful checks skip enrollment prompts.
 1Password can still require operator authentication or approval. If interrupted,

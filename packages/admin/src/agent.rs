@@ -33,7 +33,7 @@ pub fn create(vault: &str, title: &str, fields: &[&str]) -> Result<String> {
 }
 
 // Never capture an SSH item's full JSON response. Read only public fields.
-pub fn write(vault: &str, args: &[&str]) -> Result<()> {
+fn write(vault: &str, args: &[&str]) -> Result<()> {
     let status = Command::new("op")
         .arg("item")
         .args(args)
@@ -44,7 +44,7 @@ pub fn write(vault: &str, args: &[&str]) -> Result<()> {
         .status()?;
     check!(
         status.success(),
-        "SSH item update unconfirmed, inspect the vault before retrying"
+        "SSH item creation unconfirmed, inspect the vault before retrying"
     );
     Ok(())
 }

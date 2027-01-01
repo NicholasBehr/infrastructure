@@ -23,8 +23,21 @@ pinned root and one fast volume. The probe and random payload matched and
 the later marker was absent. Both VMs and the temporary ISO were removed.
 
 This run used a local provider and mock vault. The earlier hosted exercise
-below used the previous escrow format. Live native-field readback, SSH agent
-enrollment on macOS and hosted cutover remain separate qualifications.
+below used the previous escrow format. The Mac checks below cover native fields and agent access separately.
+Hosted writer handoff and recovery with this format remain open.
+
+## Mac qualification with 1Password CLI 2.44.0
+
+On Apple Silicon, the operator ran the native field escrow probe with
+4cba9a1. It recovered a synthetic Borg probe independently. Initializing
+the administrator signer verified an agent signature. The client generated
+a separate pending Storage Box key before the endpoint was assigned.
+
+After DNS became available, pinned SFTP succeeded. The CLI refused to edit
+the SSH Key item. The operator completed its endpoint fields in the Mac app.
+The same client then verified the saved endpoint over SFTP without an
+enrollment prompt. This demonstrated read access only. The updated prompt
+and rejection of changed keys or endpoints are exercised with a mock vault.
 
 ## Paired reference offsite recovery
 

@@ -51,15 +51,8 @@ elif args[2] == 'create':
         sys.exit(1)
     print(json.dumps(obj))
 elif args[2]=='edit':
-    obj=json.loads(p.read_text())
-    assert args[3]==obj["id"] and obj["hostname"]==obj["username"]=="pending"
-    for arg in args[4:-3]:
-        name,value=arg.split('=')
-        assert name in ("hostname","username")
-        obj[name]=value
-    p.write_text(json.dumps(obj))
-    if Path("lost-edit").exists():
-        sys.exit(1)
+    Path("unsupported-edit").touch()
+    sys.exit("SSH Key item editing in the CLI is not yet supported.")
 elif args[2] == 'get':
     if args[3]=='d'*26 and Path('multi').exists():
         p=extra
