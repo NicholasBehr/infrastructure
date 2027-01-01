@@ -6,6 +6,33 @@ can capture its enrolled containers without contacting a workstation, 1Password,
 a central scheduler or a different host. The unit of ownership is a deployment.
 Two copies of the same service need different repositories and writer grants.
 
+## Paired reference rehearsal
+
+The test controller accepts one explicit `capture-reference` after a committed
+reference patch. It requires its Borg runtime closure and a paired administrator
+signature in `/etc/infrastructure/reference-backup.json`. The signature uses
+`infrastructure-test-reference-backup-v1` and binds the host, deployment,
+repository ID, instance UUID, image fingerprint, SSH server key, account and
+test namespace. The [offline harness](tests/paired_backup.py) shows the format.
+The default rehearsal routes SSH through pipes to a synthetic provider.
+
+The controller validates the installed binding and placement under the same
+locks used by reconciliation. It checks the encrypted repository identity,
+archives and verifies the immutable image, stops the guest for a snapshot,
+resumes it and verifies the persistent stream and manifest off host. A pending
+journal blocks further reconciliation until inspected. A completed point
+blocks repeat capture. This test permits only a small synthetic workload
+with one 4 GiB fast volume. No scheduled backup is enabled.
+
+The provider needs a unique encrypted repository seeded before the first
+host write and a fresh append-only SSH grant restricted to that repository.
+Never merge divergent copies. Recover from a quiescent copy with the separate
+escrow export and trusted manifest digest. The replacement verifies the
+signed recovery record and stages the stream in quarantine before creating
+the Incus volume. Starting the isolated guest is a separate test action.
+The rehearsal supplies the witness independently of Borg. Durable external
+receipt retention and automated provider provisioning remain rollout gates.
+
 ## Enrollment boundary
 
 Install a trusted, root-controlled registry at `/etc/infrastructure/backups.json`.

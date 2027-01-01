@@ -92,6 +92,7 @@ fn exchange(hostname: &str, request: direct::Request) -> Result<Vec<u8>> {
             "-oServerAliveInterval=10",
             "-oServerAliveCountMax=3",
             "-oForwardAgent=no",
+            "-oIdentityAgent=none",
             "-oClearAllForwardings=yes",
             &format!("admin@{hostname}"),
             "/run/current-system/sw/bin/provision",
@@ -118,6 +119,7 @@ fn exchange(hostname: &str, request: direct::Request) -> Result<Vec<u8>> {
 }
 
 fn remote_peer(
+    pk: &str,
     hostname: &str,
     host: &str,
     id: &str,
@@ -134,7 +136,7 @@ fn remote_peer(
         installation: installation.into(),
         nonce: random()?,
     };
-    let request = direct::Request::Prepare(provision::sign(key, direct::PREPARE, &intent)?);
+    let request = direct::Request::Prepare(agent::sign(key, pk, direct::PREPARE, &intent)?);
     let proof: direct::Attestation = decode(&exchange(hostname, request)?)?;
     check!(
         digest(proof.reader.as_bytes()) == installation,
@@ -160,10 +162,13 @@ pub fn send(
         cfg.vault.is_some()
             && name(id)
             && name(host)
-            && signer(key)? == cfg.signer
+            && (key == agent::SELECTOR || signer(key)? == cfg.signer)
             && recipient(&cfg.identity)? == cfg.recipient,
         "pinned test vault and signer required"
     );
+    if key == agent::SELECTOR && !matches!(via, Via::Ssh) {
+        agent::prove(&cfg.signer)?;
+    }
     let mut policy = Policy::load(root)?;
     check!(
         (replace.is_some() || !policy.revoked(id))
@@ -183,7 +188,7 @@ pub fn send(
             check!(digest(&raw) == pin, "peer not pinned");
             decode(&raw)?
         }
-        Via::Ssh => remote_peer(hostname, host, id, key, pin)?,
+        Via::Ssh => remote_peer(&cfg.signer, hostname, host, id, key, pin)?,
     };
     let pin = digest(&encode(&peer)?);
     check!(
@@ -248,7 +253,7 @@ pub fn send(
         passphrase: r.passphrase.clone(),
         assignment: decode(&encode(assignment)?)?,
     };
-    let signed = provision::sign(key, DELIVERY, &d)?;
+    let signed = agent::sign(key, &cfg.signer, DELIVERY, &d)?;
     let reply = match via {
         Via::Ssh => exchange(
             hostname,

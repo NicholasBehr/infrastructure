@@ -308,18 +308,26 @@ pub(super) fn check_release(candidate: bool) -> Result<()> {
     Ok(())
 }
 
-fn reconcile(plan: &Desired, mut scope: Scope, grant: &str) -> Result<()> {
+fn reconcile(plan: &Desired, mut scope: Scope, grant: &str, capture: bool) -> Result<()> {
     let id = &plan.deployment;
     let parent = Path::new(BASE).join(id);
     let _lease = lifecycle_lock(&parent)?;
     let lock = backup::instance_lock(id)?;
     lock.try_lock()?;
     require!(!held(&parent)?, "held deployment");
+    require!(
+        !Path::new("/var/lib/incus-backup/journals/reference-01.pending").try_exists()?,
+        "unresolved backup"
+    );
     prepare_directory(Path::new("/run/infrastructure-lifecycle/client"))?;
     let dir = parent.join("placement");
     let record = dir.join("identity.json");
     let assets = Path::new(BASE).join("reference");
     let journal = parent.join("current.json").try_exists()?;
+    require!(
+        !capture || (journal && record.try_exists()?),
+        "capture requires committed patch"
+    );
     let offer = assets.join("patch.sig");
     let candidate = if offer.try_exists()? {
         Some(patch(
@@ -412,6 +420,13 @@ fn reconcile(plan: &Desired, mut scope: Scope, grant: &str) -> Result<()> {
         _ => &plan.image.release,
     };
     let stopped = fresh || rows[0]["status"] == "Stopped";
+    if capture {
+        scope.check(release, State::Isolated)?;
+        health(&scope, &dir, "verify")?;
+        backup::reference_capture(&scope, release)?;
+        health(&scope, &dir, "verify")?;
+        return scope.check(release, State::Isolated);
+    }
     if stopped {
         scope.check(release, State::Fenced)?;
         scope.start()?;
@@ -491,7 +506,7 @@ pub(super) fn run(args: &[&str]) -> Result<()> {
             Ok(())
         }
         ["enable-patch"] => enable(&plan, &assets),
-        ["reconcile"] => {
+        [action @ ("reconcile" | "capture-reference")] => {
             require!(
                 tool("systemctl")
                     .args(["is-active", "--quiet", "host-bootstrap.service"])
@@ -504,8 +519,8 @@ pub(super) fn run(args: &[&str]) -> Result<()> {
                 "host preparation incomplete"
             );
             let (scope, grant) = authorize(&plan, fs::read_to_string(sig)?)?;
-            reconcile(&plan, scope, &grant)
+            reconcile(&plan, scope, &grant, *action == "capture-reference")
         }
-        _ => Err("expected install, enable-patch or reconcile".into()),
+        _ => Err("expected install, enable-patch, reconcile or capture-reference".into()),
     }
 }

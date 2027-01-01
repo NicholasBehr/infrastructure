@@ -5,6 +5,89 @@ protocol](FLEET.md) covers reservation, enrollment and publication.
 `infra-test native recovery` demonstrates the private session with a mock vault.
 No real vault or hosted repository is required.
 
+## 1Password inventory
+
+The paired test environment with one Storage Box uses the following items.
+
+| Item under `infrastructure/test/` | Type | Purpose |
+| --- | --- | --- |
+| `admin-signer-v1` | SSH Key | Administrator signatures. Preserve the original key for existing pins. |
+| `storage-box-v1` | SSH Key | Dedicated administration key and Storage Box hostname. |
+| `<deployment>/borg-v1` | Secure Note | One concealed recovery record per deployment, including repeated instances of a service. |
+
+The optional `escrow-probe/borg-v1` item belongs only to the qualification
+drill. The client still depends on a local age identity for encrypted state.
+Keep a separate recovery copy of that identity if retaining this state.
+The client does not escrow it automatically. The Borg record supports
+independent recovery without the original Mac or age file. Preserve trusted
+manifest digests separately from the backup provider for point selection.
+Host writer private keys stay local and are replaced when a host is rebuilt.
+
+## Keep the administrative signer in 1Password
+
+Set up the [1Password SSH agent](https://developer.1password.com/docs/ssh/agent/config/)
+and set `SSH_AUTH_SOCK` to its socket. Include the dedicated test vault in
+the agent configuration. Use a private working directory outside the repo.
+
+For **new state only**, with a fresh state path and existing recovery identity,
+run the following.
+
+```sh
+infra init state recovery @1password --test-vault "$VAULT_ID" > admin.pub
+ssh-keygen -lf admin.pub
+```
+
+Initialization looks up `infrastructure/test/admin-signer-v1`. On a miss it
+requests a native Ed25519 SSH Key item. It checks agent possession with a
+fresh challenge before writing state and emits only the public key. If the
+agent needs configuration, retry using the same item. Keep the storage key
+separate. Compare the fingerprint through the trusted console before pairing.
+
+For **existing state**, keep the pinned signer. Import the original private
+key into 1Password on the Mac and enable it in the agent. Confirm the public
+fingerprint matches the host pin. Skip initialization. A fresh key cannot
+sign for that pairing. Keep the original safe until a signed retry succeeds.
+
+Pass `@1password` in place of the signer path for `provision-ssh`, `direct`,
+`direct-session` or `revoke-writer`. The client selects the public key pinned
+in state and verifies each agent signature. These commands never generate a
+replacement. For manual `ssh-keygen -Y sign` steps, use the public file with
+`-f admin.pub` and the same agent. Keep private keys outside the checkout.
+The age recovery identity and host-local Borg writer have separate lifecycles.
+
+## Verify a test Storage Box from the Mac
+
+Run `infra storage-access STATE` in the private working directory with the
+same state directory used for `provision-ssh`. The state must already specify
+a dedicated test vault. Use one administrator at a time. Keep key files and
+state outside the checkout. The 1Password CLI handles account authentication.
+
+Enable the [1Password SSH agent](https://developer.1password.com/docs/ssh/agent/config/)
+and make the dedicated vault or specific item available to it. Set
+`SSH_AUTH_SOCK` to that agent's socket. The client ignores SSH configuration
+files so an IdentityAgent directive by itself is insufficient.
+
+On first use enter the assigned Storage Box hostname. The client derives the
+account and asks [1Password CLI](https://developer.1password.com/docs/cli/ssh-keys/)
+to generate an Ed25519 SSH Key item named `infrastructure/test/storage-box-v1`
+with a hostname field. The client reads the public key and hostname by item
+ID. The private key stays in 1Password. Add the displayed public key for
+Storage Box SSH on port 23, preserve existing entries and press Enter.
+The client uses only that public identity with the agent, pins the provider's
+[Ed25519 host key](https://docs.hetzner.com/storage/storage-box/general/)
+and lists the access file over SFTP. This establishes read access only.
+
+Later runs recheck access first. Successful checks skip enrollment prompts.
+1Password can still require operator authentication or approval. If interrupted,
+rerun the same command. A failed probe shows the same public key for review
+and allows a retry. Check the provider and agent configuration before adding
+a key again. An ambiguous or unreadable item stops enrollment. The client
+never rotates the key automatically.
+
+This command makes no provider changes. It does not move the local repository
+or grant a host access. Keep the administrative credential out of deployment
+recovery items and off hosts. Each deployment uses its own restricted writer.
+
 ## Qualify escrow on an Apple Silicon Mac
 
 Use a clean checkout with no credentials in the source tree. Authenticate
@@ -94,10 +177,12 @@ command or service name for privileged execution. The socket supports only
 signed preparation and delivery. It cannot grant trust, activate a guest,
 replace or revoke a writer, run a backup, or restore data.
 
-The opt-in `python3 -B tests/provision-socket.py` rehearsal runs in one
-networkless lab-test VM. It substitutes loopback OpenSSH and a mock vault
+The opt-in `python3 -B tests/provision-socket.py` rehearsal runs on two successive
+networkless lab-test VMs. It substitutes loopback OpenSSH and a mock vault
 for Tailscale and 1Password. It exercises the actual client, console pairing,
-systemd socket, Borg recovery and signed acknowledgement.
+systemd socket, Borg recovery and signed acknowledgement. After the patch it
+backs up over a local SSH transport, removes the source VM and reconstructs
+the guest on a fresh host using the escrow export and a witnessed manifest.
 
 ## Direct provisioning
 

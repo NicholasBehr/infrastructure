@@ -23,6 +23,9 @@ struct Endpoint {
     runtime_digest: String,
     #[serde(skip)]
     known_hosts: Vec<u8>,
+    #[cfg(feature = "reference-test")]
+    #[serde(skip)]
+    prefix: String,
 }
 enum CaptureUse<'a> {
     Rotation {
@@ -68,7 +71,7 @@ fn nanos() -> Result<u128> {
 }
 // The key exists only during creation on tmpfs. Never mount a stale
 // dataset or hide an existing directory with a second mount.
-#[cfg(feature = "native-test")]
+#[cfg(any(feature = "native-test", feature = "reference-test"))]
 fn boot_spool(dir: &Path) -> Result<String> {
     let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
     require!(hex(&boot.trim().replace('-', ""), 32), "invalid boot id");
@@ -98,7 +101,11 @@ fn boot_spool(dir: &Path) -> Result<String> {
             "-o",
             "canmount=noauto",
             "-o",
-            "quota=1G",
+            if cfg!(feature = "reference-test") {
+                "quota=5G"
+            } else {
+                "quota=1G"
+            },
             &dataset,
         ])?;
         key.close()?;
@@ -112,7 +119,7 @@ fn boot_spool(dir: &Path) -> Result<String> {
 fn spool(instance: &str) -> Result<tempfile::TempDir> {
     const MOUNT: &str = "/var/lib/incus-backup/staging";
     let dir = root().join(&MOUNT[1..]);
-    #[cfg(feature = "native-test")]
+    #[cfg(any(feature = "native-test", feature = "reference-test"))]
     let expected = boot_spool(&dir)?;
     let table = fs::read_to_string(root().join("proc/self/mountinfo"))?;
     let mut mounts = table
@@ -129,7 +136,7 @@ fn spool(instance: &str) -> Result<tempfile::TempDir> {
         "unsafe spool mount"
     );
     let dataset = fsinfo.next().ok_or("missing spool dataset")?;
-    #[cfg(feature = "native-test")]
+    #[cfg(any(feature = "native-test", feature = "reference-test"))]
     require!(dataset == expected, "foreign staging dataset");
     require!(
         dataset.starts_with("system/host/")
@@ -304,7 +311,9 @@ impl Scope {
     ) -> Result<(String, String)> {
         let (release, state) = self.live()?;
         require!(
-            if cfg!(feature = "native-test") {
+            if cfg!(feature = "reference-test") {
+                !rotation && state == State::Isolated && controller.is_none()
+            } else if cfg!(feature = "native-test") {
                 if controller.is_some() {
                     !rotation && slot.is_some() && state == State::Online
                 } else if rotation {
@@ -450,6 +459,11 @@ impl Scope {
             require!(
                 status.success() && guid(snap)? == *id,
                 "snapshot stream failed"
+            );
+            #[cfg(feature = "reference-test")]
+            require!(
+                stage.path().join(&path).metadata()?.len() <= 64 * 1048576,
+                "reference stream exceeds test limit"
             );
             files.push(path);
         }
@@ -829,4 +843,98 @@ pub(super) fn pending_placement(id: &str) -> Result<Scope> {
 pub(super) fn verify_writer(scope: &Scope, expected: &str) -> Result<()> {
     let (registry, _) = Runtime::load()?;
     repository::Repository::verify_writer(scope, &registry.endpoint, expected)
+}
+
+// Only the paired, offline test deployment can enter here. The caller holds
+// the deployment and instance guards through capture, verification and resume.
+#[cfg(feature = "reference-test")]
+pub(super) fn reference_capture(scope: &Scope, release: &Release) -> Result<()> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Permit {
+        host: String,
+        deployment: String,
+        repository: String,
+        uuid: String,
+        image: String,
+        server_key: String,
+        account: String,
+        prefix: String,
+    }
+    let etc = root().join("etc/infrastructure");
+    let signed = serde_json::from_slice(&read(&etc.join("reference-backup.json"))?)?;
+    let permit: Permit = provision::verify(
+        &signed,
+        "infrastructure-test-reference-backup-v1",
+        &pin(&etc.join("backup-admin.pub"))?,
+    )
+    .map_err(|_| "invalid backup permit")?;
+    require!(
+        scope.host == permit.host
+            && scope.deployment == permit.deployment
+            && scope.repository_id == permit.repository
+            && scope.uuid == permit.uuid
+            && release.image == permit.image
+            && scope.deployment == "reference-01"
+            && scope.volumes.len() == 1
+            && scope.volumes["persist"].size_mib == 4096,
+        "backup permit does not match placement"
+    );
+    let key = provision::public(&permit.server_key).map_err(|_| "invalid provider key")?;
+    require!(key == permit.server_key, "noncanonical provider key");
+    let (host, port) = if permit.account == "fixture" && permit.prefix.is_empty() {
+        ("localhost".to_string(), 2222)
+    } else {
+        require!(
+            permit
+                .account
+                .strip_prefix('u')
+                .is_some_and(|n| !n.is_empty()
+                    && n.len() <= 12
+                    && n.bytes().all(|b| b.is_ascii_digit()))
+                && permit
+                    .prefix
+                    .strip_prefix("lab-")
+                    .is_some_and(|v| hex(v, 32)),
+            "expected isolated test account and namespace"
+        );
+        (format!("{}.your-storagebox.de", permit.account), 23)
+    };
+    let endpoint = Endpoint {
+        known_hosts: format!("[{host}]:{port} {key}\n").into_bytes(),
+        host,
+        port,
+        user: permit.account,
+        prefix: permit.prefix,
+    };
+    let pending = journals().join(format!("{}.pending", scope.instance));
+    require!(
+        !pending.try_exists()?
+            && !journals()
+                .join(format!("{}.latest", scope.instance))
+                .try_exists()?,
+        "reference capture already performed or pending"
+    );
+    let used = zfs(&[
+        "get",
+        "-Hp",
+        "-o",
+        "value",
+        "referenced",
+        &scope.dataset("persist")?,
+    ])?
+    .parse::<u64>()?;
+    require!(
+        used <= 32 * 1048576,
+        "reference exceeds synthetic capture limit"
+    );
+    let (point, digest) = scope.capture(&endpoint, &pending, false, None, None)?;
+    let receipt = scope.receipt(&point, &digest)?;
+    require!(
+        receipt["release"] == json!(release) && receipt["isolated"] == true,
+        "incorrect reference capture"
+    );
+    finish(&pending)?;
+    println!("Verified isolated recovery point {point}");
+    Ok(())
 }

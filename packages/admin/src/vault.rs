@@ -4,7 +4,7 @@ pub fn valid(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
-fn op(args: &[&str], vault: &str, input: &[u8]) -> Result<Value> {
+pub(super) fn op(args: &[&str], vault: &str, input: &[u8]) -> Result<Value> {
     let mut cmd = Command::new("op");
     cmd.args(["item"])
         .args(args)
@@ -12,7 +12,7 @@ fn op(args: &[&str], vault: &str, input: &[u8]) -> Result<Value> {
     let result = invoke(&mut cmd, input).map_err(|_| "test vault operation failed")?;
     decode(result.as_bytes())
 }
-fn item_id(item: &Value, vault: &str, title: &str) -> Result<String> {
+pub(super) fn item_id(item: &Value, vault: &str, title: &str) -> Result<String> {
     let id = item["id"].as_str().ok_or("missing item ID")?;
     check!(
         valid(id) && item["vault"]["id"] == vault && item["title"] == title,
@@ -20,7 +20,7 @@ fn item_id(item: &Value, vault: &str, title: &str) -> Result<String> {
     );
     Ok(id.into())
 }
-fn lookup(vault: &str, title: &str) -> Result<Option<String>> {
+pub(super) fn lookup(vault: &str, title: &str) -> Result<Option<String>> {
     let list = op(&["list"], vault, b"")?;
     let items: Vec<_> = list
         .as_array()

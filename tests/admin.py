@@ -1,4 +1,5 @@
 """Exercise the administrative contract with local Borg and a synthetic op CLI."""
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -16,6 +17,28 @@ def run(*args, data="", fail=False):
     if (p.returncode != 0) != fail:
         raise AssertionError((args[0], args[1], p.returncode, p.stderr[:120]))
     return p.stdout.strip()
+
+@contextlib.contextmanager
+def agent():
+    with tempfile.TemporaryDirectory() as folder:
+        socket = Path(folder).absolute() / "agent"
+        proc = subprocess.Popen(["ssh-agent", "-D", "-a", socket], stdout=subprocess.DEVNULL)
+        old = os.environ.get("SSH_AUTH_SOCK")
+        try:
+            os.environ["SSH_AUTH_SOCK"] = str(socket)
+            for _ in range(100):
+                if socket.exists():
+                    break
+                time.sleep(.02)
+            assert socket.exists()
+            yield
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+            if old is None:
+                os.environ.pop("SSH_AUTH_SOCK", None)
+            else:
+                os.environ["SSH_AUTH_SOCK"] = old
 
 def approval():
     return json.loads(json.loads(host.read_text())["body"])
@@ -175,8 +198,44 @@ with tempfile.TemporaryDirectory() as tmp:
     run(*qualify, fail=True)
     assert Path("vault.json").read_bytes() == original
     Path("vault.json").unlink()
-    Path("ack").unlink()
     run("admin", "init", root, "recovery", "signer", "--test-vault", "v"*26)
+    with agent():
+        init = ("infra", "init", "agent-state", "recovery", "@1password", "--test-vault", "v"*26)
+        run(*init, fail=True)
+        saved_signer = Path("vault.json").read_bytes()
+        assert not Path("agent-state").exists()
+        run("ssh-add", "signer")
+        expected = " ".join(Path("signer.pub").read_text().split()[:2])
+        assert run(*init) == expected
+        assert Path("vault.json").read_bytes() == saved_signer
+        Path("vault.json").unlink()
+    storage = ("infra", "storage-access", root)
+    os.environ["SSH_AUTH_SOCK"] = "/mock/agent"
+    run("ssh-keygen", "-qt", "ed25519", "-N", "", "-f", "storage")
+    Path("storage").unlink()
+    run(*storage, data="invalid\n", fail=True)
+    assert not Path("vault.json").exists()
+    # Losing the terminal before enrollment must leave a reusable SSH item.
+    run(*storage, data="u123456.your-storagebox.de\n", fail=True)
+    saved = Path("vault.json").read_bytes()
+    assert json.loads(saved)["public key"] == Path("storage.pub").read_text()
+    assert run(*storage).startswith("Verified test Storage Box")
+    assert Path("vault.json").read_bytes() == saved
+    Path("vault.json").unlink()
+    assert run(*storage, data="u123456.your-storagebox.de\n\n").startswith("Verified test Storage Box")
+    assert Path("vault.json").read_bytes() == saved
+    for marker in ("duplicate", "bad"):
+        Path(marker).touch()
+        run(*storage, fail=True)
+        Path(marker).unlink()
+        assert Path("vault.json").read_bytes() == saved
+    denied = saved.replace(b"u123456", b"u123455")
+    Path("vault.json").write_bytes(denied)
+    run(*storage, data="\n", fail=True)
+    assert Path("vault.json").read_bytes() == denied
+    del os.environ["SSH_AUTH_SOCK"]
+    Path("vault.json").unlink()
+    Path("ack").unlink()
     pair("vm", "vm")
     host = root / "hosts/vm.json"
     before = host.read_bytes()
@@ -235,6 +294,12 @@ with tempfile.TemporaryDirectory() as tmp:
     Path("bad").unlink()
     receipt=run(*args,pin)
     assert receipt==run(*args,pin)
+    with agent():
+        via_agent = ["@1password" if word == "signer" else word for word in args]
+        run("ssh-add", "publisher")
+        run(*via_agent, pin, fail=True)
+        run("ssh-add", "signer")
+        assert receipt == run(*via_agent, pin)
     assert not (provider/"writer.age").exists() and policy.read_bytes()!=original
     binding=json.loads((peer/"binding").read_bytes())
     record=json.loads(json.loads(Path("vault.json").read_bytes())["fields"][0]["value"])

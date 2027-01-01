@@ -5,6 +5,31 @@ machine tests below used the restricted Incus test project, isolated machines
 and synthetic data. Only the explicitly authorized Storage Box exercise used
 hosted backup storage. No production secrets were used.
 
+## Paired reference offsite recovery
+
+A disposable host upgraded the isolated reference container to 1.0.1.
+After an interrupted harness run, the test resumed from the committed
+placement. A separate enrolled maintenance VM seeded one fresh encrypted
+repository and installed a single restricted append-only writer. The host
+verified the image, snapshot stream and manifest, resumed the guest and
+refused a second capture. The original authorization file was restored
+byte for byte and the new writer was denied on a new connection.
+
+The maintenance VM retrieved a cold copy after revocation. The test removed
+the source VM before reconstruction. A fresh networkless installation
+recovered the pinned image and one 4 GiB fast volume using a synthetic
+escrow export and signed manifest. The original probe and 2 MiB random
+payload checksum matched. A file created after capture was absent. The
+fixture used a mock vault and a test witness. The live VPS was unchanged.
+
+Hosted storage measured 6 KiB before, 274,182 KiB during and 6 KiB after.
+The source interface recorded 565,958,876 bytes and the maintenance
+interface 283,180,822. Including the previous 44,524,011 byte allowance,
+budget 900,000,000 bytes used against the 4 GiB cumulative limit. The storage
+limit is 1 GiB. The synthetic repository, writer, disposable source, target
+and ISO were removed. The original test login remains on its disconnected,
+stopped VM. No live 1Password SSH agent was involved in this exercise.
+
 ## Timer-driven isolated reference patch
 
 The [paired host rehearsal](tests/provision-socket.py) ran on a fresh,

@@ -13,6 +13,13 @@ args = sys.argv
 if args[1:] == ['vault', 'get', 'Infrastructure Test', '--format=json']:
     print(json.dumps(dict(id='v'*26, name='Infrastructure Test')))
     sys.exit(0)
+if args[1]=='read':
+    obj=json.loads(Path("vault.json").read_text())
+    field=args[2].split('/')[-1]
+    assert field in ("public key","hostname")
+    assert args[2]=="op://"+"v"*26+"/"+obj["id"]+"/"+field
+    print("invalid" if Path("bad").exists() else obj[field])
+    sys.exit(0)
 assert args[1] == 'item' and args[-3:] == ['--vault', 'v'*26, '--format=json']
 p = Path('vault.json')
 extra = Path('vault-second.json')
@@ -22,8 +29,15 @@ if args[2] == 'list':
         rows.append(json.loads(extra.read_text()))
     print(json.dumps(rows * (2 if Path('duplicate').exists() else 1)))
 elif args[2] == 'create':
-    assert args[3] == '-'
-    obj = json.load(sys.stdin)
+    if args[3:8]==['--category','ssh','--ssh-generate-key=ed25519','--title','infrastructure/test/admin-signer-v1']:
+        obj={'title':args[7],'public key':Path("signer.pub").read_text()}
+    elif args[3]=='--category':
+        assert args[4:8]==['ssh','--ssh-generate-key=ed25519','--title','infrastructure/test/storage-box-v1']
+        assert args[8].startswith('hostname[text]=')
+        obj={'title':args[7],'hostname':args[8].split('=')[1],'public key':Path("storage.pub").read_text()}
+    else:
+        assert args[3] == '-'
+        obj = json.load(sys.stdin)
     obj.update(id=('c' if Path('ack').exists() else 'a')*26, vault=dict(id='v'*26))
     if Path('multi').exists() and p.exists():
         p = extra

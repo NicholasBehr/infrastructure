@@ -44,7 +44,7 @@ fn archive_project() -> &'static str {
         PROJECT
     }
 }
-#[cfg(not(feature = "native-test"))]
+#[cfg(not(any(feature = "native-test", feature = "reference-test")))]
 fn file_writer(dir: &Path, s: &Scope) -> Result<Writer> {
     let file = dir.join(format!("{}.json", s.deployment));
     let meta = file.symlink_metadata()?;
@@ -92,7 +92,7 @@ fn paired_writer(s: &Scope, host: &Endpoint) -> Result<Writer> {
     .map_err(|_| "paired writer unavailable".into())
 }
 
-#[cfg(feature = "native-test")]
+#[cfg(any(feature = "native-test", feature = "reference-test"))]
 fn direct_writer(s: &Scope) -> Result<Writer> {
     let dir = root()
         .join("var/lib/host-provision/writers")
@@ -161,7 +161,7 @@ impl Repository {
 
     fn local_writer(s: &Scope, _host: &Endpoint) -> Result<(Writer, File)> {
         let dir = root().join("run/infrastructure-backup");
-        #[cfg(feature = "native-test")]
+        #[cfg(any(feature = "native-test", feature = "reference-test"))]
         let writer = {
             private(&dir)?;
             direct_writer(s)?
@@ -173,7 +173,11 @@ impl Repository {
         } else {
             file_writer(&dir, s)?
         };
-        #[cfg(not(any(feature = "native-test", feature = "fixture")))]
+        #[cfg(not(any(
+            feature = "native-test",
+            feature = "fixture",
+            feature = "reference-test"
+        )))]
         let writer = file_writer(&dir, s)?;
         require!(
             writer.locator == format!("deployments/{}/repository", s.deployment)
@@ -221,9 +225,16 @@ impl Repository {
             host.host == "localhost" && host.port == 2222 && host.user == "fixture",
             "unexpected lab endpoint"
         );
+        let locator = writer.locator;
+        #[cfg(feature = "reference-test")]
+        let locator = if host.prefix.is_empty() {
+            locator
+        } else {
+            format!("{}/{}", host.prefix, locator)
+        };
         let address = format!(
             "ssh://{}@{}:{}/./{}",
-            host.user, host.host, host.port, writer.locator
+            host.user, host.host, host.port, locator
         );
         let rsh=format!("{} -F /dev/null -oBatchMode=yes -oIdentitiesOnly=yes -oIdentityAgent=none -oStrictHostKeyChecking=yes -oGlobalKnownHostsFile=/dev/null -oUserKnownHostsFile={} -i {}",env!("SSH"),path(&known),path(&key));
         #[cfg(feature = "fixture")]
@@ -238,7 +249,7 @@ impl Repository {
                 // Never fall through to the network for a test repository.
                 (address, format!("{rsh} -oProxyCommand={}", proxy.display()))
             } else {
-                let path = root().join(writer.locator);
+                let path = root().join(locator);
                 require!(
                     path.canonicalize()? == path
                         && fs::read_to_string(path.join("config"))?
@@ -248,6 +259,12 @@ impl Repository {
                 );
                 (path.to_str().ok_or("bad fixture path")?.to_owned(), rsh)
             }
+        };
+        #[cfg(feature = "reference-test")]
+        let rsh = if host.port == 23 {
+            format!("{rsh} -oConnectTimeout=15 -oServerAliveInterval=15 -oServerAliveCountMax=3")
+        } else {
+            rsh
         };
         let cache = root()
             .join("var/lib/incus-backup/clients")

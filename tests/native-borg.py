@@ -147,7 +147,8 @@ def run_capture(runner):
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind(("127.0.0.1", 2222))
         listener.listen(1)
-        action = ["reconcile"] if Path(runner).name=="infra-host" else ["capture-due"]
+        action = {"infra-host": ["reconcile"], "controller": ["capture-reference"]}.get(
+            Path(runner).name, ["capture-due"])
         with subprocess.Popen([runner, *action], stdin=subprocess.DEVNULL,
                               stdout=sys.stderr) as child:
             while child.poll() is None:

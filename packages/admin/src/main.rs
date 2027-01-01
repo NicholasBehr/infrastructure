@@ -32,12 +32,14 @@ use std::{
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::PathBuf,
 };
+mod agent;
 mod borg;
 mod direct;
 mod receive;
 #[cfg(feature = "legacy-fixture")]
 mod replacement;
 mod storage;
+mod storage_box;
 mod vault;
 #[cfg(feature = "legacy-fixture")]
 use provision::{now, Approval, APPROVE};
@@ -124,6 +126,7 @@ fn signer(key: &str) -> Result<String> {
     public(&run(Command::new(SSH_KEYGEN).args(["-y", "-f", key]), b"")?)
 }
 fn init(root: &Path, identity: &str, key: &str, options: &[&str]) -> Result<()> {
+    check!(!root.try_exists()?, "admin state already exists");
     let vault = match options {
         [] => None,
         ["--test-vault", id] if vault::valid(id) => Some(id.to_string()),
@@ -134,7 +137,11 @@ fn init(root: &Path, identity: &str, key: &str, options: &[&str]) -> Result<()> 
         schema: 1,
         recipient: recipient(&identity)?,
         identity,
-        signer: signer(key)?,
+        signer: if key == agent::SELECTOR {
+            agent::init(vault.as_deref().ok_or("test vault required")?)?
+        } else {
+            signer(key)?
+        },
         vault,
     };
     fs::DirBuilder::new().mode(0o700).create(root)?;
@@ -454,6 +461,7 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     let (root, plans) = match words.as_slice() {
+        ["storage-access", root] => (fs::canonicalize(root)?, ""),
         ["qualify-escrow", "--create-test-item"] => return vault::qualify(),
         ["direct-init", dir, host, id, admin] => {
             return direct::init(Path::new(dir), host, id, admin)
@@ -496,6 +504,9 @@ fn main() -> Result<()> {
     lock.try_lock()?;
     let cfg: Config = decode(&read(root.join("config"))?)?;
     check!(cfg.schema == 1, "unsupported config");
+    if matches!(words.as_slice(), ["storage-access", _]) {
+        return storage_box::qualify(&cfg);
+    }
     if matches!(words.as_slice(), ["provider-status", _, _])
         || (!cfg!(feature = "legacy-fixture") && matches!(words.as_slice(), ["list", _, _]))
     {
@@ -546,7 +557,11 @@ fn main() -> Result<()> {
         );
     }
     if let ["revoke-writer", _, key, id] = words.as_slice() {
-        check!(signer(key)? == cfg.signer, "untrusted signer");
+        if *key == agent::SELECTOR {
+            agent::prove(&cfg.signer)?;
+        } else {
+            check!(signer(key)? == cfg.signer, "untrusted signer");
+        }
         return Policy::load(&root)?.revoke(&root, id);
     }
     #[cfg(not(feature = "legacy-fixture"))]

@@ -22,7 +22,13 @@ fn incus(args: &[&str]) -> Result<Vec<u8>> {
 }
 // Never reuse a half-written volume. Only publish names after both copies
 // are unmounted. Failed attempts stay detached for inspection.
-fn prepare_volume(parent: &str, role: &str, pool: &str, point: Option<&str>) -> Result<String> {
+fn prepare_volume(
+    parent: &str,
+    role: &str,
+    pool: &str,
+    point: Option<&str>,
+    size: &str,
+) -> Result<String> {
     let scratch = tempfile::tempdir_in("/run")?;
     let suffix = scratch
         .path()
@@ -63,7 +69,7 @@ fn prepare_volume(parent: &str, role: &str, pool: &str, point: Option<&str>) -> 
         "create",
         &format!("local:{pool}"),
         &volume,
-        "size=128MiB",
+        &format!("size={size}"),
         "security.shifted=true",
     ])?;
     check!(
@@ -171,7 +177,7 @@ impl CopyIdentity {
                         json!([])
                     }
                 && v["config"]["security.shifted"] == "true"
-                && v["config"]["size"] == "128MiB",
+                && v["config"]["size"] == volume_size(id),
             "ambiguous or unsafe recovery volume"
         );
         let published = v["name"] == name;
@@ -188,17 +194,35 @@ impl CopyIdentity {
     }
 }
 
-fn publish(id: &str, parent: &str, copies: &[CopyIdentity; 2]) -> Result<()> {
-    let roles = [("persist", "fast"), ("data", "bulk")];
-    let done = [
-        copies[0].published(id, "persist", "fast", false)?,
-        copies[1].published(id, "data", "bulk", false)?,
-    ];
-    check!(
-        copies[0].guid != copies[1].guid && (done[0] || !done[1]),
-        "invalid publication order"
-    );
-    for ((role, pool), (copy, already)) in roles.into_iter().zip(copies.iter().zip(done)) {
+const ROLES: [(&str, &str); 2] = [("persist", "fast"), ("data", "bulk")];
+
+fn roles(id: &str) -> &'static [(&'static str, &'static str)] {
+    if id == "reference-01" {
+        &ROLES[..1]
+    } else {
+        &ROLES
+    }
+}
+
+fn volume_size(id: &str) -> &'static str {
+    if id == "reference-01" {
+        "4096MiB"
+    } else {
+        "128MiB"
+    }
+}
+
+fn publish(id: &str, parent: &str, copies: &[CopyIdentity]) -> Result<()> {
+    let mut done = Vec::new();
+    for (&(role, pool), copy) in roles(id).iter().zip(copies) {
+        let published = copy.published(id, role, pool, false)?;
+        check!(
+            !published || !done.contains(&false),
+            "invalid publication order"
+        );
+        done.push(published);
+    }
+    for (&(role, pool), (copy, already)) in roles(id).iter().zip(copies.iter().zip(done)) {
         if !already {
             incus(&[
                 "storage",
@@ -259,19 +283,35 @@ pub fn rebuild(
     let root_mib = scope["root_mib"]
         .as_u64()
         .ok_or("unexpected lab recovery plan")?;
+    let single = id == "reference-01";
+    let volumes = &scope["volumes"];
+    let layout = if single {
+        !empty_data
+            && scope["service"] == "reference"
+            && scope["cpu"] == 1
+            && scope["memory_mib"] == 512
+            && volumes.as_object().is_some_and(|v| v.len() == 1)
+            && volumes["persist"]["size_mib"] == 4096
+            && volumes["persist"]["backup"] == true
+    } else {
+        volumes["data"]["backup"].as_bool() == Some(!empty_data)
+            && volumes["data"]["pool"] == "bulk"
+    };
     check!(
         matches!(scope["service"].as_str(), Some("reference" | "prowlarr"))
-            && matches!((id, root_mib), ("demo", 4096) | ("demo" | "second", 2048))
+            && matches!(
+                (id, root_mib),
+                ("demo" | "reference-01", 4096) | ("demo" | "second", 2048)
+            )
             && (root_mib == 4096 || scope["service"] == "reference")
             && scope["instance"] == id
             && scope["host"] == target
             && m["release"]["image"] == pin
-            && scope["volumes"]["data"]["backup"].as_bool() == Some(!empty_data)
+            && layout
             && m["snapshots"]
                 .as_array()
-                .is_some_and(|v| v.len() == if empty_data { 1 } else { 2 })
-            && scope["volumes"]["persist"]["pool"] == "fast"
-            && scope["volumes"]["data"]["pool"] == "bulk",
+                .is_some_and(|v| v.len() == if empty_data || single { 1 } else { 2 })
+            && scope["volumes"]["persist"]["pool"] == "fast",
         "unexpected lab recovery plan"
     );
     let lease = quarantine(dir, m, digest, target, mode)?;
@@ -283,7 +323,7 @@ pub fn rebuild(
             "recovery target occupied"
         );
     }
-    let copies: [CopyIdentity; 2] = if matches!(mode, Mode::Publish | Mode::Reconstruct) {
+    let copies: Vec<CopyIdentity> = if matches!(mode, Mode::Publish | Mode::Reconstruct) {
         let record = local(&parent, "infrastructure:publication")?;
         decode(record.as_bytes())?
     } else {
@@ -293,16 +333,12 @@ pub fn rebuild(
                 Stdio::null(),
             )?;
         }
-        let copies = [
-            CopyIdentity::new(
-                "fast",
-                prepare_volume(&parent, "persist", "fast", Some(point))?,
-            )?,
-            CopyIdentity::new(
-                "bulk",
-                prepare_volume(&parent, "data", "bulk", (!empty_data).then_some(point))?,
-            )?,
-        ];
+        let mut copies = Vec::new();
+        for &(role, pool) in roles(id) {
+            let source = (role == "persist" || !empty_data).then_some(point);
+            let volume = prepare_volume(&parent, role, pool, source, volume_size(id))?;
+            copies.push(CopyIdentity::new(pool, volume)?);
+        }
         let record = serde_json::to_string(&copies)?;
         zfs(
             &[
@@ -318,6 +354,10 @@ pub fn rebuild(
         )?;
         copies
     };
+    check!(
+        copies.len() == roles(id).len() && copies.windows(2).all(|w| w[0].guid != w[1].guid),
+        "invalid publication identities"
+    );
     if mode != Mode::Reconstruct {
         publish(id, &parent, &copies)?;
     }
@@ -422,7 +462,7 @@ struct Reconstruction<'a> {
     pin: &'a str,
     original: &'a Value,
     attempt: String,
-    copies: &'a [CopyIdentity; 2],
+    copies: &'a [CopyIdentity],
 }
 
 impl Reconstruction<'_> {
@@ -462,7 +502,7 @@ impl Reconstruction<'_> {
                         == json!({"type":"disk","path":"/","pool":"fast","size":format!("{}MiB", self.root_mib)}),
                 "unexpected or previously started recovery guest"
             );
-            for (role, pool) in [("persist", "fast"), ("data", "bulk")] {
+            for &(role, pool) in roles(id) {
                 if devices.get(role).is_none() {
                     break;
                 }
@@ -479,12 +519,12 @@ impl Reconstruction<'_> {
             );
             guest_state = Some((uuid.to_owned(), attached));
         }
-        check!(
-            self.copies[0].guid != self.copies[1].guid
-                && self.copies[0].published(id, "persist", "fast", attached > 0)?
-                && self.copies[1].published(id, "data", "bulk", attached > 1)?,
-            "missing published volume"
-        );
+        for (i, (&(role, pool), copy)) in roles(id).iter().zip(self.copies).enumerate() {
+            check!(
+                copy.published(id, role, pool, attached > i)?,
+                "missing published volume"
+            );
+        }
         Ok(guest_state)
     }
 
@@ -545,11 +585,7 @@ impl Reconstruction<'_> {
                 Stdio::null(),
             )?;
         }
-        for (index, (role, pool)) in [("persist", "fast"), ("data", "bulk")]
-            .into_iter()
-            .enumerate()
-            .skip(count)
-        {
+        for (index, &(role, pool)) in roles(id).iter().enumerate().skip(count) {
             attach(id, role, pool)?;
             check!(
                 self.inspect()?
