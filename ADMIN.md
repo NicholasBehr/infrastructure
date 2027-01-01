@@ -27,6 +27,78 @@ If a run fails after creation, inspect the test item before retrying.
 A new run refuses a populated vault. Remove the synthetic item manually
 when finished. Keep vault JSON and recovery fields private.
 
+## Provision over Tailscale SSH
+
+This test path needs an Incus host built with `infra-provision.socket`.
+An older installation must first boot the new closure. Neither the gateway
+nor the Mac listens for requests. The host opens a local Unix socket only.
+The account `admin` remains outside sudo and the Incus groups.
+
+### Pair once per installation
+
+Use a fresh test signing key and the same signer used by `infra init`.
+Keep the private key, recovery identity and provider ledger outside the checkout.
+The commands below assume the client, SSH and age tools are on PATH, a
+private working directory and a verified SSH host key in known_hosts.
+Use the exact hostname from the provisioning plan. The client ignores
+SSH configuration aliases and requires strict host-key checking.
+
+On the Mac, generate the keys once if setting up a new test ledger.
+Set HOST to the test hostname and VAULT_ID to the dedicated vault ID.
+
+```sh
+umask 077
+ssh-keygen -q -t ed25519 -N '' -f signer
+age-keygen -o recovery
+infra init state recovery signer --test-vault "$VAULT_ID"
+ssh-keygen -lf signer.pub
+ssh -T -F /dev/null -oStrictHostKeyChecking=yes "admin@$HOST" 'umask 077; cat > signer.pub' < signer.pub
+```
+
+At the trusted root console, read the staged **public** key as the
+unprivileged account. Compare the displayed SHA256 fingerprint to the Mac
+before typing `PAIR`. The host refuses replacement of a different pin.
+
+```sh
+runuser -u admin -- cat /home/admin/signer.pub | provision trust
+```
+
+Record the printed installation pin on the Mac. It is the SHA-256 digest of
+the installation's exact `reader.pub` file. This is separate from the SSH
+transport host key. Reinstalling requires a fresh pairing.
+
+### Provision a deployment
+
+Set HOST_ID and DEPLOYMENT to inventory IDs, INSTALLATION_PIN to the
+console digest, and use the compiled inventory with the deployment assigned
+to that host. The administrator's signature authorizes writer provisioning.
+The independent fleet publication still controls placement and activation.
+
+```sh
+infra provision-ssh state plans.json signer "$HOST_ID" "$DEPLOYMENT" "$INSTALLATION_PIN"
+infra list state plans.json
+```
+
+The client signs a fresh challenge for the host, installation and deployment.
+The installation signs its response containing the public writer. Only then
+does the client initialize the local synthetic Borg repository, verify escrow
+and recover the probe. It sends the signed delivery over a second SSH pipe
+and verifies the writer receipt before enabling the local provider policy.
+Retry with the same ledger and command after an interrupted exchange.
+Conflicting bindings are refused. No hosted writer is enabled by this test.
+
+The SSH session and `admin` account are trusted during delivery because
+the signed payload includes the repository passphrase. The writer private
+key stays on the host. No command takes a caller-selected host path, shell
+command or service name for privileged execution. The socket supports only
+signed preparation and delivery. It cannot grant trust, activate a guest,
+replace or revoke a writer, run a backup, or restore data.
+
+The opt-in `python3 -B tests/provision-socket.py` rehearsal runs in one
+networkless lab-test VM. It substitutes loopback OpenSSH and a mock vault
+for Tailscale and 1Password. It exercises the actual client, console pairing,
+systemd socket, Borg recovery and signed acknowledgement.
+
 ## Direct provisioning
 
 `infra list ROOT PLANS` reports each deployment's writer as unprovisioned,

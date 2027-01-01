@@ -57,7 +57,7 @@ def bind():
         setup()
     directory="/var/lib/host-provision/writers"
     push("signer.pub","/etc/infrastructure/backup-admin.pub")
-    guest("/run/current-system/sw/bin/mkdir","-m700",directory)
+    guest("/run/current-system/sw/bin/mkdir","-p","-m700",directory)
     admin=args.admin+"/bin/admin"
     scopes=[bind_one(directory,admin,name) for name in subjects]
     endpoint = dict(user="fixture", host="localhost", port=2222)

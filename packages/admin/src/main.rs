@@ -501,6 +501,19 @@ fn main() -> Result<()> {
     {
         return direct::list(&root, &cfg, plans);
     }
+    if let ["provision-ssh", _, _, key, host, id, installation] = words.as_slice() {
+        return direct::send(
+            &root,
+            &cfg,
+            plans,
+            key,
+            host,
+            id,
+            direct::Via::Ssh,
+            installation,
+            None,
+        );
+    }
     if let ["direct", _, _, key, host, id, dir, pin] = words.as_slice() {
         return direct::send(
             &root,
@@ -509,9 +522,8 @@ fn main() -> Result<()> {
             key,
             host,
             id,
-            Path::new(dir),
+            direct::Via::Local(Path::new(dir)),
             pin,
-            false,
             None,
         );
     }
@@ -528,9 +540,8 @@ fn main() -> Result<()> {
             key,
             host,
             id,
-            Path::new(dir),
+            direct::Via::Pipe(Path::new(dir)),
             pin,
-            true,
             old,
         );
     }

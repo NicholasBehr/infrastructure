@@ -6,6 +6,11 @@ a local Ed25519 identity through `provision-identity.service`. A reboot
 checks the existing key pair. A reinstall creates a new installation.
 Tailscale enrollment remains a [separate step](INSTALL.md#first-boot-and-enrollment).
 
+The [SSH provisioning interface](ADMIN.md#provision-over-tailscale-ssh)
+handles the first three steps for a disposable Incus installation and local
+test provider. A root console pairs the signer once. Subsequent deliveries
+use the unprivileged SSH account and the fixed host receiver.
+
 ## Initial enrollment
 
 1. Review the Git inventory and pin the host public identity out of band.

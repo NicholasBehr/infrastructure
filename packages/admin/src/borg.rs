@@ -22,19 +22,7 @@ fn id(home: &Path, password: &str, target: &str) -> Result<String> {
     );
     Ok(id.into())
 }
-pub fn writer_key(deployment: &str) -> Result<(String, String)> {
-    let tmp = tempfile::tempdir()?;
-    let home = tmp.path();
-    let key = home.join("writer");
-    run(
-        Command::new(SSH_KEYGEN)
-            .args(["-q", "-t", "ed25519", "-C", deployment, "-N", "", "-f"])
-            .arg(&key),
-        b"",
-    )?;
-    let writer_public = public(&fs::read_to_string(key.with_extension("pub"))?)?;
-    Ok((writer_public, String::from_utf8(read(key)?)?))
-}
+pub use provision::direct::writer_key;
 pub fn create(
     dir: &Path,
     host: &str,

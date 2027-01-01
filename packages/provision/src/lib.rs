@@ -28,6 +28,7 @@ macro_rules! record {($vis:vis $name:ident {$( $(#[$attr:meta])* $k:ident:$v:ty)
 #[serde(deny_unknown_fields)]
 $vis struct $name {$( $(#[$attr])* $vis $k:$v),*}
 }}
+pub mod direct;
 #[cfg(feature = "fleet")]
 pub mod fleet;
 mod reconcile;
@@ -159,7 +160,7 @@ pub fn public(input: &str) -> Result<String> {
 fn pin(path: &str) -> Result<String> {
     public(std::str::from_utf8(&read(path)?)?)
 }
-fn sign(key: &str, ns: &str, value: &impl Serialize) -> Result<Signed> {
+pub fn sign(key: &str, ns: &str, value: &impl Serialize) -> Result<Signed> {
     let body = serde_json::to_string(value)?;
     let signature = run(
         Command::new(SSH_KEYGEN).args(["-Y", "sign", "-n", ns, "-f", key, "-"]),

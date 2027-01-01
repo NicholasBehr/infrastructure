@@ -1,85 +1,18 @@
-// Local test transport. Only the receiver opens the private writer file.
-// The private pipe models a confidential, authenticated administrative session.
 use super::*;
-const DELIVERY: &str = "infrastructure-test-direct-v1";
-const ACK: &str = "infrastructure-test-direct-ack-v1";
-use provision::{Delivery, Peer};
-fn proof(key: &Path, domain: &str, data: &impl Serialize) -> Result<Signed> {
-    let body = serde_json::to_string(data)?;
-    let signature = run(
-        Command::new(SSH_KEYGEN)
-            .args(["-Y", "sign", "-n", domain, "-f"])
-            .arg(key)
-            .arg("-"),
-        body.as_bytes(),
-    )?;
-    Ok(Signed { body, signature })
-}
-fn locked(dir: &Path) -> Result<File> {
-    let meta = dir.symlink_metadata()?;
-    check!(
-        meta.is_dir() && meta.permissions().mode() & 0o077 == 0,
-        "private peer required"
-    );
-    let lock = File::open(dir)?;
-    lock.try_lock()?;
-    Ok(lock)
-}
+use provision::{
+    direct::{self, ACK, DELIVERY},
+    Delivery, Peer,
+};
 pub fn init(dir: &Path, host: &str, id: &str, admin: &str) -> Result<()> {
-    check!(name(host) && name(id) && host != id, "invalid placement");
-    let admin = public(&fs::read_to_string(admin)?)?;
-    let _lock = locked(dir)?;
-    let path = dir.join(id);
-    if !path.try_exists()? {
-        let tmp = tempfile::tempdir_in(dir)?;
-        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700))?;
-        let (writer, secret) = borg::writer_key(id)?;
-        atomic(tmp.path(), "writer", secret.as_bytes())?;
-        atomic(
-            tmp.path(),
-            "peer",
-            &encode(&Peer {
-                host: host.into(),
-                deployment: id.into(),
-                admin: admin.clone(),
-                writer,
-            })?,
-        )?;
-        fs::rename(tmp.path(), &path)?;
-        File::open(dir)?.sync_all()?;
-    }
-    let raw = read(path.join("peer"))?;
-    let p: Peer = decode(&raw)?;
-    check!(
-        p.host == host
-            && p.deployment == id
-            && p.admin == admin
-            && signer(path.join("writer").to_str().ok_or("writer path")?)? == p.writer,
-        "peer mismatch"
-    );
-    println!("{}", digest(&raw));
+    let peer = direct::prepare(dir, host, id, &fs::read_to_string(admin)?)?;
+    println!("{}", digest(&encode(&peer)?));
     Ok(())
 }
 pub fn accept(dir: &Path) -> Result<()> {
-    let _lock = locked(dir)?;
-    let peer: Peer = decode(&read(dir.join("peer"))?)?;
-    let signed: Signed = decode(&bytes(std::io::stdin())?)?;
-    let d: Delivery = verify(&signed, DELIVERY, &peer.admin)?;
-    let key = dir.join("writer");
-    check!(
-        d.peer == peer && signer(key.to_str().ok_or("key path")?)? == peer.writer,
-        "wrong peer"
-    );
-    let payload = encode(&d)?;
-    let file = dir.join("binding");
-    if !file.try_exists()? {
-        atomic(dir, "binding", &payload)?;
-    }
-    check!(read(file)? == payload, "conflicting direct delivery");
-    println!(
-        "{}",
-        serde_json::to_string(&proof(&key, ACK, &digest(&payload))?)?
-    );
+    let p: Peer = decode(&read(dir.join("peer"))?)?;
+    let signed = decode(&bytes(std::io::stdin())?)?;
+    let ack = direct::accept(dir, &signed, &p.admin, &p.host, &p.deployment)?;
+    println!("{}", serde_json::to_string(&ack)?);
     Ok(())
 }
 fn inventory(plans: &str) -> Result<BTreeMap<String, Entry>> {
@@ -138,6 +71,80 @@ pub fn list(root: &Path, cfg: &Config, plans: &str) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub enum Via<'a> {
+    Local(&'a Path),
+    Pipe(&'a Path),
+    Ssh,
+}
+
+fn exchange(hostname: &str, request: direct::Request) -> Result<Vec<u8>> {
+    check!(name(hostname), "invalid SSH hostname");
+    let input = encode(&request)?;
+    let mut child = Command::new(env!("SSH"))
+        .args([
+            "-T",
+            "-F",
+            "/dev/null",
+            "-oBatchMode=yes",
+            "-oStrictHostKeyChecking=yes",
+            "-oConnectTimeout=15",
+            "-oServerAliveInterval=10",
+            "-oServerAliveCountMax=3",
+            "-oForwardAgent=no",
+            "-oClearAllForwardings=yes",
+            &format!("admin@{hostname}"),
+            "/run/current-system/sw/bin/provision",
+            "request",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut pipe = child.stdin.take().unwrap();
+    let output = child.stdout.take().unwrap();
+    let result = std::thread::scope(|s| {
+        let writer = s.spawn(move || pipe.write_all(&input));
+        let reply = bytes(output);
+        if reply.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait()?;
+        writer.join().unwrap()?;
+        check!(status.success(), "SSH provisioning failed");
+        reply
+    });
+    result.map_err(|_| "SSH provisioning failed; verify host trust and console pairing".into())
+}
+
+fn remote_peer(
+    hostname: &str,
+    host: &str,
+    id: &str,
+    key: &str,
+    installation: &str,
+) -> Result<Peer> {
+    check!(
+        installation.len() == 64 && installation.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid installation pin"
+    );
+    let intent = direct::Prepare {
+        host: host.into(),
+        deployment: id.into(),
+        installation: installation.into(),
+        nonce: random()?,
+    };
+    let request = direct::Request::Prepare(provision::sign(key, direct::PREPARE, &intent)?);
+    let proof: direct::Attestation = decode(&exchange(hostname, request)?)?;
+    check!(
+        digest(proof.reader.as_bytes()) == installation,
+        "wrong host key"
+    );
+    let response: direct::Response = verify(&proof.signed, direct::RESPONSE, &proof.reader)?;
+    check!(response.nonce == intent.nonce, "stale response");
+    Ok(response.peer)
+}
+
 pub fn send(
     root: &Path,
     cfg: &Config,
@@ -145,9 +152,8 @@ pub fn send(
     key: &str,
     host: &str,
     id: &str,
-    dir: &Path,
+    via: Via,
     pin: &str,
-    session: bool,
     replace: Option<&str>,
 ) -> Result<()> {
     check!(
@@ -170,14 +176,18 @@ pub fn send(
         .get(host)
         .and_then(|v| v.provisioning.guests.get(id))
         .ok_or("unassigned")?;
-    let target = dir.join(id);
-    let raw = read(target.join("peer"))?;
-    let peer: Peer = decode(&raw)?;
+    let hostname = &entries[host].provisioning.hostname;
+    let peer: Peer = match via {
+        Via::Local(dir) | Via::Pipe(dir) => {
+            let raw = read(dir.join(id).join("peer"))?;
+            check!(digest(&raw) == pin, "peer not pinned");
+            decode(&raw)?
+        }
+        Via::Ssh => remote_peer(hostname, host, id, key, pin)?,
+    };
+    let pin = digest(&encode(&peer)?);
     check!(
-        digest(&raw) == pin
-            && peer.admin == cfg.signer
-            && peer.host == host
-            && peer.deployment == id,
+        peer.admin == cfg.signer && peer.host == host && peer.deployment == id,
         "peer not pinned"
     );
     let parent = root.join("deployments");
@@ -238,27 +248,36 @@ pub fn send(
         passphrase: r.passphrase.clone(),
         assignment: decode(&encode(assignment)?)?,
     };
-    let signed = proof(Path::new(key), DELIVERY, &d)?;
-    let reply = if session {
-        use std::io::IsTerminal;
-        check!(
-            !std::io::stdout().is_terminal() && !std::io::stdin().is_terminal(),
-            "private session pipes required"
-        );
-        let mut out = std::io::stdout().lock();
-        out.write_all(&encode(&signed)?)?;
-        out.write_all(b"\n")?;
-        out.flush()?;
-        String::from_utf8(bytes(std::io::stdin())?)?
-    } else {
-        run(
+    let signed = provision::sign(key, DELIVERY, &d)?;
+    let reply = match via {
+        Via::Ssh => exchange(
+            hostname,
+            direct::Request::Deliver {
+                deployment: id.into(),
+                signed,
+            },
+        )?,
+        Via::Pipe(_) => {
+            use std::io::IsTerminal;
+            check!(
+                !std::io::stdout().is_terminal() && !std::io::stdin().is_terminal(),
+                "private session pipes required"
+            );
+            let mut out = std::io::stdout().lock();
+            out.write_all(&encode(&signed)?)?;
+            out.write_all(b"\n")?;
+            out.flush()?;
+            bytes(std::io::stdin())?
+        }
+        Via::Local(dir) => run(
             Command::new(env::current_exe()?)
                 .arg("direct-accept")
-                .arg(&target),
+                .arg(dir.join(id)),
             &encode(&signed)?,
         )?
+        .into_bytes(),
     };
-    let ack: String = verify(&decode(reply.as_bytes())?, ACK, &d.peer.writer)?;
+    let ack: String = verify(&decode(&reply)?, ACK, &d.peer.writer)?;
     check!(ack == digest(&encode(&d)?), "delivery mismatch");
     if let Some(old) = replace {
         policy.replace(id, old, &d.peer.writer)?;

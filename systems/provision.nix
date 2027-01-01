@@ -1,4 +1,9 @@
-{ pkgs, ... }:
+{
+  config,
+  pkgs,
+  lib,
+  ...
+}:
 let
   provision = pkgs.callPackage ../packages/provision/package.nix { identityOnly = true; };
   base = {
@@ -23,6 +28,40 @@ in
     serviceConfig = base // {
       ExecStart = "${provision}/bin/provision init";
       RemainAfterExit = true;
+    };
+  };
+  systemd.sockets.infra-provision = lib.mkIf config.virtualisation.incus.enable {
+    wantedBy = [ "sockets.target" ];
+    socketConfig = {
+      ListenStream = "/run/infra-provision.sock";
+      SocketUser = "admin";
+      SocketMode = "0600";
+      Accept = true;
+      MaxConnections = 4;
+    };
+  };
+  systemd.services."infra-provision@" = lib.mkIf config.virtualisation.incus.enable {
+    requires = [ "provision-identity.service" ];
+    after = [ "provision-identity.service" ];
+    serviceConfig = {
+      ExecStart = "${provision}/bin/provision dispatch";
+      StandardInput = "socket";
+      StandardOutput = "socket";
+      StandardError = "journal";
+      UMask = "0077";
+      ProtectSystem = "strict";
+      ReadWritePaths = [ "/var/lib/host-provision/writers" ];
+      ProtectHome = true;
+      PrivateTmp = true;
+      PrivateNetwork = true;
+      PrivateDevices = true;
+      NoNewPrivileges = true;
+      CapabilityBoundingSet = "";
+      RestrictAddressFamilies = [ "AF_UNIX" ];
+      RuntimeMaxSec = 30;
+      MemoryMax = "64M";
+      TasksMax = 12;
+      LimitCORE = 0;
     };
   };
 }
