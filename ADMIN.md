@@ -5,6 +5,28 @@ protocol](FLEET.md) covers reservation, enrollment and publication.
 `infra-test native recovery` demonstrates the private session with a mock vault.
 No real vault or hosted repository is required.
 
+## Qualify escrow on an Apple Silicon Mac
+
+Use a clean checkout with no credentials in the source tree. Authenticate
+the local 1Password CLI and create an empty disposable vault named
+`Infrastructure Test` in the intended account. Run once, with one administrator.
+
+```sh
+nix run 'path:.#admin' -- qualify-escrow --create-test-item
+```
+
+The client resolves the vault name to an ID, requires an empty item list,
+and leaves one synthetic Secure Note named
+`infrastructure/test/escrow-probe/borg-v1`. It repeats escrow with the
+same operation, discards the temporary administrator directory, reads
+the record again and restores a probe from a local Borg copy after
+removing its embedded key. No hosted backup or real deployment is involved.
+
+A successful run prints `PASS: escrow, retry and independent Borg recovery`.
+If a run fails after creation, inspect the test item before retrying.
+A new run refuses a populated vault. Remove the synthetic item manually
+when finished. Keep vault JSON and recovery fields private.
+
 ## Direct provisioning
 
 `infra list ROOT PLANS` reports each deployment's writer as unprovisioned,

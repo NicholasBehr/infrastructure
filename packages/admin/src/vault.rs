@@ -64,9 +64,13 @@ pub fn ensure(dir: &Path, cfg: &Config, r: &Recovery) -> Result<String> {
         lookup(vault, &title)?.as_deref() == Some(id.as_str()),
         "vault item is not unique"
     );
-    let item = op(&["get", &id], vault, b"")?;
+    check!(&fetch(vault, &title, &id)? == r, "escrow readback mismatch");
+    Ok(id)
+}
+fn fetch(vault: &str, title: &str, id: &str) -> Result<Recovery> {
+    let item = op(&["get", id], vault, b"")?;
     check!(
-        item_id(&item, vault, &title)? == id && item["category"] == "SECURE_NOTE",
+        item_id(&item, vault, title)? == id && item["category"] == "SECURE_NOTE",
         "invalid escrow readback"
     );
     let fields: Vec<_> = item["fields"]
@@ -79,12 +83,66 @@ pub fn ensure(dir: &Path, cfg: &Config, r: &Recovery) -> Result<String> {
         fields.len() == 1 && fields[0]["type"] == "CONCEALED",
         "invalid escrow field"
     );
-    let actual: Recovery = decode(
+    decode(
         fields[0]["value"]
             .as_str()
             .ok_or("missing recovery record")?
             .as_bytes(),
+    )
+}
+
+pub fn qualify() -> Result<()> {
+    const NAME: &str = "Infrastructure Test";
+    const DEPLOYMENT: &str = "escrow-probe";
+    let info: Value = decode(
+        invoke(
+            Command::new("op").args(["vault", "get", NAME, "--format=json"]),
+            b"",
+        )
+        .map_err(|_| "cannot access Infrastructure Test")?
+        .as_bytes(),
     )?;
-    check!(&actual == r, "escrow readback mismatch");
-    Ok(id)
+    let vault = info["id"].as_str().ok_or("missing vault ID")?;
+    check!(valid(vault) && info["name"] == NAME, "wrong test vault");
+    check!(
+        op(&["list"], vault, b"")? == json!([]),
+        "Infrastructure Test must be empty"
+    );
+    let backup = tempfile::tempdir()?;
+    let repo = backup.path().join("repository");
+    let item = {
+        let work = tempfile::tempdir()?;
+        let dir = work.path();
+        let identity = dir.join("identity");
+        run(
+            Command::new(env!("AGE_KEYGEN")).arg("-o").arg(&identity),
+            b"",
+        )?;
+        let cfg = Config {
+            schema: 1,
+            recipient: recipient(&identity)?,
+            identity,
+            signer: String::new(),
+            vault: Some(vault.into()),
+        };
+        let assignment = Assignment {
+            service: "reference".into(),
+            protected: vec!["persist".into()],
+        };
+        borg::create(dir, "test-host", DEPLOYMENT, &assignment, &cfg, None)?;
+        let record: Recovery =
+            decode(decrypt(&cfg.identity, &dir.join("recovery.age"))?.as_bytes())?;
+        let item = ensure(dir, &cfg, &record)?;
+        check!(ensure(dir, &cfg, &record)? == item, "retry changed item");
+        fs::rename(dir.join("repository"), &repo)?;
+        work.close()?;
+        item
+    };
+    // Only the synthetic repository and public identifiers survive the rehearsal.
+    let title = format!("infrastructure/test/{DEPLOYMENT}/borg-v1");
+    let restored = fetch(vault, &title, &item)?;
+    borg::recover(&restored, &repo)?;
+    backup.close()?;
+    println!("PASS: escrow, retry and independent Borg recovery");
+    Ok(())
 }

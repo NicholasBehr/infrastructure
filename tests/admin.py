@@ -168,6 +168,14 @@ with tempfile.TemporaryDirectory() as tmp:
     # Simulate a lost response after a successful create, then bad readback.
     from mock_vault import install
     install()
+    Path("ack").touch()
+    qualify = ("infra", "qualify-escrow", "--create-test-item")
+    assert run(*qualify) == "PASS: escrow, retry and independent Borg recovery"
+    original = Path("vault.json").read_bytes()
+    run(*qualify, fail=True)
+    assert Path("vault.json").read_bytes() == original
+    Path("vault.json").unlink()
+    Path("ack").unlink()
     run("admin", "init", root, "recovery", "signer", "--test-vault", "v"*26)
     pair("vm", "vm")
     host = root / "hosts/vm.json"

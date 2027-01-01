@@ -454,6 +454,7 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     let (root, plans) = match words.as_slice() {
+        ["qualify-escrow", "--create-test-item"] => return vault::qualify(),
         ["direct-init", dir, host, id, admin] => {
             return direct::init(Path::new(dir), host, id, admin)
         }

@@ -10,6 +10,9 @@ def install():
 import sys, json
 from pathlib import Path
 args = sys.argv
+if args[1:] == ['vault', 'get', 'Infrastructure Test', '--format=json']:
+    print(json.dumps(dict(id='v'*26, name='Infrastructure Test')))
+    sys.exit(0)
 assert args[1] == 'item' and args[-3:] == ['--vault', 'v'*26, '--format=json']
 p = Path('vault.json')
 extra = Path('vault-second.json')
