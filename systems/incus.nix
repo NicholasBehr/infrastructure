@@ -1,6 +1,6 @@
 { lib, config, ... }:
 {
-  # Only the disposable VM harness installs this isolated test executable.
+  # The operator installs this controller only on disposable test hosts.
   systemd.timers.infra-reconcile = {
     wantedBy = [ "timers.target" ];
     unitConfig.ConditionFileIsExecutable = "/var/lib/infrastructure-lifecycle/controller";
@@ -11,8 +11,10 @@
     };
   };
   systemd.services.infra-reconcile = {
+    # Identity preparation itself requires and follows host-bootstrap.
+    requires = [ "provision-identity.service" ];
     after = [
-      "host-bootstrap.service"
+      "provision-identity.service"
       "host-trial.service"
       "incus.service"
     ];

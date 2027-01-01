@@ -127,7 +127,14 @@ def upgrade(vm, controller, candidate, record, facts):
     committed = vm.guest("cat " + journal, read_only=True)
     assert json.loads(committed)["snapshots"]["persist"] > 0
     vm.guest(f"""systemctl stop infra-reconcile.timer
+    # Reproduce a slow prerequisite without relying on boot timing.
+    systemctl stop provision-identity.service
+    mkdir -p /run/systemd/system/provision-identity.service.d
+    printf '%s\\n' '[Service]' 'ExecStartPre=/run/current-system/sw/bin/sleep 3' > /run/systemd/system/provision-identity.service.d/delay.conf
+    systemctl daemon-reload
     systemctl start infra-reconcile.service
+    systemctl is-active provision-identity.service
+    systemctl show infra-reconcile.service -p After --value | grep -wF provision-identity.service
     if /root/upgrade enable-patch </root/patch.sig; then exit 1; fi
     cp {journal} /root/committed
     sed -i s/Committed/Rebuilding/ {journal}
@@ -151,7 +158,9 @@ def placement(vm, controller, receipt, candidate):
     receipt = json.loads(vm.guest("cat /root/receipt", read_only=True))
     pin = vm.guest("sha256sum /var/lib/host-provision/keys/reader.pub", read_only=True).split()[0].decode()
     intent = json.dumps(["vm", pin, receipt["repository"], receipt["writer"]], separators=(",", ":"))[:-1] + "," + manifest.read_text() + "]"
-    vm.guest("cd /root; chmod 700 controller; cat > intent", input=intent.encode())
+    Path("intent").write_bytes(intent.encode())
+    vm.push("intent", "/root/intent")
+    vm.guest("chmod 700 /root/controller")
     vm.guest("""cd /root
     ssh-keygen -Y sign -f wrong -n infrastructure-test-first-install-v1 < intent > bad
     if ./controller install < bad; then exit 1; fi
@@ -177,7 +186,10 @@ def placement(vm, controller, receipt, candidate):
     upgrade(vm, controller, candidate, record, facts)
     vm.outer("restart", vm.vm, "--timeout", "120")
     vm.wait("systemctl is-active infra-reconcile.timer && incus exec local:reference-01 --project test -T -- /run/current-system/sw/bin/systemctl is-active reference.service")
-    vm.guest("systemctl start infra-reconcile.service")
+    vm.guest("""systemctl start infra-reconcile.service
+    journalctl -b -u infra-reconcile --no-pager > /run/reconcile-boot.log
+    grep -q 'offline healthy' /run/reconcile-boot.log
+    if grep -q 'host preparation incomplete' /run/reconcile-boot.log; then exit 1; fi""")
     assert vm.guest("cat " + record, read_only=True) == facts
     vm.guest(f"""systemctl stop infra-reconcile.timer
     incus stop local:reference-01 --project test

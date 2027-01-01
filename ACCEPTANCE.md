@@ -21,8 +21,19 @@ The upgraded guest recovered after host reboot. The harness verified cleanup.
 The original run with the installer minimum of 1 GiB failed during rebuild.
 This prompted a pre-shutdown space check. Its success cannot exclude a
 concurrent allocation. The VM used locally supplied image parts and no guest
-NIC. Live VPS activation, actual power interruption, rollback and offsite
-recovery remain separate gates. This test authorizes no production workload.
+NIC. Actual power interruption, rollback and offsite recovery remain separate
+gates. This test authorizes no production workload.
+
+On the disposable cloud host, the paired patch reached Committed and the
+next timer pass reported the same healthy guest UUID and persist GUID.
+After reboot the first reconciliation reported incomplete host preparation.
+The next attempt started 30 seconds later and reported the guest healthy
+five seconds after that. Incus confirmed the guest was running and systemd
+reported no failed units. The original unit could race provisioning because
+both services followed host bootstrap. The updated unit requires and follows
+identity preparation. The VM regression delays identity startup and checks
+ordering, then checks the reboot journal for preparation failures. The cloud
+host still needs a new generation to pick up the unit change.
 
 ## GitHub policy rehearsal
 
