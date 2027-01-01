@@ -144,9 +144,40 @@ def exercise(admin, runner, inventory, cross_inventory):
     pull(reject=True)
     pull(*pair[:-1],"0"*64,reject=True)
     pull(*pair[:3],"other.pub",*first,reject=True)
+    pull(*pair[:2],"publisher.pub","publisher.pub",*first,reject=True)
+    pull("vm","b"*64,*pair[2:],reject=True)
     assert not Path("checkpoint/fleet.json").exists()
     assert pull(*pair)["action"]=="prepare-install"
     pull(*pair,reject=True)
+    # A legitimate publisher can sign a tag containing an unmerged, valid
+    # administrative record. Consumers must check the commit independently.
+    checkpoint=Path("checkpoint/fleet.json").read_bytes()
+    main=git("rev-parse","main")
+    tag="state/00000000000000000002"
+    previous=git("cat-file","tag","state/00000000000000000001")
+    state=json.loads(previous.split(b"\n\n",1)[1].rsplit(b"-----BEGIN SSH SIGNATURE-----",1)[0])
+    state.update(generation=2,previous=first[1])
+    state["contents"]["enrollments"]["demo"]=enroll("demo","2","revoked")
+    identity=("-c","user.name=test","-c","user.email=test@example.org")
+    git(*identity,"-c","gpg.format=ssh","tag","-u",str(Path("publisher").absolute()),
+        "-F","-",tag,main,data=json.dumps(state).encode())
+    assert b"tag enrollments differ" in pull(reject=True)
+    git("update-ref","-d","refs/tags/"+tag)
+    # A main commit with unchanged grants is safe. An unpublished change or
+    # a history rewrite blocks observation without advancing the checkpoint.
+    tree=git("rev-parse","main^{tree}")
+    def advance(tree,*parent):
+        tip=git(*identity,"commit-tree",tree,*parent,"-m","observation test")
+        git("update-ref","refs/heads/main",tip)
+    advance(tree,"-p",main)
+    assert pull()["action"]=="prepare-install"
+    advance(tree)
+    pull(reject=True)
+    advance(git("mktree",data=b""),"-p",main)
+    assert b"unpublished enrollment change" in pull(reject=True)
+    assert Path("checkpoint/fleet.json").read_bytes()==checkpoint
+    git("update-ref","refs/heads/main",main)
+    print("verified signed tag, merged enrollment and main ancestry gates",flush=True)
     config={"user.infrastructure.host":"vm","user.infrastructure.deployment":"demo",
             "user.infrastructure.service":"reference","limits.cpu":"1","limits.memory":"512MiB",
             "user.infrastructure.version":"1.0.0","user.service.revision":"4"*64,

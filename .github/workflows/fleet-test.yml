@@ -8,6 +8,8 @@ on:
       - tests/publication.py
       - packages/provision/src/fleet/**
       - inventory/lab.nix
+      - lib/builds.nix
+      - tests/artifact.nix
 permissions:
   contents: read
 concurrency:
@@ -69,4 +71,7 @@ jobs:
           unset FLEET_BUNDLE
           planner=$(nix build --no-update-lock-file --print-out-paths --out-link "$RUNNER_TEMP/planner" "path:$src#lab-planner")
           nix eval --json --no-update-lock-file "path:$src#lib.labInventory" > "$RUNNER_TEMP/inventory"
-          python3 -B tests/github-publication.py verify "$RUNNER_TEMP/fleet.bundle" "$planner/bin/infra-host" "$RUNNER_TEMP/inventory"
+          for target in incus reference; do
+            nix eval --json --no-update-lock-file "path:$src#lib.contracts.$target" > "$RUNNER_TEMP/$target.json"
+          done
+          python3 -B tests/github-publication.py verify "$RUNNER_TEMP/fleet.bundle" "$planner/bin/infra-host" "$RUNNER_TEMP/inventory" "$RUNNER_TEMP"

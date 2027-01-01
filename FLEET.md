@@ -76,7 +76,13 @@ The test host starts with a trusted installation ID, both public keys and
 an independently supplied generation and tag object ID. Subsequent calls
 need only the remote and private checkpoint directory. The host verifies
 the chain from the pinned tag through any missed generations. A changed
-object at the accepted generation fails. An accepted installation
+object at the accepted generation fails. The host also compares each
+tag's enrollment map with the records in its exact commit. The advertised
+main tip must include the latest tagged commit in its history. If main has
+advanced without changing enrollments, the previous publication remains
+usable. If the map has changed, hosts block new decisions until the publisher
+signs the merged state. A rejected observation leaves the checkpoint intact.
+An accepted installation
 withdrawal advances the floor before refusing the host. A lost checkpoint
 requires explicit re-pairing. Even with the same tag, local Incus state is
 observed again. For a running guest, the planner checks the locally
@@ -201,7 +207,10 @@ GitHub commit. The publisher passes a Git bundle of at most 64 KiB
 and the public pins, tag ID and digest through Actions job outputs.
 The workflow retains no downloadable artifact. A separate runner verifies
 the bundle directly with the Rust reader and compares
-the inventory and release revisions to its checkout.
+the inventory, release revisions and expected fixture versions to its
+checkout. It independently evaluates the Nix contracts for both targets
+and checks platform, kind, closure and artifact store paths. The verifier
+does not rebuild the ISO or image to reproduce their content digests.
 
 Native tests atomically replace the local mirror with the same Git bundle
 format. The Rust reader limits input to 16 MiB and fetches into a private

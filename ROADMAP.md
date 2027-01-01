@@ -104,6 +104,12 @@ uses `native cross-host` to verify concurrent backup, independent failure
 and offline recovery with a local two-slot provider. Hosted provider limits,
 physical hardware, production signing and live enrollment remain open.
 
+## Production readiness
+
+Use the [trust and activation gates](PRODUCTION.md#production-readiness-decision)
+before introducing live authority. The signed fleet protocol and the
+disposable host checks remain in the test domain.
+
 ## Signed fleet transition
 
 The new [publication contract](FLEET.md) replaces the proposed hosted

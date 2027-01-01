@@ -523,7 +523,35 @@ def recovery(iso,plan,inventory,host,admin,runner,receipt,wrapper,candidate=None
             print("verified replacement capture, writer rotation, fenced release and persistent identity",flush=True)
 
 
-def qualify(vm, plan, inventory, host, admin, runner, receipt, wrapper, candidate=None, host_patch=None, rotation=False):
+def bootstrap_boundary(vm,package):
+    # Run as root with a valid paired lab fleet already present. A denial
+    # caused only by the developer account's UID would give false assurance.
+    vm.tools(package)
+    vm.guest(f"""
+        test "$(id -u)" = 0
+        test -s /var/lib/host-provision/fleet/fleet.json
+        test ! -e /var/lib/infrastructure-lifecycle/controller
+        test ! -e /var/lib/infrastructure-lifecycle/trial-runner
+        test ! -e /var/lib/infrastructure-lifecycle/demo/current.json
+        cd /var/lib/host-provision/fleet
+        reject() {{
+            if {package}/bin/infra-host "$@" 2>/run/activation-check; then exit 1; fi
+            grep -qF 'expected a supported host action and deployment' /run/activation-check
+        }}
+        reject fleet remote .
+        reject reconcile
+        reject reconcile --dry-run
+        reject apply demo
+        reject select demo
+        reject host-stage
+        reject host-confirm
+        test ! -e /var/lib/infrastructure-lifecycle/demo/current.json
+        test ! -e /var/lib/infrastructure-lifecycle/trial.json
+    """)
+    print("default lifecycle rejected test fleet and activation commands as root",flush=True)
+
+
+def qualify(vm, plan, inventory, host, admin, runner, receipt, wrapper, candidate=None, host_patch=None, rotation=False, bootstrap=None):
     os.environ["PATH"] = f"{admin}/bin:"+os.environ["PATH"]
     image = json.loads(Path(receipt).read_bytes())
     vm.tools(runner)
@@ -558,11 +586,13 @@ def qualify(vm, plan, inventory, host, admin, runner, receipt, wrapper, candidat
         assert vm.inspect()=="Running" and vm.guest(check,read_only=True)==before
         vm.guest('test ! -e /run/infrastructure-backup/demo.json; test "$(incus list local: demo --project test -c s --format csv)" = RUNNING')
     vm.wait(INSIDE+"systemctl is-active reference.service")
-    vm.guest(INSIDE+"reference-check verify data", input=Path("credential").read_bytes())
+    vm.guest(INSIDE+"reference-check verify data", input=Path("credential").read_bytes(),read_only=True)
     assert vm.guest(HASH,read_only=True) == hashes
     print("verified restart and persistent data", flush=True)
     if not rotation:
         publication_state=publish_source(vm,inventory,host,admin,runner,receipt,candidate,git("HEAD^"),git("HEAD"))
+    if bootstrap:
+        bootstrap_boundary(vm,bootstrap)
     def attach():
         vm.guest('systemctl stop tailscaled.service; incus stop local:demo --project test --timeout 90; '
                  'test "$(ls /sys/class/net)" = lo; incus network create local:br0 --project test ipv4.address=none ipv6.address=none; '
@@ -815,5 +845,7 @@ if __name__ == "__main__":
                 if scenario=="multi":
                     import runpy
                     runpy.run_path(ROOT/"tests/native-multi.py")["qualify_multi"](vm,plan,inventory,host,*tools)
+                elif scenario=="selection":
+                    qualify(vm,plan,inventory,host,*tools[:-1],bootstrap=tools[-1])
                 elif scenario != "install":
                     qualify(vm, plan, inventory, host, *tools, rotation=scenario in ("rotation","occupied"))

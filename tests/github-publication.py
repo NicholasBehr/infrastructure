@@ -19,7 +19,7 @@ def publish(out, admin, inventory, iso, image):
     print(json.dumps(pins, separators=(",", ":")))
 
 
-def verify(bundle, planner, inventory):
+def verify(bundle, planner, inventory, contracts):
     pins = json.loads(os.environ["FLEET_PINS"])
     assert pins["sha"] == sha and pins["bundle"] == hashlib.sha256(bundle.read_bytes()).hexdigest()
     call("git", "init", "--bare", "--object-format="+("sha256" if len(sha)==64 else "sha1"), "mirror")
@@ -42,9 +42,18 @@ def verify(bundle, planner, inventory):
     assert contents["hosts"] == {"vm":json.loads(Path(inventory).read_bytes())["vm"]["runtime"]}
     assert json.loads(git("show","main:enrollments/test.json")) == contents["enrollments"]
     assert set(contents["catalog"]) == {"reference","incus"}
-    for entry in contents["catalog"].values():
+    # Derive expected output paths from the verifier's clean checkout.
+    # Publisher-supplied digests alone cannot identify the intended build.
+    for target,medium in (("incus","iso"),("reference","image")):
+        contract=json.loads((Path(contracts)/(target+".json")).read_bytes())
+        entry=contents["catalog"][target]
         release, = entry["releases"]
-        assert release["revision"] == sha
+        build=release["build"]
+        assert release["revision"] == sha and release["version"]=="1.0.0"
+        assert entry["withdrawn"]==[] and build["target"]==target
+        assert build["kind"]==contract["kind"] and build["system"]==contract["system"]
+        assert build["closure"]==contract["artifacts"]["closure"]["storePath"]
+        assert build["artifact"]==contract["artifacts"][medium]["storePath"]
     print("Verified the protected test publication for", sha)
 
 

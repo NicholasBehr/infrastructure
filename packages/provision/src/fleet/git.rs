@@ -163,7 +163,25 @@ impl Remote {
                 && self.git(&["cat-file", "-t", &state.revision])? == "commit",
             "misdirected tag"
         );
+        // Independently enforce the merge boundary even for a valid publisher.
+        check!(
+            self.enrollments(&state.revision)? == state.contents.enrollments,
+            "tag enrollments differ from its commit"
+        );
         Ok(state)
+    }
+    pub(super) fn check_main(&self, state: &Snapshot) -> Result<()> {
+        // The publisher must be able to advance a stale tag after a merge.
+        // Consumers may only use the old generation while grants are unchanged.
+        if state.revision != self.main {
+            self.fetch("refs/heads/main")?;
+            self.descend(&state.revision, &self.main)?;
+            check!(
+                self.enrollments(&self.main)? == state.contents.enrollments,
+                "unpublished enrollment change on main"
+            );
+        }
+        Ok(())
     }
     fn descend(&self, from: &str, to: &str) -> Result<()> {
         self.git(&["merge-base", "--is-ancestor", from, to])?;

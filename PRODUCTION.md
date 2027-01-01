@@ -5,6 +5,33 @@ hold controls and backup tooling. The retired standalone `apply`, `select`
 and `enrollment` operations cannot activate an installation. The compatibility
 fixture retains historical journal and signature tests.
 
+## Production readiness decision
+
+**Blocked.** Keep all live signing, host activation and migration disabled.
+Passing the disposable rehearsals qualifies the test protocol only.
+The following gates distinguish a repeatable check from the external
+authority or evidence still needed for a production decision.
+
+| Boundary | Current check | Required before rollout |
+| --- | --- | --- |
+| Git authority | Signed tags, exact committed enrollments, ancestry, withdrawals and replay checkpoints | Protect main and the publication namespace. Restrict reservation writes. Verify a stale host sees a new revocation through an authenticated GitHub observation. |
+| Signer custody | Distinct disposable administrator and publisher keys in one job | Pin independently controlled production identities during installation. Rehearse key rotation and loss of a signer. Keep the first trusted checkpoint outside the bundle. |
+| Build evidence | Separate runner compares the signed fixture to the revision and Nix output paths | Bind inspected bytes to the approved workflow and revision. Verify provenance and recovery retention independently of cache eviction. |
+| Host admission | Installer accepts test plans. The default lifecycle binary omits autonomous commands. | Qualify production plans, boot trust, enrollment and rollback on approved hardware. No change to the test project selector grants production authority. |
+| Escrow and access | Mock vault, synthetic network identity, per-deployment restricted Borg writers | Test independent vault recovery, enrollment and revocation with isolated live accounts before production credentials are introduced. |
+| Service recovery | Independent VM restores with synthetic data | Confirm workload-specific recovery objectives, migration compatibility, offline health and operator approval for each cutover. |
+
+Start with a read-only review of GitHub branch and tag protections, who
+may change workflows, environment deployment policies and signer custody.
+A branch allowlist by itself does not review changes to code on that branch.
+Changing repository controls is a separate administrative action.
+
+Repeat `infra-test local install publication lifecycle` and
+`infra-test native selection` from the trusted checkout. The native scenario
+checks the default executable as root on an isolated installation while a
+valid test publication is paired. Keep the backup and hold interfaces
+separate from the disabled autonomous executor.
+
 ## Activation prerequisites
 
 Qualify the protected publication, trusted cache, provider revocation,

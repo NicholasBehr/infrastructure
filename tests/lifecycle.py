@@ -36,6 +36,7 @@ def simulate():
         if post:
             assert "eth0" not in devices and row["status"] == "Running"
         if not post and fault=="fleet-capture":
+            Path("fleet/later-main").replace("fleet/remote/refs/heads/main")
             Path("fleet/later").replace("fleet/remote/refs/tags/state/00000000000000000002")
         if not post and fault=="withdraw-capture" and Path("next").exists():
             replace_stream()
@@ -194,6 +195,7 @@ def simulate():
             sys.exit(1)
     elif args[0]=="stop":
         if fault=="fleet-release" and json.loads(journal.read_text())["phase"]=="Releasing":
+            Path("fleet/later-main").replace("fleet/remote/refs/heads/main")
             Path("fleet/later").replace("fleet/remote/refs/tags/state/00000000000000000002")
         if fault=="withdraw-release" and json.loads(journal.read_text())["phase"]=="Releasing":
             replace_stream()
@@ -718,9 +720,14 @@ def paired_fleet(base, request, fault):
             Path("offline").rename("remote")
             assert not (base/"var/lib/infrastructure-lifecycle/demo").exists()
         else:
+            # Keep the old view coherent until the precise fault boundary.
+            # Hiding the tag alone would already expose a merged revocation.
+            prior=git("rev-parse","main")
             doc["enrollments"]["demo"]=enroll("demo","2","revoked")
             publish()
             if fault!="fleet-denied":
+                Path("later-main").write_bytes(git("rev-parse","main")+b"\n")
+                git("update-ref","refs/heads/main",prior)
                 Path("remote/refs/tags/state/00000000000000000002").rename("later")
         for key in ("admin","publisher","other"):
             Path(key).unlink()

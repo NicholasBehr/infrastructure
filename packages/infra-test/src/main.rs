@@ -110,6 +110,9 @@ fn native(scenario: &str) -> Result<()> {
         }
         if matches!(scenario, "selection" | "rotation" | "occupied" | "multi") {
             cmd.arg(build("lab-candidate-check")?);
+            if scenario == "selection" {
+                cmd.arg(build("lifecycle")?);
+            }
             if matches!(scenario, "occupied" | "multi") {
                 cmd.arg(build("lab-incus-check")?);
                 if scenario == "multi" {

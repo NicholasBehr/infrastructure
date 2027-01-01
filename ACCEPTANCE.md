@@ -5,6 +5,37 @@ machine tests below used the restricted Incus test project, isolated machines
 and synthetic data. Only the explicitly authorized Storage Box exercise used
 hosted backup storage. No production secrets were used.
 
+## Trust qualification during bootstrap
+
+The [production readiness decision](PRODUCTION.md#production-readiness-decision)
+remains blocked. The read-only GitHub audit at base `6fbd61e` reported
+unprotected main and no repository rulesets. The only listed environments
+were `fleet-test` and `cachix-test`. Their branch policies selected
+`decentralized-backups` and `cachix-test` respectively. Neither listed a
+required-reviewer rule. Recheck these mutable settings before any rollout.
+
+The publication contract rejected a valid publisher signature carrying
+an administrative enrollment absent from the tagged commit. It rejected
+divergent main history and unpublished changes to enrollments without
+advancing the checkpoint. A descendant commit with unchanged grants
+remained usable. Capture and release interruption tests passed when
+revocation became visible during those operations. These tests assume
+the supplied mirror accurately reports its refs. They cannot detect a
+mirror that consistently withholds newer commits and tags.
+
+A local rehearsal of the clean-runner verifier accepted a synthetic
+publication and rejected each of four mismatched Nix output paths for the
+Incus and reference closures, ISO and image. This checks the intended
+outputs without independently reproducing the artifact bytes.
+
+The disposable `native selection` rehearsal ran the default lifecycle
+binary as root against a paired test fleet. It rejected fleet pairing,
+both reconciliation modes, apply, select, host staging and confirmation.
+The isolated build then passed backup, duplicate suppression, selection,
+withdrawal, writer mismatch and revocation. Two earlier attempts lost the
+lab connection. All three verified VM and ISO cleanup. No live signing,
+hosted storage, vault or tailnet enrollment was used.
+
 ## Cross-host backups
 
 `native cross-host` passed with two independently installed Incus VMs,

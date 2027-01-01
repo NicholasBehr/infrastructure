@@ -1,4 +1,4 @@
-// Test-domain protocol. No path from these records to the mutation executor.
+// Test-domain protocol. Only the isolated native runner may execute its decisions.
 use super::*;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -421,6 +421,7 @@ pub fn pull(args: &[&str]) -> Result<VerifiedHost> {
     let remote = git::Remote::open(remote)?;
     let (state, entries, oid) =
         remote.latest(floor.generation, &floor.oid, &floor.admin, &floor.publisher)?;
+    remote.check_main(&state)?;
     let owner = entries.get(&floor.host).ok_or("missing installation")?;
     // Persist a verified withdrawal even when the installation no longer qualifies.
     if !cp.try_exists()? {
