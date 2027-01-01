@@ -82,7 +82,11 @@ impl Release {
     }
 }
 
-#[cfg(any(feature = "native-test", feature = "fixture"))]
+#[cfg(any(
+    feature = "native-test",
+    feature = "fixture",
+    feature = "reference-test"
+))]
 pub fn eligible(before: &Release, after: &Release, policy: &str) -> Result<bool> {
     let old = before.validated_version()?;
     let next = after.validated_version()?;

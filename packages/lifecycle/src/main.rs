@@ -296,25 +296,32 @@ impl Run {
         j.pre = Some(point);
         self.persist(&mut j, Phase::Fencing)?;
         p.fence()?;
-        p.check(&p.before, State::Fenced)?;
-        self.persist(&mut j, Phase::Capturing)?;
-        for role in p.volumes.keys() {
-            let guid = p.snapshot(role)?;
-            j.snapshots.insert(role.clone(), guid);
-            self.persist(&mut j, Phase::Capturing)?;
-        }
-        p.validate_set(&j.snapshots)?;
-        p.check(&p.before, State::Fenced)?;
-        selection::verify(&self.dir, p, Gate::Isolated)?;
-        self.persist(&mut j, Phase::Rebuilding)?;
-        p.rebuild()?;
-        p.check(&p.after, State::Fenced)?;
-        p.validate_set(&j.snapshots)?;
-        self.persist(&mut j, Phase::Checking)?;
-        p.start()?;
+        self.rebuild_fenced(&mut j, || selection::verify(&self.dir, p, Gate::Isolated))?;
         p.health()?;
         p.check(&p.after, State::Isolated)?;
         self.persist(&mut j, Phase::PostBackup)
+    }
+
+    // Both controllers use the same durable shutdown set and root transition.
+    // The caller must prove its own release authority at the last safe point.
+    fn rebuild_fenced(&self, j: &mut Journal, recheck: impl FnOnce() -> Result<()>) -> Result<()> {
+        let p = &self.plan;
+        p.check(&p.before, State::Fenced)?;
+        self.persist(j, Phase::Capturing)?;
+        for role in p.volumes.keys() {
+            let guid = p.snapshot(role)?;
+            j.snapshots.insert(role.clone(), guid);
+            self.persist(j, Phase::Capturing)?;
+        }
+        p.validate_set(&j.snapshots)?;
+        p.check(&p.before, State::Fenced)?;
+        recheck()?;
+        self.persist(j, Phase::Rebuilding)?;
+        p.rebuild()?;
+        p.check(&p.after, State::Fenced)?;
+        p.validate_set(&j.snapshots)?;
+        self.persist(j, Phase::Checking)?;
+        p.start()
     }
 }
 #[cfg(feature = "native-test")]
@@ -333,8 +340,8 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     #[cfg(feature = "reference-test")]
-    if words == ["check-release"] {
-        return reference::check_release();
+    if words == ["check-release"] || words == ["check-patch"] {
+        return reference::check_release(words[0] == "check-patch");
     }
     #[cfg(not(feature = "fixture"))]
     require!(

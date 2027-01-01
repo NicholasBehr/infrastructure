@@ -60,7 +60,10 @@ test harness supplies the two files locally and still checks the same hashes.
 
 A public release is a mirror. Its tag or GitHub checksum alone grants no
 execution authority. Authenticate the initial controller digest out of band.
-The test controller pins one plan and does not follow changing Git refs.
+The test controller pins the original plan and one independently authorized
+[offline patch](ADMIN.md#authorize-one-isolated-reference-patch). Run
+`result/bin/lifecycle check-patch` to verify the candidate anonymously.
+The timer only stages a patch after authorization and never follows changing Git refs.
 A production upgrade still requires protected publication, freshness and
 revocation checks, independent build evidence and a signed release selection.
 Keep PR tokens read-only. Publication in this qualification is manual and

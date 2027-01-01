@@ -1,5 +1,5 @@
 // Operator-installed test controller. The paired signature authorizes one
-// offline placement, never online activation, rollback, or replacement.
+// offline placement. A separate grant permits one isolated patch.
 use super::*;
 use provision::{digest, Delivery};
 use serde_json::{json, Value};
@@ -17,6 +17,12 @@ struct Desired {
     memory_mib: u32,
     root_mib: u32,
     persist_mib: u32,
+    #[serde(flatten)]
+    image: Image,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Image {
     release: Release,
     metadata: String,
     rootfs: String,
@@ -42,7 +48,7 @@ fn authorize(plan: &Desired, signature: String) -> Result<(Scope, String)> {
             && plan.persist_mib > 0,
         "invalid test plan"
     );
-    plan.release.validated_version()?;
+    plan.image.release.validated_version()?;
     let state = Path::new("/var/lib/host-provision");
     let pin = digest(&read(&state.join("keys/reader.pub"))?);
     let admin = fs::read_to_string("/etc/infrastructure/backup-admin.pub")?;
@@ -148,7 +154,137 @@ fn health(scope: &Scope, dir: &Path, mode: &str) -> Result<()> {
     Err("offline boot timeout".into())
 }
 
-fn fetch(plan: &Desired, dir: &Path) -> Result<()> {
+const PATCH: &str = include_str!("reference-patch.json");
+const PATCH_NS: &str = "infrastructure-test-reference-patch-v1";
+
+fn patch(intent: &Path, signature: String, before: &Release) -> Result<Image> {
+    let body = format!(r#"["{}",{PATCH}]"#, digest(&read(intent)?));
+    let admin = fs::read_to_string("/etc/infrastructure/backup-admin.pub")?;
+    let (_, image): (String, Image) =
+        provision::verify(&provision::Signed { body, signature }, PATCH_NS, &admin)
+            .map_err(|_| "patch signature mismatch")?;
+    require!(
+        eligible(before, &image.release, "patch")?,
+        "ineligible patch"
+    );
+    Ok(image)
+}
+
+// Pre-stage immutable inputs while the old root is still serving. A failed
+// download can retry. After Fencing no destructive step is ever replayed.
+fn stage(image: &Image, assets: &Path) -> Result<()> {
+    if selection::build::present(&image.release)? {
+        return Ok(());
+    }
+    let scratch;
+    let source = if assets.join("metadata.tar.xz").try_exists()? {
+        assets
+    } else {
+        scratch = tempfile::tempdir_in(BASE)?;
+        fetch(image, scratch.path())?;
+        scratch.path()
+    };
+    selection::build::import(
+        source,
+        &image.release,
+        image.metadata.clone(),
+        image.rootfs.clone(),
+    )
+}
+
+fn rotate(run: &Run, dir: &Path, image: &Image, grant: &str) -> Result<()> {
+    let p = &run.plan;
+    stage(image, &Path::new(BASE).join("reference/patch"))?;
+    let recheck = || -> Result<()> {
+        let assets = Path::new(BASE).join("reference");
+        let intent = assets.join("intent.sig");
+        let (_, current) = authorize(&serde_json::from_str(PLAN)?, fs::read_to_string(&intent)?)?;
+        let signed = serde_json::from_slice(&read(&assets.join("patch.sig"))?)?;
+        require!(
+            current == grant
+                && !held(&run.dir)?
+                && patch(&intent, signed, &p.before)?.release == p.after,
+            "changed authority or hold"
+        );
+        p.images()
+    };
+    recheck()?;
+    p.check(&p.before, State::Isolated)?;
+    // The reference root always uses fast. Allow a complete replacement
+    // alongside the retained image and old root, even without ZFS sharing.
+    let available = zfs(&[
+        "get",
+        "-Hp",
+        "-o",
+        "value",
+        "available",
+        "system/incus/fast",
+    ])?
+    .parse::<u64>()?;
+    require!(
+        available >= u64::from(p.root_mib) * 1048576,
+        "insufficient fast capacity for replacement root"
+    );
+    let mut j = Journal {
+        generation: p.generation,
+        binding: run.binding.clone(),
+        plan: Some(p.clone()),
+        phase: Phase::Fencing,
+        pre: None,
+        post: None,
+        snapshots: BTreeMap::new(),
+    };
+    run.persist(&mut j, Phase::Fencing)?;
+    p.stop()?;
+    run.rebuild_fenced(&mut j, recheck)?;
+    let result = (|| -> Result<()> {
+        p.check(&p.after, State::Isolated)?;
+        health(p, dir, "verify")?;
+        p.check(&p.after, State::Isolated)?;
+        p.validate_set(&j.snapshots)?;
+        p.images()?;
+        run.persist(&mut j, Phase::Committed)
+    })();
+    if result.is_err() && p.check(&p.after, State::Isolated).is_ok() {
+        p.stop()?;
+    }
+    result
+}
+
+// The old binary ignores patch.sig. Publish the complete replacement last.
+// Never change placement, the paired writer or the original signed intent.
+fn enable(plan: &Desired, assets: &Path) -> Result<()> {
+    let mut signature = String::new();
+    std::io::stdin().take(8193).read_to_string(&mut signature)?;
+    require!(signature.len() <= 8192, "oversized signature");
+    let base = Path::new(BASE);
+    let parent = base.join(&plan.deployment);
+    let _lease = lifecycle_lock(&parent)?;
+    let intent = assets.join("intent.sig");
+    let (_, grant) = authorize(plan, fs::read_to_string(&intent)?)?;
+    patch(&intent, signature.clone(), &plan.image.release)?;
+    let facts: Value = serde_json::from_slice(&read(&parent.join("placement/identity.json"))?)?;
+    require!(
+        facts["grant"] == grant
+            && !held(&parent)?
+            && !parent.join("current.json").try_exists()?
+            && fs::metadata(base.join("controller"))?.ino()
+                == fs::metadata(assets.join("controller"))?.ino(),
+        "expected original controller and completed placement"
+    );
+    backup::save(&assets.join("patch.sig"), &json!(signature))?;
+    let tmp = tempfile::NamedTempFile::new_in(base)?;
+    fs::copy(env::current_exe()?, tmp.path())?;
+    tmp.as_file()
+        .set_permissions(fs::Permissions::from_mode(0o700))?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(base.join("controller"))?;
+    File::open(base)?.sync_all()?;
+    println!("Enabled isolated reference patch on the next reconciliation");
+    Ok(())
+}
+
+fn fetch(plan: &Image, dir: &Path) -> Result<()> {
     let tag = format!("image-{}", plan.release.image);
     for (name, pin) in [
         ("metadata.tar.xz", &plan.metadata),
@@ -159,8 +295,12 @@ fn fetch(plan: &Desired, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn check_release() -> Result<()> {
-    let plan: Desired = serde_json::from_str(PLAN)?;
+pub(super) fn check_release(candidate: bool) -> Result<()> {
+    let plan: Image = if candidate {
+        serde_json::from_str(PATCH)?
+    } else {
+        serde_json::from_str::<Desired>(PLAN)?.image
+    };
     let scratch = tempfile::tempdir()?;
     fetch(&plan, scratch.path())?;
     selection::build::verify_parts(scratch.path(), &plan.release, plan.metadata, plan.rootfs)?;
@@ -174,18 +314,30 @@ fn reconcile(plan: &Desired, mut scope: Scope, grant: &str) -> Result<()> {
     let _lease = lifecycle_lock(&parent)?;
     let lock = backup::instance_lock(id)?;
     lock.try_lock()?;
-    require!(
-        !held(&parent)? && !parent.join("current.json").try_exists()?,
-        "held or unresolved deployment"
-    );
+    require!(!held(&parent)?, "held deployment");
     prepare_directory(Path::new("/run/infrastructure-lifecycle/client"))?;
     let dir = parent.join("placement");
     let record = dir.join("identity.json");
-    let release = &plan.release;
+    let assets = Path::new(BASE).join("reference");
+    let journal = parent.join("current.json").try_exists()?;
+    let offer = assets.join("patch.sig");
+    let candidate = if offer.try_exists()? {
+        Some(patch(
+            &assets.join("intent.sig"),
+            serde_json::from_slice(&read(&offer)?)?,
+            &plan.image.release,
+        )?)
+    } else {
+        None
+    };
+    require!(!journal || candidate.is_some(), "unresolved deployment");
     let rows = list(&["list", "local:", "--project", PROJECT, "--format", "json"])?;
     let fresh = !dir.try_exists()?;
     if fresh {
-        require!(rows.is_empty(), "expected empty test project");
+        require!(
+            candidate.is_none() && rows.is_empty(),
+            "expected empty test project"
+        );
         for pool in ["fast", "bulk"] {
             let volumes = list(&[
                 "storage",
@@ -207,18 +359,7 @@ fn reconcile(plan: &Desired, mut scope: Scope, grant: &str) -> Result<()> {
                 .all(|e| e.is_ok_and(|v| v.file_name() == format!("{id}.lock").as_str())),
             "prior backup history"
         );
-        if !selection::build::present(release)? {
-            let assets = Path::new(BASE).join("reference");
-            let scratch;
-            let source = if assets.join("metadata.tar.xz").try_exists()? {
-                assets.as_path()
-            } else {
-                scratch = tempfile::tempdir_in(BASE)?;
-                fetch(&plan, scratch.path())?;
-                scratch.path()
-            };
-            selection::build::import(source, release, plan.metadata.clone(), plan.rootfs.clone())?;
-        }
+        stage(&plan.image, &assets)?;
         fs::DirBuilder::new().mode(0o700).create(&dir)?;
         File::open(&parent)?.sync_all()?;
         let mut random = [0u8; 32];
@@ -228,7 +369,7 @@ fn reconcile(plan: &Desired, mut scope: Scope, grant: &str) -> Result<()> {
         probe.write_all(digest(&random).as_bytes())?;
         probe.sync_all()?;
         File::open(&dir)?.sync_all()?;
-        scope.create_reference(release)?;
+        scope.create_reference(&plan.image.release)?;
     } else {
         require!(record.try_exists()?, "partial placement requires review");
         let facts: Value = serde_json::from_slice(&read(&record)?)?;
@@ -241,6 +382,35 @@ fn reconcile(plan: &Desired, mut scope: Scope, grant: &str) -> Result<()> {
             facts["guids"]["persist"].as_u64().ok_or("missing GUID")?;
     }
     scope.validate(id, &fs::read_to_string("/etc/infrastructure/identity")?)?;
+    let upgrade = if let Some(image) = &candidate {
+        let transition = Plan {
+            scope: scope.clone(),
+            generation: 1,
+            before: plan.image.release.clone(),
+            after: image.release.clone(),
+        };
+        let run = Run {
+            binding: transition.binding()?,
+            plan: transition,
+            dir: parent.clone(),
+        };
+        if journal {
+            let j = run.current()?;
+            require!(
+                j.phase == Phase::Committed,
+                "interrupted reference upgrade requires inspection"
+            );
+            run.plan.images()?;
+            run.plan.validate_set(&j.snapshots)?;
+        }
+        Some((run, image))
+    } else {
+        None
+    };
+    let release = match &upgrade {
+        Some((run, _)) if journal => &run.plan.after,
+        _ => &plan.image.release,
+    };
     let stopped = fresh || rows[0]["status"] == "Stopped";
     if stopped {
         scope.check(release, State::Fenced)?;
@@ -266,6 +436,11 @@ fn reconcile(plan: &Desired, mut scope: Scope, grant: &str) -> Result<()> {
             scope.stop()?;
         }
         return Err(e);
+    }
+    if let Some((run, image)) = &upgrade {
+        if !journal {
+            rotate(run, &dir, image, grant)?;
+        }
     }
     println!(
         "{id} offline healthy, UUID {}, persist GUID {}",
@@ -315,6 +490,7 @@ pub(super) fn run(args: &[&str]) -> Result<()> {
             println!("Installed offline reference controller");
             Ok(())
         }
+        ["enable-patch"] => enable(&plan, &assets),
         ["reconcile"] => {
             require!(
                 tool("systemctl")
@@ -330,6 +506,6 @@ pub(super) fn run(args: &[&str]) -> Result<()> {
             let (scope, grant) = authorize(&plan, fs::read_to_string(sig)?)?;
             reconcile(&plan, scope, &grant)
         }
-        _ => Err("expected install or reconcile".into()),
+        _ => Err("expected install, enable-patch or reconcile".into()),
     }
 }

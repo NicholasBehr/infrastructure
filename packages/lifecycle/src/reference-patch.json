@@ -1,0 +1,9 @@
+{
+  "release": {
+    "version": "1.0.1",
+    "revision": "5f9f248d34490f147b4ccde716d4867707db821c5d0b49345888dc7963dcac0a",
+    "image": "ca5a345baf72dab77a95e76e808548fc5e75f2c5d10a2f0ee7ca7c6be5bb8551"
+  },
+  "metadata": "1bd41531e7f7eff2a35fb08526ae0c48700d93ba9dedac420b7a2b47fa87ec82",
+  "rootfs": "f557662a15969245d28408dd6a8a4f2db3ec4c8b6a444f8e7d1632f4c9c9a408"
+}

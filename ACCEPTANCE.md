@@ -5,6 +5,25 @@ machine tests below used the restricted Incus test project, isolated machines
 and synthetic data. Only the explicitly authorized Storage Box exercise used
 hosted backup storage. No production secrets were used.
 
+## Timer-driven isolated reference patch
+
+The [paired host rehearsal](tests/provision-socket.py) ran on a fresh,
+networkless VM with the original installer and previously published controller
+for first placement. The replacement controller rejected a first-install
+signature for patch authorization. A missing image part and then a 3 GiB
+shared quota each left 1.0.0 running without a transition journal. With the
+8 GiB test quota restored, the timer upgraded to 1.0.1. The candidate marker,
+persistent probe, original instance UUID, filesystem GUID and shutdown
+snapshot were verified. Another pass left the committed journal unchanged.
+A repeated activation and a simulated Rebuilding journal were refused.
+The upgraded guest recovered after host reboot. The harness verified cleanup.
+
+The original run with the installer minimum of 1 GiB failed during rebuild.
+This prompted a pre-shutdown space check. Its success cannot exclude a
+concurrent allocation. The VM used locally supplied image parts and no guest
+NIC. Live VPS activation, actual power interruption, rollback and offsite
+recovery remain separate gates. This test authorizes no production workload.
+
 ## GitHub policy rehearsal
 
 The [proposed repository controls](PRODUCTION.md#github-trust-model)

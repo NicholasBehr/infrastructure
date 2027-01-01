@@ -563,3 +563,56 @@ The networkless VM rehearsal
 supplies the same two archives locally and exercises the same importer.
 Run `python3 -B tests/provision-socket.py` to qualify the path using the
 restricted test remote, synthetic keys, loopback SSH and the mock vault.
+
+### Authorize one isolated reference patch
+
+This disposable experiment has no offsite guest recovery point. Use it only
+for the networkless synthetic reference. The original installation signature
+continues to authorize only the original root. A second signature binds
+[the exact patch](packages/lifecycle/src/reference-patch.json) to the SHA-256
+of that installation signature. It covers the 1.0.0 to 1.0.1 transition,
+including the candidate fingerprint, source revision and both archive hashes.
+
+On the Mac, inspect the patch in the matching checkout and set PATCH to its
+absolute path. In the private directory with the original intent.sig and signer,
+run the following with the paired host's Tailscale name in HOST_ID.
+
+```sh
+(
+  set -eu
+  umask 077
+  test -s intent.sig && test -s "$PATCH" || exit 1
+  {
+    printf '["%s",' "$(shasum -a 256 intent.sig | cut -d' ' -f1)"
+    cat "$PATCH"
+    printf ']'
+  } | ssh-keygen -Y sign -f signer -n infrastructure-test-reference-patch-v1 > patch.sig
+  ssh "admin@$HOST_ID" 'umask 077; cat > patch.sig' < patch.sig
+)
+```
+
+Verify the replacement test controller digest independently as for initial
+placement. Run the following on the root console using the verified copy.
+The controller must be in a private root-owned directory. If reconciliation
+holds the lock, wait until it finishes before enabling the patch.
+
+```sh
+runuser -u admin cat ~admin/patch.sig | ./controller enable-patch
+journalctl -u infra-reconcile -n 20 --no-pager
+```
+
+The existing timer fetches the candidate while the old guest runs. Invalid
+artifacts prevent shutdown. The fast pool must have at least 4096 MiB
+available after staging to accommodate a full second root. This preflight
+does not reserve capacity against other writers. The controller retains
+both images, stops the guest gracefully, snapshots the exclusive persist volume, checks the snapshot
+and authority again, then rebuilds the root and verifies the original probe
+offline. Expect a Committed journal and stable instance and volume identities.
+The next timer pass verifies the same root without creating a second snapshot.
+The guest never receives a NIC. The controller does not follow a moving tag.
+
+After an interrupted transition, stop the timer and wait for any active
+service invocation to end. Preserve the deployment's current.json, both
+images, shutdown snapshot, placement record and current volume. Inspect the
+recorded phase, actual fingerprint, guest state and volume GUID before choosing
+a recovery action. No automatic rollback, deletion or replay is authorized.

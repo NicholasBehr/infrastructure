@@ -78,7 +78,68 @@ def qualify(vm, admin):
     print("untrusted signer, wrong pin, private writer, receipt and retry passed", flush=True)
 
 
-def placement(vm, controller, receipt):
+def upgrade(vm, controller, candidate, record, facts):
+    manifest = ROOT / "packages/lifecycle/src/reference-patch.json"
+    image = json.loads(candidate.read_bytes())
+    patch = json.loads(manifest.read_bytes())
+    assert image["incusFingerprint"] == patch["release"]["image"]
+    assert image["metadataSha256"] == patch["metadata"]
+    assert image["rootfsSha256"] == patch["rootfs"]
+    base = "/var/lib/infrastructure-lifecycle"
+    path = base + "/reference/patch"
+    journal = base + "/reference-01/current.json"
+    vm.guest(f"systemctl stop infra-reconcile.timer; systemctl start infra-reconcile.service; mkdir {path}")
+    vm.push(controller / "bin/lifecycle", "/root/upgrade")
+    vm.push(manifest, "/root/patch")
+    vm.push(Path(image["artifact"]) / "metadata.tar.xz", path + "/metadata.tar.xz")
+    vm.guest(f"""cd /root
+    chmod 700 upgrade
+    if ./upgrade enable-patch < sig; then exit 1; fi
+    test ! -e {base}/reference/patch.sig
+    test {base}/controller -ef {base}/reference/controller
+    {{ printf '["%s",' "$(sha256sum sig | cut -d' ' -f1)"; cat patch; printf ']'; }} |
+      ssh-keygen -Y sign -f signer -n infrastructure-test-reference-patch-v1 > patch.sig
+    ./upgrade enable-patch < patch.sig
+    cmp upgrade {base}/controller
+    if systemctl start infra-reconcile.service; then exit 1; fi
+    test ! -e {journal}
+    test "$(incus config get local:reference-01 user.infrastructure.version --project test)" = 1.0.0
+    incus exec local:reference-01 --project test -T -- /run/current-system/sw/bin/systemctl is-active reference.service
+    systemctl reset-failed infra-reconcile.service
+    """)
+    print("rejected first-install signature and incomplete patch without downtime", flush=True)
+    vm.push(Path(image["artifact"]) / "rootfs.tar.xz", path + "/rootfs.tar.xz")
+    vm.guest(f"""zfs set quota=3G system/incus
+    if systemctl start infra-reconcile.service; then exit 1; fi
+    journalctl -u infra-reconcile -n 10 --no-pager | grep 'insufficient fast capacity'
+    test ! -e {journal}
+    incus exec local:reference-01 --project test -T -- /run/current-system/sw/bin/systemctl is-active reference.service
+    zfs set quota=8G system/incus
+    systemctl reset-failed infra-reconcile.service
+    systemctl start infra-reconcile.timer""")
+    print("refused insufficient root capacity before shutdown", flush=True)
+    vm.wait(f"grep -q Committed {journal} || systemctl is-failed infra-reconcile.service")
+    vm.guest(f"""grep -q Committed {journal} || {{ journalctl -u infra-reconcile -u incus -n 32 >&2; zfs list -r system/incus >&2; exit 1; }}
+    test "$(incus config get local:reference-01 user.infrastructure.version --project test)" = 1.0.1
+    incus exec local:reference-01 --project test -T -- /run/current-system/sw/bin/cat /etc/reference-generation | grep -x candidate
+    """)
+    assert vm.guest("cat " + record, read_only=True) == facts
+    committed = vm.guest("cat " + journal, read_only=True)
+    assert json.loads(committed)["snapshots"]["persist"] > 0
+    vm.guest(f"""systemctl stop infra-reconcile.timer
+    systemctl start infra-reconcile.service
+    if /root/upgrade enable-patch </root/patch.sig; then exit 1; fi
+    cp {journal} /root/committed
+    sed -i s/Committed/Rebuilding/ {journal}
+    if {base}/controller reconcile; then exit 1; fi
+    grep -q Rebuilding {journal}
+    mv /root/committed {journal}
+    systemctl start infra-reconcile.timer""")
+    assert vm.guest("cat " + journal, read_only=True) == committed
+    print("timer upgraded isolated root, retained snapshot and identity, refused replay and interrupted journal", flush=True)
+
+
+def placement(vm, controller, receipt, candidate):
     image = json.loads(receipt.read_bytes())
     manifest = ROOT / "packages/lifecycle/src/reference.json"
     plan = json.loads(manifest.read_bytes())
@@ -113,6 +174,7 @@ def placement(vm, controller, receipt):
     assert vm.guest("cat " + record, read_only=True) == facts
     print("rejected wrong signature and damaged image, placed and verified isolated reference", flush=True)
     assert vm.inspect() == "Running"
+    upgrade(vm, controller, candidate, record, facts)
     vm.outer("restart", vm.vm, "--timeout", "120")
     vm.wait("systemctl is-active infra-reconcile.timer && incus exec local:reference-01 --project test -T -- /run/current-system/sw/bin/systemctl is-active reference.service")
     vm.guest("systemctl start infra-reconcile.service")
@@ -128,12 +190,14 @@ def placement(vm, controller, receipt):
 if __name__ == "__main__":
     iso = build("incus-iso") / "iso/incus-installer.iso"
     plan = json.loads((build("checks.x86_64-linux.install") / "single.json").read_bytes())
+    plan["storage"]["sharedMiB"] = 8192
     admin = build("admin")
     controller = build("reference-controller")
     receipt = build("checks.x86_64-linux.artifact-reference")
+    candidate = build("lab-candidate-check")
     with tempfile.TemporaryDirectory() as tmp:
         os.chdir(tmp)
         with VM().create(iso) as vm:
             vm.install(plan)
             qualify(vm, admin)
-            placement(vm, controller, receipt)
+            placement(vm, controller, receipt, candidate)
