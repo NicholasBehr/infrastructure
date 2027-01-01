@@ -33,7 +33,7 @@ def setup():
         call("ssh-keygen", "-qt", "ed25519", "-N", "", "-f", key)
     call("age-keygen", "-o", "disaster", stderr=subprocess.DEVNULL)
     plan = inventory["provisioning"]
-    assert service in ("reference","prowlarr") and plan["guests"] == {"demo": dict(service=service, protected=roles)}
+    assert service in ("reference","prowlarr") and plan["guests"] == {name: dict(service=service, protected=roles) for name in subjects}
     write("plans", dict(vm=dict(provisioning=plan)))
     call("admin","init",root,"disaster","signer","--test-vault","v"*26)
     uid, gid = os.getuid(), os.getgid()
@@ -57,61 +57,9 @@ def bind():
     push("signer.pub","/etc/infrastructure/backup-admin.pub")
     guest("/run/current-system/sw/bin/mkdir","-m700",directory)
     admin=args.admin+"/bin/admin"
-    pin=guest(admin,"direct-init",directory,"vm","demo","/etc/infrastructure/backup-admin.pub")
-    assert re.fullmatch("[0-9a-f]{64}",pin)
-    peer=Path(stage)/"demo"
-    peer.mkdir(parents=True)
-    (peer/"peer").write_bytes(call("incus","exec",vm,"--project","test","-T","--",
-                                   "/run/current-system/sw/bin/cat",directory+"/demo/peer"))
-    cmd=["admin","direct-session",root,"plans","signer","vm","demo",stage,pin]
-    if stage=="target":
-        assert Path("source-stage/good/VERIFIED").is_file()
-        call("admin","revoke-writer",root,"signer","demo")
-        cmd+=["--replace-revoked",Path("source.fingerprint").read_text()]
-    # The controller relays the signed message only over the private Incus channel.
-    with subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE) as sender:
-        try:
-            message=sender.stdout.readline()
-            assert message
-            ack=call("incus","exec",vm,"--project","test","-T","--",admin,
-                     "direct-accept",directory+"/demo",data=message)
-            sender.stdin.write(ack)
-            sender.stdin.close()
-            receipt=json.loads(sender.stdout.readline())
-            assert sender.wait(timeout=60)==0
-        finally:
-            if sender.poll() is None:
-                sender.kill()
-    assert not (root/"deployments/demo/writer.age").exists()
-    assert not any((root/"hosts").iterdir())
-    Path(stage+".fingerprint").write_text(receipt["writer"])
-    if stage=="target":
-        assert receipt["writer"]!=Path("source.fingerprint").read_text()
-        Path("rotated").touch()
-    repository_id=receipt["repository"]
-    incus = "/run/current-system/sw/bin/incus"
-    policy = "patch"
-    settings = ["user.service.revision="+args.revision, "user.infrastructure.version=1.0.0",
-                "user.infrastructure.service="+service, "user.infrastructure.host=vm",
-                "user.infrastructure.deployment=demo", "user.infrastructure.upgrade="+policy]
-    if args.first_install:
-        assert stage == "source" and guest(incus, "list", "local:", "--project", "test", "-c", "n", "--format", "csv") == ""
-        uuid, guids = "", {}
-    else:
-        guest(incus, "config", "set", "local:demo", "--project", "test", *settings)
-        uuid = guest(incus, "config", "get", "local:demo", "volatile.uuid", "--project", "test")
-        guids = {r: int(guest("/run/current-system/sw/bin/zfs", "get", "-Hp", "-o", "value",
-                             "guid", f"system/incus/{p}/custom/test_demo-{r}"))
-                 for r,p in (("persist","fast"), ("data","bulk"))}
-    scope = dict(deployment="demo", uuid=uuid, network="br0", service_id="a"*32,
-                 repository_id=repository_id, guids=guids)
-    if args.first_install:
-        key=call("incus","exec",vm,"--project","test","-T","--","/run/current-system/sw/bin/cat",
-                 "/var/lib/host-provision/keys/reader.pub")
-        scope["first_install"]=hashlib.sha256(key).hexdigest()
+    scopes=[bind_one(directory,admin,name) for name in subjects]
     endpoint = dict(user="fixture", host="localhost", port=2222)
-    write(stage+".bindings", dict(endpoint=endpoint, deployments=[scope]))
-    assert inventory["runtime"]["guests"]["demo"]["upgrade"]==policy
+    write(stage+".bindings", dict(endpoint=endpoint, deployments=scopes))
     body = b"".join(hashlib.sha256(Path(name).read_bytes()).digest()
                     for name in (stage+".bindings", "known"))
     Path(stage+".sig").write_bytes(call("ssh-keygen", "-Y", "sign", "-q", "-f", "signer",
@@ -121,7 +69,67 @@ def bind():
     push("known", "/etc/infrastructure/backup_known_hosts")
     if service=="reference":
         push("credential", "/run/native-probe")
-    print(stage, uuid, guids)
+    print(stage,"bound",subjects)
+    if "second" in subjects:
+        push("credential-second","/run/native-probe-second")
+
+
+def bind_one(directory,admin,name):
+    suffix="" if name=="demo" else "-second"
+    pin=guest(admin,"direct-init",directory,"vm",name,"/etc/infrastructure/backup-admin.pub")
+    assert re.fullmatch("[0-9a-f]{64}",pin)
+    peer=Path(stage)/name
+    peer.mkdir(parents=True)
+    (peer/"peer").write_bytes(call("incus","exec",vm,"--project","test","-T","--",
+                                   "/run/current-system/sw/bin/cat",directory+"/"+name+"/peer"))
+    cmd=["admin","direct-session",root,"plans","signer","vm",name,stage,pin]
+    if stage=="target":
+        assert Path("source-stage/good/VERIFIED").is_file()
+        call("admin","revoke-writer",root,"signer",name)
+        cmd+=["--replace-revoked",Path("source.fingerprint").read_text()]
+    # The controller relays the signed message only over the private Incus channel.
+    with subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE) as sender:
+        try:
+            message=sender.stdout.readline()
+            assert message
+            ack=call("incus","exec",vm,"--project","test","-T","--",admin,
+                     "direct-accept",directory+"/"+name,data=message)
+            sender.stdin.write(ack)
+            sender.stdin.close()
+            receipt=json.loads(sender.stdout.readline())
+            assert sender.wait(timeout=60)==0
+        finally:
+            if sender.poll() is None:
+                sender.kill()
+    assert not (root/"deployments"/name/"writer.age").exists()
+    assert not any((root/"hosts").iterdir())
+    Path(stage+suffix+".fingerprint").write_text(receipt["writer"])
+    if stage=="target":
+        assert receipt["writer"]!=Path("source.fingerprint").read_text()
+        Path("rotated").touch()
+    repository_id=receipt["repository"]
+    incus = "/run/current-system/sw/bin/incus"
+    policy = inventory["runtime"]["guests"][name]["upgrade"]
+    assert policy=="patch"
+    settings = ["user.service.revision="+args.revision, "user.infrastructure.version=1.0.0",
+                "user.infrastructure.service="+service, "user.infrastructure.host=vm",
+                "user.infrastructure.deployment="+name, "user.infrastructure.upgrade="+policy]
+    if args.first_install:
+        assert stage == "source" and guest(incus, "list", "local:", "--project", "test", "-c", "n", "--format", "csv") == ""
+        uuid, guids = "", {}
+    else:
+        guest(incus, "config", "set", "local:"+name, "--project", "test", *settings)
+        uuid = guest(incus, "config", "get", "local:"+name, "volatile.uuid", "--project", "test")
+        guids = {r: int(guest("/run/current-system/sw/bin/zfs", "get", "-Hp", "-o", "value",
+                             "guid", f"system/incus/{p}/custom/test_{name}-{r}"))
+                 for r,p in (("persist","fast"), ("data","bulk"))}
+    scope = dict(deployment=name, uuid=uuid, network="br0", service_id=("a" if name=="demo" else "b")*32,
+                 repository_id=repository_id, guids=guids)
+    if args.first_install:
+        key=call("incus","exec",vm,"--project","test","-T","--","/run/current-system/sw/bin/cat",
+                 "/var/lib/host-provision/keys/reader.pub")
+        scope["first_install"]=hashlib.sha256(key).hexdigest()
+    return scope
 
 
 def witness():
@@ -291,6 +299,8 @@ if __name__ == "__main__":
     if args.inventory:
         inventory = json.loads(args.inventory.read_bytes())["vm"]
         service = inventory["runtime"]["guests"]["demo"]["service"]
+        subjects=sorted(inventory["runtime"]["guests"])
+        assert subjects==["demo"] or (subjects==["demo","second"] and args.stage=="source" and args.action=="bind" and not args.first_install and service=="reference")
     if args.action == "select":
         if not (args.runner and args.check
                 and re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", args.candidate_revision or "")

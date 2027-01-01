@@ -91,8 +91,12 @@ requirements. At this stage only the test reference workload was eligible for mu
 | 6.7 | Let the VM prepare encrypted staging. Prove a cold boot cannot unlock the prior dataset and can back up again. |
 | 6.8 | Use the same backup, reconstruction and upgrade code for populated Prowlarr and the reference fixture. |
 
-The two-deployment check uses simulated Incus observations. Multiple active
-guests on one native host, aggregate provider capacity, hardware, production
+## Native concurrency
+
+Extend the simulated 6.5 check with `native multi`. Require independent
+upgrades, observed contention on one writer slot and fallback and promotion
+with both reference deployments on the same disposable host. Multi-guest
+disaster reconstruction, aggregate provider capacity, hardware, production
 signing and live enrollment still need separate qualification.
 
 ## Signed fleet transition

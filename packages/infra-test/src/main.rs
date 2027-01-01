@@ -57,7 +57,9 @@ fn check(name: &str) -> Result<String> {
 }
 fn native(scenario: &str) -> Result<()> {
     let role = scenario.strip_prefix("host-");
-    let attr = if scenario == "canary" {
+    let attr = if scenario == "multi" {
+        "path:.#lib.labMultiInventory".to_owned()
+    } else if scenario == "canary" {
         "path:.#lib.labCanaryInventory".to_owned()
     } else {
         role.map(|r| format!("path:.#lib.labHostInventory.{r}"))
@@ -104,10 +106,13 @@ fn native(scenario: &str) -> Result<()> {
         } else {
             cmd.arg(check("artifact-reference")?).arg(env!("NSS"));
         }
-        if matches!(scenario, "selection" | "rotation" | "occupied") {
+        if matches!(scenario, "selection" | "rotation" | "occupied" | "multi") {
             cmd.arg(build("lab-candidate-check")?);
-            if scenario == "occupied" {
+            if matches!(scenario, "occupied" | "multi") {
                 cmd.arg(build("lab-incus-check")?);
+                if scenario == "multi" {
+                    cmd.arg(build("lab-next-check")?);
+                }
             }
         }
     }
@@ -133,11 +138,11 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        ["native", scenario @ ("install" | "backup" | "selection" | "rotation" | "occupied" | "recovery" | "host-incus" | "host-gateway" | "canary")] => {
+        ["native", scenario @ ("install" | "backup" | "selection" | "rotation" | "occupied" | "multi" | "recovery" | "host-incus" | "host-gateway" | "canary")] => {
             native(scenario)
         }
         _ => Err(
-            "usage: infra-test local [CHECK ...] | native install|backup|selection|rotation|occupied|recovery|host-incus|host-gateway|canary".into(),
+            "usage: infra-test local [CHECK ...] | native install|backup|selection|rotation|occupied|multi|recovery|host-incus|host-gateway|canary".into(),
         ),
     }
 }

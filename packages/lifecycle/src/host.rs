@@ -15,7 +15,7 @@ struct Trial {
     before: String,
     after: String,
     boot: String,
-    guest: Option<String>,
+    guests: BTreeMap<String, String>,
     profile: String,
 }
 
@@ -71,27 +71,49 @@ fn verify(role: &str, pins: &[&str]) -> Result<VerifiedHost> {
     let guests = runtime["guests"].as_object().ok_or("guest inventory")?;
     let occupied = !guests.is_empty();
     require!(
-        !occupied || (role == "incus" && guests.len() == 1 && guests.contains_key("demo")),
+        !occupied
+            || (role == "incus"
+                && guests
+                    .iter()
+                    .all(|(id, g)| matches!(id.as_str(), "demo" | "second")
+                        && g["name"] == *id
+                        && g["service"] == "reference")),
         "unsupported test fleet"
     );
     if role == "incus" {
         let rows = list(&["list", "local:", "--project", "test", "--format", "json"])?;
         require!(
-            rows.len() == guests.len() && rows.iter().all(|r| r["name"] == "demo"),
+            rows.len() == guests.len()
+                && rows
+                    .iter()
+                    .all(|r| r["name"].as_str().is_some_and(|id| guests.contains_key(id))),
             "guests must be drained"
         );
         if occupied {
-            let port = rows[0]["config"]["volatile.eth0.host_name"]
-                .as_str()
-                .ok_or("missing guest port")?;
-            backup::recovery_release::test_bridge(Some(port))?;
+            let mut ports = BTreeSet::new();
+            for row in &rows {
+                require!(
+                    ports.insert(
+                        row["config"]["volatile.eth0.host_name"]
+                            .as_str()
+                            .ok_or("missing guest port")?
+                            .to_owned()
+                    ),
+                    "duplicate port"
+                );
+            }
+            backup::recovery_release::test_bridge(&ports, rows.len(), true)?;
         }
     }
     require!(
         (occupied || !Path::new("/var/lib/incus-backup/journals").try_exists()?)
-            && fs::read_dir(STATE)?.all(|e| e.is_ok_and(|entry| entry
-                .file_type()
-                .is_ok_and(|t| !t.is_dir() || (occupied && entry.file_name() == "demo")))),
+            && fs::read_dir(STATE)?.all(|e| e.is_ok_and(|entry| entry.file_type().is_ok_and(
+                |t| !t.is_dir()
+                    || entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|id| guests.contains_key(id))
+            ))),
         "guest operations require inspection"
     );
     Ok(fleet)
@@ -107,13 +129,18 @@ struct Occupant {
     binding: String,
 }
 
-fn occupant(fleet: &VerifiedHost) -> Result<Option<Occupant>> {
-    if fleet.runtime()["guests"].get("demo").is_none() {
-        return Ok(None);
-    }
-    let dir = Path::new(STATE).join("demo");
+fn occupants(fleet: &VerifiedHost) -> Result<Vec<Occupant>> {
+    let ids: BTreeSet<_> = fleet.runtime()["guests"]
+        .as_object()
+        .ok_or("guests")?
+        .keys()
+        .collect();
+    ids.into_iter().map(|id| occupant(fleet, id)).collect()
+}
+fn occupant(fleet: &VerifiedHost, id: &str) -> Result<Occupant> {
+    let dir = Path::new(STATE).join(id);
     let deployment = lifecycle_lock(&dir)?;
-    let instance = backup::instance_lock("demo")?;
+    let instance = backup::instance_lock(id)?;
     instance.try_lock()?;
     require!(!held(&dir)?, "guest held");
     let current = dir.join("current.json");
@@ -125,7 +152,7 @@ fn occupant(fleet: &VerifiedHost) -> Result<Option<Occupant>> {
             "unresolved guest transaction"
         );
     }
-    let (scope, release) = backup::installed("demo")?;
+    let (scope, release) = backup::installed(id)?;
     require!(
         fleet::verified_scope(&scope)?.generation() == fleet.generation()
             && fleet::choose(fleet, &scope.service, &scope.upgrade, Some(&release))?.is_none(),
@@ -136,7 +163,7 @@ fn occupant(fleet: &VerifiedHost) -> Result<Option<Occupant>> {
         "incus",
         &[
             "exec",
-            "local:demo",
+            &format!("local:{id}"),
             "--project",
             "test",
             "-T",
@@ -147,17 +174,19 @@ fn occupant(fleet: &VerifiedHost) -> Result<Option<Occupant>> {
             "reference.service",
         ],
     )?;
-    Ok(Some(Occupant {
+    Ok(Occupant {
         _deployment: deployment,
         _instance: instance,
         scope,
         release,
         binding,
-    }))
+    })
 }
-
-fn binding(guest: &Option<Occupant>) -> Option<String> {
-    guest.as_ref().map(|g| g.binding.clone())
+fn binding(guests: &[Occupant]) -> BTreeMap<String, String> {
+    guests
+        .iter()
+        .map(|g| (g.scope.deployment.clone(), g.binding.clone()))
+        .collect()
 }
 
 fn select(fleet: &VerifiedHost, role: &str, before: &str) -> Result<String> {
@@ -225,26 +254,27 @@ fn confirm(role: &str, trial: &Trial) -> Result<()> {
             && fs::canonicalize(PROFILE)? == Path::new(&trial.before),
         "unexpected trial boot"
     );
-    if trial.guest.is_some() {
+    if !trial.guests.is_empty() {
         // Incus autostart and guest systemd may still be converging.
         for _ in 0..30 {
-            if tool("incus")
-                .args([
-                    "exec",
-                    "local:demo",
-                    "--project",
-                    PROJECT,
-                    "-T",
-                    "--",
-                    "/run/current-system/sw/bin/systemctl",
-                    "is-active",
-                    "--quiet",
-                    "reference.service",
-                ])
-                .output()?
-                .status
-                .success()
-            {
+            if trial.guests.keys().all(|id| {
+                matches!(id.as_str(), "demo" | "second")
+                    && tool("incus")
+                        .args([
+                            "exec",
+                            &format!("local:{id}"),
+                            "--project",
+                            PROJECT,
+                            "-T",
+                            "--",
+                            "/run/current-system/sw/bin/systemctl",
+                            "is-active",
+                            "--quiet",
+                            "reference.service",
+                        ])
+                        .status()
+                        .is_ok_and(|s| s.success())
+            }) {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_secs(1));
@@ -256,9 +286,9 @@ fn confirm(role: &str, trial: &Trial) -> Result<()> {
             && select(&fleet, role, &trial.before)? == trial.after,
         "trial authority changed"
     );
-    let guest = occupant(&fleet)?;
+    let guests = occupants(&fleet)?;
     require!(
-        binding(&guest) == trial.guest,
+        binding(&guests) == trial.guests,
         "guest changed across reboot"
     );
     invoke("host-storage", &["verify"])?;
@@ -349,10 +379,10 @@ pub(super) fn run(args: &[&str]) -> Result<()> {
     );
     let after = select(&fleet, role, &before)?;
     invoke("nix-store", &["--verify-path", &after])?;
-    let guest = occupant(&fleet)?;
+    let guests = occupants(&fleet)?;
     let mut trial = Trial {
         profile: String::new(),
-        guest: binding(&guest),
+        guests: binding(&guests),
         generation: fleet.generation(),
         before,
         after,
@@ -415,7 +445,7 @@ pub(super) fn run(args: &[&str]) -> Result<()> {
     backup::save(&preparing, &serde_json::to_value(&trial)?)?;
     fs::rename(&preparing, &pending)?;
     lock.sync_all()?;
-    if let Some(g) = &guest {
+    for g in &guests {
         g.scope.check(&g.release, State::Online)?;
         g.scope.stop()?;
         g.scope.check(&g.release, State::StoppedOnline)?;

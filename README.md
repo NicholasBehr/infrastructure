@@ -14,7 +14,7 @@ The installed host initializes its own identity. Provisioning, reconciliation
 and recovery run in the restricted test harness. The [host controller](FLEET.md#reconciliation-and-execution) runs one pass
 per invocation. The test VM can schedule it with a systemd timer. The [native scenarios](BACKUPS.md#repeatable-native-harness)
 cover placement, backup, rotation, recovery, occupied host boot trials
-and a two-host Prowlarr migration rehearsal.
+with one or two reference guests and a two-host Prowlarr migration rehearsal.
 Production activation remains disabled.
 
 Git owns non-secret desired state. [The lab inventory](inventory/lab.nix)

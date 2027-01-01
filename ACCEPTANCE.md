@@ -5,6 +5,29 @@ machine tests below used the restricted Incus test project, isolated machines
 and synthetic data. Only the explicitly authorized Storage Box exercise used
 hosted backup storage. No production secrets were used.
 
+## Native concurrency
+
+The first run lost its Incus connection during enrollment and verified
+cleanup. A fresh `native multi` run completed on one disposable Incus VM.
+Two reference containers had distinct tokens, writers, Borg repositories,
+persistent volumes and recovery points. Scheduled capture and the joint
+upgrade each observed one exclusive holder and a waiting worker on the
+same writer slot. Borg ran against the local restricted test provider.
+
+With demo held, second reached 1.0.1 while all 351 probes of demo passed.
+Both then committed 1.0.2 in one pass from different prior versions.
+The observed demo probe gap during that pass was bounded by 45.97 seconds.
+Both data hashes and both credentials survived. Only demo was continuously
+probed. This run establishes no availability guarantee.
+
+Substituting demo's latest point for second's or holding second blocked
+host staging. The host drained both guests, automatically fell back when
+the mirror was withheld, then promoted the candidate on retry. Another
+boot retained the host identity and both guest bindings. Both services
+passed health and data checks and reconciliation reported both unchanged.
+The harness verified cleanup. This trial did not reconstruct both guests
+on a replacement host or exercise a shared provider limit across hosts.
+
 ## Milestone 6 consolidation
 
 The signed two-deployment fixture reported a revoked deployment as blocked

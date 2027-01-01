@@ -189,34 +189,38 @@ class VM:
                 assert export.wait(timeout=60) == 0
 
     def demo(self, image, spec):
-        for file in ["metadata.tar.xz", "rootfs.tar.xz"]:
-            self.push(Path(image["artifact"])/file, "/run/"+file)
-        self.guest("incus image import /run/metadata.tar.xz /run/rootfs.tar.xz local: --project test")
+        name=spec["name"]
+        assert name in ("demo","second")
+        inside=INSIDE.replace("local:demo","local:"+name)
+        if name=="demo":
+            for file in ["metadata.tar.xz", "rootfs.tar.xz"]:
+                self.push(Path(image["artifact"])/file, "/run/"+file)
+            self.guest("incus image import /run/metadata.tar.xz /run/rootfs.tar.xz local: --project test")
         def nested(*args):
             run("incus", "exec", self.vm, *TEST, "-T", "--", "/run/current-system/sw/bin/incus", *args, *TEST)
-        nested("init", "local:"+image["incusFingerprint"], "local:demo", "--no-profiles", "-s", "fast",
+        nested("init", "local:"+image["incusFingerprint"], "local:"+name, "--no-profiles", "-s", "fast",
                "-d", f"root,size={spec['rootMiB']}MiB", "-c", f"limits.cpu={spec['cpu']}",
                "-c", f"limits.memory={spec['memoryMiB']}MiB", "-c", "boot.autostart=false")
         if spec["service"]=="prowlarr":
-            nested("start","local:demo")
-            self.wait(INSIDE+"systemctl is-active multi-user.target")
-            self.guest("if "+INSIDE+"systemctl is-active prowlarr; then exit 1; fi")
-            nested("stop","local:demo","--timeout","90")
+            nested("start","local:"+name)
+            self.wait(inside+"systemctl is-active multi-user.target")
+            self.guest("if "+inside+"systemctl is-active prowlarr; then exit 1; fi")
+            nested("stop","local:"+name,"--timeout","90")
         for role in ("persist", "data"):
             disk = spec["volumes"][role]
-            nested("storage", "volume", "create", "local:"+disk["pool"], "demo-"+role,
+            nested("storage", "volume", "create", "local:"+disk["pool"], name+"-"+role,
                    f"size={disk['sizeMiB']}MiB", "security.shifted=true")
-            nested("config", "device", "add", "local:demo", role, "disk", "pool="+disk["pool"],
-                   "source=demo-"+role, "path=/"+role)
-        nested("start", "local:demo")
-        self.wait(INSIDE+f"systemctl is-active {spec['service']}.service")
+            nested("config", "device", "add", "local:"+name, role, "disk", "pool="+disk["pool"],
+                   "source="+name+"-"+role, "path=/"+role)
+        nested("start", "local:"+name)
+        self.wait(inside+f"systemctl is-active {spec['service']}.service")
         if spec["service"]=="reference":
             token = secrets.token_hex(32).encode()
-            Path("credential").write_bytes(token)
-            self.guest(INSIDE+"reference-check enroll data", input=token)
+            Path("credential" if name=="demo" else "credential-second").write_bytes(token)
+            self.guest(inside+"reference-check enroll data", input=token)
         for role, size in (("persist", 2), ("data", 8)):
-            self.guest(INSIDE+f"dd if=/dev/urandom of=/{role}/kept bs=1M count={size} status=none")
-        return self.guest(HASH)
+            self.guest(inside+f"dd if=/dev/urandom of=/{role}/kept bs=1M count={size} status=none")
+        return self.guest(HASH.replace("local:demo","local:"+name))
 
 
 INSIDE = "incus exec local:demo --project test -T -- /run/current-system/sw/bin/"
@@ -328,12 +332,19 @@ def deliver_fleet(vm,runner,publish,installation,pair=False):
 
 def publish_source(vm,inventory,host,admin,runner,receipt,candidate,revision,next_revision):
     installation=hashlib.sha256(vm.guest("cat /var/lib/host-provision/keys/reader.pub",read_only=True)).hexdigest()
-    repo=json.loads(Path("source.bindings").read_bytes())["deployments"][0]["repository_id"]
+    bindings=json.loads(Path("source.bindings").read_bytes())["deployments"]
+    repo=bindings[0]["repository_id"]
+    if len(bindings)==2:
+        other=Path("source-second.fingerprint").read_text()
+        assert bindings[1]["deployment"]=="second" and bindings[1]["repository_id"]!=repo
     writer=Path("source.fingerprint").read_text()
     Path("fleet").mkdir()
     with contextlib.chdir("fleet"):
         _,doc,enroll,publish=publication.setup(admin+"/bin/infra",inventory,host,receipt,
             candidate,revision,next_revision,repo,writer,installation)
+        if len(bindings)==2:
+            assert other!=writer
+            doc["enrollments"]["second"]=enroll("second",writer_id=other,repo_id=bindings[1]["repository_id"])
         deliver_fleet(vm,runner,publish,installation,pair=True)
     return doc,enroll,publish,installation
 
@@ -752,5 +763,8 @@ if __name__ == "__main__":
         else:
             with VM().create(iso) as vm:
                 vm.install(plan["install"])
-                if scenario != "install":
+                if scenario=="multi":
+                    import runpy
+                    runpy.run_path(ROOT/"tests/native-multi.py")["qualify_multi"](vm,plan,inventory,host,*tools)
+                elif scenario != "install":
                     qualify(vm, plan, inventory, host, *tools, rotation=scenario in ("rotation","occupied"))

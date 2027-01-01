@@ -256,7 +256,8 @@ pub(super) fn verified_scope(plan: &Scope) -> Result<VerifiedHost> {
     {
         require!(
             plan.host == "vm"
-                && plan.instance == "demo"
+                && plan.instance == plan.deployment
+                && matches!(plan.instance.as_str(), "demo" | "second")
                 && matches!(plan.service.as_str(), "reference" | "prowlarr")
                 && plan.network == "br0"
                 && runtime["hostname"] == "lab-virtual"

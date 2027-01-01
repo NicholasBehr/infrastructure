@@ -65,31 +65,34 @@ def rehearse(vm, inventory, receipt, admin, runner, patch, *successors):
 
 
 def trial(vm,stage,before,after,key,occupied=False):
+    names = ["demo"] if occupied is True else occupied
     if occupied:
         command = stage.removesuffix(" host-stage")
         vm.guest(f"""
-            {command} hold demo
+            {command} hold {names[-1]}
             if {stage}; then exit 1; fi
             test ! -e {STATE}/trial.json
-            {command} unhold demo
+            {command} unhold {names[-1]}
         """)
     vm.guest(f"{stage}; if {stage}; then exit 1; fi; mv {FLEET}/remote {FLEET}/offline")
     if occupied:
-        assert vm.guest("incus list local: --project test -c s --format csv").strip().lower()==b"stopped"
+        assert vm.guest("incus list local: --project test -c s --format csv").lower().split()==[b"stopped"]*len(names)
     print("armed one-shot trial, intentionally withholding signed mirror", flush=True)
     vm.outer("restart", vm.vm, "--timeout", "120")
     vm.wait(f"test -e {STATE}/rejected.json && test $(readlink -f /run/booted-system) = {before} "
             "&& systemctl is-active provision-identity")
     assert vm.inspect() == "Running"
     if occupied:
-        vm.wait("incus exec local:demo --project test -T -- /run/current-system/sw/bin/systemctl is-active reference.service")
+        for name in names:
+            vm.wait(f"incus exec local:{name} --project test -T -- /run/current-system/sw/bin/systemctl is-active reference.service")
     print("verified automatic fallback after candidate health rejection", flush=True)
     vm.guest(f"mv {FLEET}/offline {FLEET}/remote; if {stage}; then exit 1; fi; "
              f"systemd-run --unit=retry-host-trial --on-active=3s {stage} retry")
     vm.wait(f"test -e {STATE}/confirmed.json && test $(readlink -f /run/booted-system) = {after} "
             "&& systemctl is-active host-trial")
     if occupied:
-        vm.wait("incus exec local:demo --project test -T -- /run/current-system/sw/bin/systemctl is-active reference.service")
+        for name in names:
+            vm.wait(f"incus exec local:{name} --project test -T -- /run/current-system/sw/bin/systemctl is-active reference.service")
     vm.outer("restart", vm.vm, "--timeout", "120")
     vm.wait(f"test $(readlink -f /run/booted-system) = {after} && "
             f"test $(readlink -f /nix/var/nix/profiles/system) = {after} && "

@@ -116,11 +116,23 @@ pub(crate) fn stage(
     release: &Release,
     fleet: &provision::fleet::VerifiedHost,
 ) -> Result<()> {
+    // Workers sharing a release must observe the first import before
+    // deciding to fetch the same bytes. Different fingerprints stay independent.
+    require!(hex(&release.image, 64), "invalid fingerprint");
+    let import = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(
+            root()
+                .join("run/infrastructure-lifecycle")
+                .join(format!("{}.import", release.image)),
+        )?;
+    import.lock()?;
     let pull = distribution::enabled()?;
     let keys = root().join("etc/infrastructure/lifecycle");
     let pending = tempfile::tempdir_in(&keys)?;
     if pull {
-        require!(hex(&release.image, 64), "invalid fingerprint");
         for suffix in ["build", "build.sig"] {
             let file = format!("{}.{suffix}", release.image);
             distribution::fetch(&file, 1 << 20, &pending.path().join(&file))?;

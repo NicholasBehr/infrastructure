@@ -71,6 +71,8 @@ def observe(token, ready, done, rotation):
         cmd[-3:] = ["/run/current-system/sw/bin/bash", "-lc",
                     network+"systemctl is-active --quiet reference.service "
                     "&& test \"$(cat)\" = \"$(cat /persist/reference-token)\" && test -f /data/reference-ready && echo reference-ready"]
+    marker=Path("/run/check-writer-slot")
+    slot=Path("/var/lib/incus-backup/journals/.writer-0")
     samples = []
     peak = 0
     start_done = None
@@ -78,6 +80,13 @@ def observe(token, ready, done, rotation):
     deadline = time.monotonic() + 600
     while time.monotonic() < deadline:
         start = time.monotonic()
+        if marker.exists():
+            inode=slot.stat().st_ino
+            locks=[line for line in Path("/proc/locks").read_text().splitlines()
+                   if f":{inode} " in line and "FLOCK" in line]
+            if any("->" in line for line in locks):
+                assert sum("->" not in line for line in locks)==1
+                marker.unlink()
         probe = subprocess.run(cmd, input=token, capture_output=True, timeout=15)
         ok = probe.returncode == 0 and probe.stdout.strip() == b"reference-ready"
         samples.append((start, time.monotonic(), ok))
@@ -95,6 +104,7 @@ def observe(token, ready, done, rotation):
         time.sleep(0.10)
     if not samples[-1][2] or not done.is_set():
         raise RuntimeError("reference failed to regain readiness")
+    assert not marker.exists(), "writer contention was not observed"
     failures = [i for i, sample in enumerate(samples) if not sample[2]]
     # Actual service transitions occur between probes. Report the enclosing
     # interval instead of inferring exact transition timestamps.

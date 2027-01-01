@@ -290,7 +290,17 @@ nix run --max-jobs 1 --cores 1 path:.#infra-test -- native host-gateway
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native host-incus
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native canary
 nix run --max-jobs 1 --cores 1 path:.#infra-test -- native occupied
+nix run --max-jobs 1 --cores 1 path:.#infra-test -- native multi
 ```
+
+The multi scenario provisions two reference deployments on the same VM.
+Each has a separate writer, repository, token and pair of volumes. The
+controller runs both workers with a single local Borg slot. The harness
+checks for a blocked waiter and a single holder in the kernel lock table,
+holds one deployment through its sibling's upgrade, then selects the same
+new image for both. The occupied boot trial checks both recovery points.
+This measures contention within one host. Independent hosts need their
+own share of the provider connection budget.
 
 The canary creates three Prowlarr tags using its loopback API. It uses
 the same signed inventory, deployment writer, ZFS streams, Borg recovery

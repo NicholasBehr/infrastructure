@@ -110,6 +110,23 @@
         lab-gateway-2 = gatewayTrial 2;
         lab-gateway-3 = gatewayTrial 3;
         lab-candidate-check = trialCheck "reference";
+        lab-next-check =
+          let
+            next = import ./lib/builds.nix {
+              inherit pkgs nixpkgs;
+              hosts = { };
+              guests.reference = {
+                imports = [ ./systems/reference.nix ];
+                environment.etc."reference-generation".text = "next";
+              };
+            };
+          in
+          import ./tests/artifact.nix {
+            inherit pkgs;
+            name = "reference";
+            contract = next.contracts.reference;
+            inherit (next) packages;
+          };
         lab-upgraded-check = import ./tests/artifact.nix {
           inherit pkgs;
           name = "prowlarr";
@@ -133,6 +150,21 @@
             };
           })
             (import ./inventory/lab.nix);
+        labMultiInventory =
+          let
+            base = import ./inventory/lab.nix;
+            guest = base.guests.demo // {
+              rootMiB = 2048;
+            };
+          in
+          self.lib.compileInventory {
+            reference = {
+              memoryMiB = 256;
+              rootMiB = 2048;
+              persistMiB = 128;
+              dataMiB = 128;
+            };
+          } (base // { guests = lib.genAttrs [ "demo" "second" ] (name: guest // { inherit name; }); });
         labCanaryInventory =
           let
             inventory = import ./inventory/lab.nix;

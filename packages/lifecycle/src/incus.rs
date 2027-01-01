@@ -432,7 +432,7 @@ impl Plan {
         self.valid_time()?;
         #[cfg(feature = "native-test")]
         {
-            backup::recovery_release::isolated_bridge()?;
+            backup::recovery_release::fenced_bridge(&self.scope)?;
             backup::recovery_release::health(&self.scope)?;
         }
         #[cfg(not(feature = "native-test"))]

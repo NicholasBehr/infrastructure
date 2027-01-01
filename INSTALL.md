@@ -269,6 +269,10 @@ The gateway rehearsal follows the retry with two more signed patches.
 Each promotion selects the profile generation that actually booted. A
 preparation marker precedes profile changes and blocks guest operations
 after an interruption. The test covers userspace health failure. A boot hang before systemd runs still needs an external reset.
-The previous entry remains available from the boot menu. Multi-guest
-drain, remote cache transport, Secure Boot and physical firmware require
+The previous entry remains available from the boot menu. For two enrolled reference guests run
+`nix run path:.#infra-test -- native multi`. The controller locks deployments
+in name order and validates the entire set before draining any guest. It
+checks each recovery binding again before promotion. A missing guest, an
+extra guest, a substituted point or a hold blocks the trial.
+Remote cache transport, Secure Boot and physical firmware require
 separate qualification.

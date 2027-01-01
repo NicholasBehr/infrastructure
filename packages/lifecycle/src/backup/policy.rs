@@ -231,6 +231,13 @@ impl Runtime {
                 .truncate(false)
                 .write(true)
                 .open(journals().join(format!(".writer-{i}")))?;
+            // The isolated provider permits one session. Wait without
+            // taking a sibling's instance lock or cancelling its work.
+            #[cfg(feature = "native-test")]
+            if self.connections == 1 {
+                file.lock()?;
+                return Ok(file);
+            }
             match file.try_lock() {
                 Ok(()) => return Ok(file),
                 Err(std::fs::TryLockError::WouldBlock) => continue,

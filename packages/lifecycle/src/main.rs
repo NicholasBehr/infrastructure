@@ -275,7 +275,7 @@ impl Run {
             // Persist the irreversible boundary before any NIC can reappear.
             self.persist(&mut j, Phase::Released)?;
             #[cfg(feature = "native-test")]
-            backup::recovery_release::isolated_bridge()?;
+            backup::recovery_release::fenced_bridge(&p.scope)?;
             p.release()?;
             p.check(&p.after, State::Online)?;
             return Ok(());
@@ -326,7 +326,7 @@ fn main() -> Result<()> {
             || matches!(words.as_slice(), ["reconcile"] | ["reconcile", "--dry-run"])
             || matches!(
                 words.as_slice(),
-                ["fleet", ..] | ["hold" | "unhold" | "held", "demo"]
+                ["fleet", ..] | ["hold" | "unhold" | "held", "demo" | "second"]
             )
             || matches!(words.as_slice(), ["verify-capture", "demo", _, _]))
             && fs::read_to_string("/etc/infrastructure/identity")?

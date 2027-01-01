@@ -28,6 +28,7 @@ before the replacement starts. This exercise does not authorize discarding
 writes after a recovery point.
 
 Use `native occupied` for the additional resource and boot trial checks.
+Use `native multi` for concurrent upgrades, a shared writer slot and a two-guest boot trial.
 Use `native host-gateway` for successive host upgrades on a single VM.
 The [controller](FLEET.md#reconciliation-and-execution) and
 [backup protocol](BACKUPS.md) describe the verification boundaries.

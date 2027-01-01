@@ -249,11 +249,55 @@ pub(super) fn run(
 
 #[cfg(feature = "native-test")]
 pub(crate) fn isolated_bridge() -> Result<()> {
-    test_bridge(None)
+    test_bridge(&BTreeSet::new(), 0, false)
 }
 
 #[cfg(feature = "native-test")]
-pub(crate) fn test_bridge(attached: Option<&str>) -> Result<()> {
+pub(crate) fn fenced_bridge(scope: &Scope) -> Result<()> {
+    let fleet = fleet::verified_scope(scope)?;
+    let guests = fleet.runtime()["guests"].as_object().ok_or("guests")?;
+    if guests.len() == 1 {
+        return isolated_bridge();
+    }
+    // An attached sibling can be between stop and restart during capture.
+    // Match configured NICs separately from live kernel bridge ports.
+    let mut ports = BTreeSet::new();
+    let mut attached = 0;
+    for row in list(&["list", "local:", "--project", PROJECT, "--format=json"])? {
+        let Some(nic) = row["expanded_devices"].get("eth0") else {
+            continue;
+        };
+        let id = row["name"].as_str().ok_or("guest name")?;
+        let peer = enrolled(id)?;
+        require!(
+            id != scope.instance
+                && peer.instance == id
+                && fleet.binding(id).is_some()
+                && row["config"]["volatile.uuid"] == peer.uuid
+                && row["config"]["user.infrastructure.deployment"] == id
+                && *nic == json!({"type":"nic","network":"br0","name":"eth0"}),
+            "unexpected attached guest"
+        );
+        attached += 1;
+        if row["status"] == "Running" {
+            require!(
+                ports.insert(
+                    row["config"]["volatile.eth0.host_name"]
+                        .as_str()
+                        .ok_or("missing port")?
+                        .to_owned()
+                ),
+                "duplicate port"
+            );
+        } else {
+            require!(row["status"] == "Stopped", "changing bridge");
+        }
+    }
+    test_bridge(&ports, attached, false)
+}
+
+#[cfg(feature = "native-test")]
+pub(crate) fn test_bridge(ports: &BTreeSet<String>, attached: usize, host: bool) -> Result<()> {
     let networks = list(&[
         "network",
         "list",
@@ -272,7 +316,7 @@ pub(crate) fn test_bridge(attached: Option<&str>) -> Result<()> {
             && bridge["type"] == "bridge"
             && bridge["used_by"]
                 .as_array()
-                .is_some_and(|used| used.len() == usize::from(attached.is_some()))
+                .is_some_and(|used| used.len() == attached)
             && config["ipv4.address"] == "none"
             && config["ipv6.address"] == "none"
             && config
@@ -282,16 +326,14 @@ pub(crate) fn test_bridge(attached: Option<&str>) -> Result<()> {
                     "ipv4.address" | "ipv6.address" | "volatile.bridge.hwaddr"
                 )))
             && fs::read_dir("/sys/class/net/br0/brif")?
-                .map(|entry| entry.map(|e| e.file_name()))
-                .collect::<std::io::Result<Vec<_>>>()?
-                .iter()
-                .map(|n| n.to_str())
-                .eq(attached.map(Some))
+                .map(|entry| entry.map(|e| e.file_name().to_string_lossy().into_owned()))
+                .collect::<std::io::Result<BTreeSet<_>>>()?
+                == *ports
             && fs::read_dir("/sys/class/net")?.all(|item| item.is_ok_and(|i| i.file_name()
                 == "br0"
                 || i.file_name() == "lo"
-                || attached
-                    .is_some_and(|name| i.file_name() == name || i.file_name() == "tailscale0"))),
+                || ports.contains(i.file_name().to_string_lossy().as_ref())
+                || (host && i.file_name() == "tailscale0"))),
         "unexpected host interface or bridge configuration"
     );
     Ok(())
@@ -302,7 +344,14 @@ pub(crate) fn health(scope: &Scope) -> Result<()> {
     if scope.service == "prowlarr" {
         let probe = |args: &[&str]| -> Result<Vec<u8>> {
             let out = tool("incus")
-                .args(["exec", "local:demo", "--project", PROJECT, "-T", "--"])
+                .args([
+                    "exec",
+                    &format!("local:{}", scope.instance),
+                    "--project",
+                    PROJECT,
+                    "-T",
+                    "--",
+                ])
                 .args(args)
                 .output()?;
             require!(out.status.success(), "application probe failed");
@@ -338,7 +387,11 @@ pub(crate) fn health(scope: &Scope) -> Result<()> {
         return Ok(());
     }
     require!(scope.service == "reference", "unsupported health probe");
-    let token = Path::new("/run/native-probe");
+    let token = Path::new(if scope.instance == "demo" {
+        "/run/native-probe"
+    } else {
+        "/run/native-probe-second"
+    });
     let meta = token.symlink_metadata()?;
     require!(
         meta.is_file() && meta.uid() == 0 && meta.mode() & 0o077 == 0 && meta.len() == 64,
@@ -347,7 +400,7 @@ pub(crate) fn health(scope: &Scope) -> Result<()> {
     let out = tool("incus")
         .args([
             "exec",
-            "local:demo",
+            &format!("local:{}", scope.instance),
             "--project",
             PROJECT,
             "-T",
