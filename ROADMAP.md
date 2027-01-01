@@ -370,3 +370,17 @@ backup windows, staging budgets, retention, provider connection limits, signer
 custody, outage behavior, hardware targets, migration order and rollback owners.
 Hosted acceptance needs a separately authorized disposable target with explicit
 storage and transfer limits. Production access and cutovers remain operator work.
+
+## Deferred Incus management and observation
+
+Reuse the lab's native Incus CLI and operator UI over Tailscale Serve.
+Forward raw TCP 443 to loopback 8443 so Incus terminates TLS and authenticates
+each client certificate. Verify certificate renewal and revocation. Keep
+SSH operator-only and leave the API disabled until qualification.
+
+Project restriction alone still permits writes. Before granting T3 access,
+verify the pinned Incus version can enforce read-only access to the disposable
+test project. Exercise allowed status reads and denied mutations, exec,
+console, file access and sensitive configuration reads on a disposable VM.
+Keep operator and agent identities separate. Defer a custom status service
+unless a concrete monitoring need remains.
