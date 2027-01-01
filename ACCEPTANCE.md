@@ -5,6 +5,16 @@ machine tests below used the restricted Incus test project, isolated machines
 and synthetic data. Only the explicitly authorized Storage Box exercise used
 hosted backup storage. No production secrets were used.
 
+## GitHub policy rehearsal
+
+The [proposed repository controls](PRODUCTION.md#github-trust-model)
+cover main, the temporary provisioning ref and the frozen state tag namespace.
+The publication test evaluates the merge job against 96 combinations of
+validation, target selection and artifact outcomes. It also checks action
+pins, checkout credentials, token permissions, test environment isolation
+and ruleset scope. These are local checks of the proposed configuration.
+Ruleset API acceptance and enforcement require a separate live readback.
+
 ## Trust qualification during bootstrap
 
 The [production readiness decision](PRODUCTION.md#production-readiness-decision)

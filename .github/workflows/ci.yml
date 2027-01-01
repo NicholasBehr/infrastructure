@@ -206,3 +206,23 @@ jobs:
             cat "$RUNNER_TEMP/inspection.json"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  infrastructure-merge:
+    needs: [validate, artifact]
+    if: always() && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require successful validation and all selected builds
+        env:
+          VALIDATION: ${{ needs.validate.result }}
+          TARGETS: ${{ needs.validate.outputs.targets }}
+          ARTIFACTS: ${{ needs.artifact.result }}
+        run: |
+          jq -en '
+            (env.TARGETS | fromjson) as $targets |
+            env.VALIDATION == "success" and
+            ($targets | type == "array" and all(.[]; type == "string" and test("^[a-z][a-z0-9-]*$"))) and
+            (if $targets == [] then env.ARTIFACTS == "skipped" else env.ARTIFACTS == "success" end)
+          '

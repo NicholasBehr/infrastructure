@@ -32,6 +32,71 @@ checks the default executable as root on an isolated installation while a
 valid test publication is paired. Keep the backup and hold interfaces
 separate from the disabled autonomous executor.
 
+## GitHub trust model
+
+The [ruleset files](.github/rulesets) describe the intended bootstrap
+configuration for the private repository `NicholasBehr/infrastructure`
+(ID `1518009973`). They are REST request bodies. Committing them does
+not change GitHub settings. Review live policy separately from CI results.
+
+| Ref | Who may change it | Required evidence |
+| --- | --- | --- |
+| `main` | A maintainer merging a current PR, including the sole administrator | Squash merge, resolved conversations, successful `infrastructure-merge` from GitHub Actions. No reviewer count, bypass, deletion or force push. |
+| `provisioning` | The owner account, ID `73878105`, for temporary reservations | Signed intent against the expected main tip. Merge the signed batch through the same main PR gate. Delete only the expected tip. |
+| `state/*` tags | Nobody during bootstrap | Block creation, updates and deletion. The isolated workflow creates its tags inside a disposable Git repository. |
+
+`infrastructure-merge` runs after validation and the artifact matrix,
+including on dependency failure. Its token has no permissions and it checks
+out no code. An empty target list requires a skipped matrix. A nonempty
+list requires success. The required status is pinned to GitHub Actions
+(app ID `15368`). Other Actions workflows can emit the same check name.
+Review changes to workflow files, their inputs, build tooling, policy
+tests and the rulesets themselves before merging. With one administrator
+this model assumes that account and the code it merges are trusted.
+An administrator able to edit repository settings can change the rules.
+
+### Applying and verifying repository controls
+
+1. Verify the repository ID, owner and current rulesets. Save the current
+   configuration and confirm that no check of the same name comes from a
+   different workflow. Require a successful run on the exact PR revision
+   before making the check mandatory.
+2. After explicit authorization, apply the state freeze and provisioning
+   restriction, then main protection. Use GitHub's
+   [repository rulesets API](https://docs.github.com/en/rest/repos/rules).
+   Inspect an existing rule by ID before an update. After a timeout, read
+   back the server state before retrying. Do not create duplicates, weaken
+   rules or add owner bypass on main to resolve a failed request.
+3. Compare live rule conditions, bypass actors and parameters with each
+   reviewed file. Confirm effective protection on main, verify a current
+   PR passes and a failing build blocks it. Rehearse reservation creation,
+   squash and cleanup with disposable data before live enrollment.
+   A local policy test cannot establish enforcement on GitHub.
+
+### Publication after bootstrap
+
+Keep validation read-only. Run the publisher only on protected main and
+rebuild or verify the inspected outputs for that exact commit. Use a
+dedicated publisher identity and a main-only environment. Keep administrator
+signing keys on the administrative client. Never put vault access, host
+credentials or the administrator signer in Actions. Before enabling tag
+creation, split creation into a publisher-only rule and retain update and
+deletion denial without bypass. Verify the split before retiring the freeze.
+
+A host should authenticate GitHub's current repository and ref observations
+using read-only access, pin a separately delivered initial checkpoint and
+signer identities, and verify the chain through the advertised tip. Reject
+rollback, missing history, unmerged grants or unavailable freshness before
+admitting changes. Keep the running service intact when admission fails.
+The current bundle transport has no such live freshness guarantee.
+
+The next external rehearsal needs an isolated vault and the Mac client
+with local `op` access for [escrow readback](ADMIN.md#escrow-contract).
+A disposable VM is useful later for authenticated publication pulls,
+outage, revocation and replacement tests. Give it a disposable network
+identity and no repository write or vault access. Keep enrollment credentials
+out of Git, job outputs and chat.
+
 ## Activation prerequisites
 
 Qualify the protected publication, trusted cache, provider revocation,
