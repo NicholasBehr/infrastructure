@@ -450,7 +450,7 @@ fn reconcile(
     plan: &Desired,
     mut scope: Scope,
     grant: &str,
-    capture: bool,
+    capture: Option<&[u8]>,
     adopted: Option<Adoption>,
 ) -> Result<()> {
     let id = &plan.deployment;
@@ -469,7 +469,7 @@ fn reconcile(
     let assets = Path::new(BASE).join("reference");
     let journal = parent.join("current.json").try_exists()?;
     require!(
-        !capture || ((journal || adopted.is_some()) && record.try_exists()?),
+        capture.is_none() || ((journal || adopted.is_some()) && record.try_exists()?),
         "capture requires committed patch"
     );
     let offer = assets.join("patch.sig");
@@ -578,10 +578,10 @@ fn reconcile(
         _ => &plan.image.release,
     };
     let stopped = fresh || rows[0]["status"] == "Stopped";
-    if capture {
+    if let Some(permit) = capture {
         scope.check(release, State::Isolated)?;
         health(&scope, &dir, "verify")?;
-        backup::reference_capture(&scope, release)?;
+        backup::reference_capture(&scope, release, permit)?;
         health(&scope, &dir, "verify")?;
         return scope.check(release, State::Isolated);
     }
@@ -673,7 +673,7 @@ pub(super) fn run(args: &[&str]) -> Result<()> {
             Ok(())
         }
         ["enable-patch"] => enable(&plan, &assets),
-        [action @ ("reconcile" | "capture-reference")] => {
+        [action @ ("reconcile" | "capture-reference" | "capture-stdin")] => {
             require!(
                 tool("systemctl")
                     .args(["is-active", "--quiet", "host-bootstrap.service"])
@@ -694,13 +694,16 @@ pub(super) fn run(args: &[&str]) -> Result<()> {
                 let (scope, grant) = authorize(&plan, fs::read_to_string(sig)?)?;
                 (scope, grant, None)
             };
-            reconcile(
-                &plan,
-                scope,
-                &grant,
-                *action == "capture-reference",
-                adopted,
-            )
+            let permit = match *action {
+                "capture-stdin" => {
+                    Some(provision::bytes(std::io::stdin()).map_err(|_| "invalid capture permit")?)
+                }
+                "capture-reference" => Some(read(Path::new(
+                    "/etc/infrastructure/reference-backup.json",
+                ))?),
+                _ => None,
+            };
+            reconcile(&plan, scope, &grant, permit.as_deref(), adopted)
         }
         _ => Err("expected install, adopt, enable-patch, reconcile or capture-reference".into()),
     }

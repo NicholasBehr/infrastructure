@@ -121,8 +121,8 @@ This checks the release without booting or modifying disk partitions.
 (
   set -eu
   umask 077
-  binary=6c2a62adaed6da3a201aae6c7ea617c0e02c228f6d4537c2d51a4f7b71c6465d
-  pin=b5dc0b4e0a60971e866a0bf0968cc5f23343176c43c4a5fbcac825343f2e9d57
+  binary=d25eeea60af6ca364811b551ea778c1af38962ff342a25008f5c8faf7fee183a
+  pin=5c3d35205b9f3208efcb220b83c2cc6ed6a5d51c119d2dce6e181c6a547897c2
   test ! -e infra-install && test ! -L infra-install || exit 1
   test "${#binary}" = 64
   case "$binary" in *[!0-9a-f]*) exit 1 ;; esac

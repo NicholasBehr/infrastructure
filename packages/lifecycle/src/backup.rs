@@ -855,7 +855,7 @@ pub(super) fn verify_writer(scope: &Scope, expected: &str) -> Result<()> {
 // Only the paired, offline test deployment can enter here. The caller holds
 // the deployment and instance guards through capture, verification and resume.
 #[cfg(feature = "reference-test")]
-pub(super) fn reference_capture(scope: &Scope, release: &Release) -> Result<()> {
+pub(super) fn reference_capture(scope: &Scope, release: &Release, raw: &[u8]) -> Result<()> {
     let etc = root().join("etc/infrastructure");
     require!(
         !etc.join("reference-schedule.json").try_exists()?,
@@ -873,7 +873,7 @@ pub(super) fn reference_capture(scope: &Scope, release: &Release) -> Result<()> 
         account: String,
         prefix: String,
     }
-    let signed = serde_json::from_slice(&read(&etc.join("reference-backup.json"))?)?;
+    let signed = serde_json::from_slice(raw)?;
     let permit: Permit = provision::verify(
         &signed,
         "infrastructure-test-reference-backup-v1",
@@ -1023,6 +1023,6 @@ fn capture_reference_locked(
         save_window(scope, slot, &point, &digest)?;
     }
     finish(&pending)?;
-    println!("Verified isolated recovery point {point}");
+    println!("Verified isolated recovery point {point} manifest {digest}");
     Ok(())
 }

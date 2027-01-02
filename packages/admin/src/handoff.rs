@@ -369,6 +369,29 @@ pub fn run(root: &Path, cfg: &Config, args: &[&str]) -> Result<()> {
             )?;
             println!("{}", serde_json::to_string(&signed)?);
         }
+        ("stream-recovery", [proof, dir, probe]) => {
+            let signed: Signed = decode(&read(proof)?)?;
+            let m: Value = verify(&signed, "infrastructure-test-recovery-v1", &cfg.signer)?;
+            check!(
+                hash(probe)
+                    && claim.manifest == digest(signed.body.as_bytes())
+                    && claim.retired == m["binding"]["writer_sha256"]
+                    && m["scope"]["deployment"] == r.deployment
+                    && m["scope"]["repository_id"] == r.repository
+                    && read(Path::new(dir).join("recovery.json"))? == signed.body.as_bytes(),
+                "unexpected recovery source"
+            );
+            let grant = remote::authorize(
+                cfg,
+                &r.host,
+                &r.installation,
+                &r.repository,
+                &r.writer,
+                &claim.manifest,
+                probe,
+            )?;
+            remote::send(grant, signed, Path::new(dir))?;
+        }
         ("authorize-adoption", [proof, uuid, guid, probe]) => {
             let signed: Signed = decode(&read(proof)?)?;
             let m: Value = verify(&signed, "infrastructure-test-recovery-v1", &cfg.signer)?;

@@ -931,3 +931,71 @@ service invocation to end. Preserve the deployment's current.json, both
 images, shutdown snapshot, placement record and current volume. Inspect the
 recorded phase, actual fingerprint, guest state and volume GUID before choosing
 a recovery action. No automatic rollback, deletion or replay is authorized.
+
+## Remote reference recovery
+
+Only new Incus test images containing [the socket](systems/remote.nix)
+support this path. The original provisioning socket still handles only
+writer pairing. Verify both sockets with the paired admin account and
+use a strict, previously verified SSH destination. No general sudo or
+Incus group membership is needed. A host with only the original socket
+needs a new system installation or a trusted out-of-band upgrade.
+
+For a new deployment without existing data, the signed first-install
+intent described above can be piped to `infra remote-request install`
+over SSH. The installed controller retrieves the pinned reference image.
+Never use that operation to recover an existing deployment.
+
+For replacement, recover and independently verify the exact 1.0.1
+reference point locally, including the witness signature and journal
+digest. Revoke the old writer, fence its host, and complete the imported
+handoff to obtain the current receipt. Do not grant provider access yet.
+Use a private directory on the Mac. Set HOST to the paired target and
+PROBE to the independently recorded SHA-256 of the original guest's
+reference token. This is distinct from the Borg repository probe.
+
+```sh
+set -eo pipefail
+umask 077
+ssh -T -o StrictHostKeyChecking=yes "admin@$HOST" \
+  'systemctl is-active infra-provision.socket && systemctl is-active infra-remote.socket'
+infra stream-recovery state receipt.json point.json recovered "$PROBE" |
+  ssh -T -o StrictHostKeyChecking=yes "admin@$HOST" 'infra remote-request restore'
+```
+
+The stream contains plaintext synthetic recovery data. Never print, log
+or retain it. The signed grant binds the installation, writer, repository,
+host, manifest and probe. The receiver accepts exactly three length-prefixed
+members in fixed order, checks their digests against the signed manifest,
+and uses the same quarantine and reconstruction checks as local recovery.
+The host starts the networkless guest with autostart disabled. Check for
+`remote-ok`, the expected manifest and probe, and fresh UUID and persist
+GUID. Keep the GUID as a decimal string to avoid floating point rounding.
+Supply the returned UUID and GUID in the next command.
+
+```sh
+infra authorize-adoption state receipt.json point.json "$UUID" "$GUID" "$PROBE" > adopt.json
+ssh -T -o StrictHostKeyChecking=yes "admin@$HOST" 'infra remote-request adopt' < adopt.json
+ssh -T -o StrictHostKeyChecking=yes "admin@$HOST" 'systemctl is-active infra-reconcile.timer'
+```
+
+Adoption validates the actual local identities, health and persisted
+probe before installing the reconciliation timer. Confirm the timer
+after a normal reboot. A disconnected session or a missing acknowledgement
+is an unknown outcome. Inspect the host before retrying. A partially
+published guest stays isolated. There is no remote cleanup or shell action.
+
+For a separately authorized bounded capture only, grant the replacement
+writer using the exact provider baseline and confirm the remaining quota.
+Pipe the signed one-shot permit to the paired host. Preserve the returned
+point and digest independently. Revoke and verify the writer even after
+an interrupted capture, then check both generations independently.
+
+```sh
+infra backup-permit state receipt.json adopt.json "$PREFIX" |
+  ssh -T -o StrictHostKeyChecking=yes "admin@$HOST" 'infra remote-request capture'
+```
+
+The receiver passes the permit on stdin. It does not install a standing
+provider grant or enable recurring hosted transfers. Scheduled captures
+remain confined to the local fixture.

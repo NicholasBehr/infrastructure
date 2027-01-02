@@ -201,6 +201,8 @@ fn enrollment(host: &str, server: &str, access: Access) -> Result<()> {
             if !Command::new("tailscale")
                 .args([
                     "up",
+                    "--qr",
+                    "--qr-format=small",
                     "--advertise-tags=tag:infra-test-host",
                     "--timeout=5m",
                     "--accept-dns=false",

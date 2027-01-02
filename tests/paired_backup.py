@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -15,7 +16,6 @@ INSIDE = f"incus exec local:{ID} --project test -T -- /run/current-system/sw/bin
 REPO = Path("provider/deployments") / ID / "repository"
 BASE = "/var/lib/infrastructure-lifecycle"
 JOURNALS = "/var/lib/incus-backup/journals"
-PERMIT = "/etc/infrastructure/reference-backup.json"
 
 
 def setup(vm, controller):
@@ -48,7 +48,7 @@ def permit(vm, escrow, key, account="fixture", prefix=""):
         signature = vm.guest("ssh-keygen -Y sign -q -n infrastructure-test-reference-backup-v1 -f /root/signer",
                          input=body.encode()).decode()
     Path("permit").write_text(json.dumps(dict(body=body, signature=signature)))
-    vm.push("permit", PERMIT)
+    vm.push("permit", "/root/permit")
 
 
 def local_capture(vm, escrow, admin, wrapper, *, schedule=None):
@@ -80,7 +80,13 @@ UsePAM no
 
     if schedule is None:
         permit(vm, escrow, Path("server.pub").read_text())
-        relay(BASE+"/controller")
+        vm.guest("""cat >/run/controller <<'EOF'
+#!/run/current-system/sw/bin/bash
+exec /run/current-system/sw/bin/runuser -u admin -- /run/current-system/sw/bin/infra remote-request capture </root/permit
+EOF
+        chmod 700 /run/controller""")
+        relay("/run/controller")
+        vm.guest("if /run/controller; then exit 1; fi")
         return
 
     # Dispatch the installed oneshot while the loopback provider is listening.
@@ -158,35 +164,12 @@ def recover(source, iso, plan, admin, proof, receipt, controller, wrapper):
     sig = run("ssh-keygen", "-Y", "sign", "-q", "-n", "infrastructure-test-recovery-v1",
               "-f", "witness", input=raw)
     Path("proof").write_text(json.dumps(dict(body=raw.decode(), signature=sig.decode())))
-    with tarfile.open("pair.tar", "w") as pair:
-        pair.add("good")
-        pair.add("proof")
     with VM(source).create(iso) as target:
         target.install(dict(plan,id="peer",hostname="recovery-peer"))
         assert target.uuid != source.uuid
         target.tools(admin)
-        target.push("pair.tar", "/root/pair.tar")
         target.push("witness.pub", "/root/witness.pub")
-        target.guest("""cd /root
-        tar xf pair.tar
-        zfs create -o canmount=off -o mountpoint=none system/host/recovery""")
-        repository = receipt["scope"]["repository_id"]
-        pin = receipt["manifest_sha256"]
-        command=f"{cli} restore-reference witness.pub proof {pin} {repository} reconstruct-reference good peer {image}"
-        for option in ("", "--from-host wrong"):
-            target.guest(f"cd /root; if {command} {option}; then exit 1; fi")
-        target.guest(f"""cd /root
-        test "$(zfs list -Hr -o name system/host/recovery)" = system/host/recovery
-        {command} --from-host vm
-        incus start local:{ID} --project test""")
-        target.wait(INSIDE + "systemctl is-active reference.service")
-        target.guest(INSIDE + "reference-check verify persist", input=probe)
-        target.guest(INSIDE + "test ! -e /persist/after-capture")
-        assert target.guest(INSIDE + "sha256sum /persist/kept", read_only=True) == checksum
-        print("fresh host recovered the pinned root, 4 GiB persist-only layout and exact pre-loss data", flush=True)
-
-        if wrapper is not None:
-            adopt(target, admin, controller, wrapper, proof, receipt)
+        adopt(target, admin, controller, wrapper, proof, receipt)
 
 
 def sign(body, namespace):
@@ -209,16 +192,47 @@ def adopt(vm, admin, controller, wrapper, proof, receipt):
     cut -d' ' -f1,2 witness.pub >/etc/infrastructure/backup-admin.pub
     mkdir -p -m700 {writers}
     {cli} direct-init {writers} peer {ID} witness.pub
-    mv good recovered""")
+    test "$(stat -c %U:%a /run/infra-remote.sock)" = admin:600""")
     peer = json.loads(vm.guest(f"cat {writers}/{ID}/peer", read_only=True))
     fields = {f["label"]:f["value"] for f in json.loads(escrow)["fields"]}
     delivery = dict(peer=peer, repository=fields["repository"], locator=f"deployments/{ID}/repository",
                     passphrase=fields["passphrase"], assignment=dict(service="reference", protected=["persist"]))
     vm.guest(f"{cli} direct-accept {writers}/{ID}", input=signed(delivery, "infrastructure-test-direct-v1"))
-    vm.guest("umask 077; cat >/root/probe", input=probe)
+    pin = vm.guest("sha256sum /var/lib/host-provision/keys/reader.pub", read_only=True).split()[0].decode()
+    binding = dict(host="peer", installation=pin, repository=fields["repository"],
+                   writer=hashlib.sha256(peer["writer"].encode()).hexdigest(),
+                   manifest=receipt["manifest_sha256"], probe=hashlib.sha256(probe).hexdigest())
+
+    def header(**changes):
+        grant = json.loads(signed(dict(binding, **changes), "infrastructure-test-reconstruct-v1"))
+        return json.dumps(dict(Restore=dict(grant=grant, proof=json.loads(Path("proof").read_bytes())))).encode()+b"\n"
+
+    cmd = "runuser -u admin -- /run/current-system/sw/bin/infra remote-request restore"
+    for bad in (header(installation="0"*64), header(writer="0"*64), header()+b"short"):
+        vm.guest(f"if {cmd}; then exit 1; fi; test ! -e /var/lib/infrastructure-remote/recovered", input=bad)
+    with open("transfer", "wb") as wire:
+        wire.write(header())
+        for name in ("image", "image.root", "persist.zfs"):
+            path = Path("good", name)
+            wire.write(path.stat().st_size.to_bytes(8, "big"))
+            with path.open("rb") as file:
+                shutil.copyfileobj(file, wire)
+    vm.push("transfer", "/root/transfer")
+    try:
+        reply = vm.guest(f"{cmd} </root/transfer", timeout=480)
+    except subprocess.CalledProcessError:
+        print(vm.guest("journalctl -b -u 'infra-remote@*' --no-pager | tail -30", read_only=True).decode())
+        raise
+    assert reply.endswith(b"remote-ok\n")
+    result = json.loads(reply.splitlines()[-2])
     row, = json.loads(vm.guest("incus list local: --project test --format json", read_only=True))
     guid = int(vm.guest(f"zfs get -Hp -o value guid system/incus/fast/custom/test_{ID}-persist", read_only=True))
-    pin = vm.guest("sha256sum /var/lib/host-provision/keys/reader.pub", read_only=True).split()[0].decode()
+    assert result == dict(uuid=row["expanded_config"]["volatile.uuid"], persist_guid=guid,
+                          manifest=binding["manifest"], probe=binding["probe"])
+    vm.guest(INSIDE + "reference-check verify persist", input=probe)
+    vm.guest(INSIDE + "test ! -e /persist/after-capture")
+    assert vm.guest(INSIDE + "sha256sum /persist/kept", read_only=True) == checksum
+    print("remote recovery passed through admin socket, verified exact pre-loss data", flush=True)
     grant = dict(host="peer", installation=pin, deployment=ID, repository=fields["repository"],
                  uuid=row["expanded_config"]["volatile.uuid"], persist_guid=guid,
                  image=receipt["release"]["image"], manifest=receipt["manifest_sha256"],
@@ -226,7 +240,7 @@ def adopt(vm, admin, controller, wrapper, proof, receipt):
     old = receipt["binding"]["writer_sha256"]
     assert old != grant["writer"] and grant["uuid"] != receipt["instance_id"]
     ns = "infrastructure-test-reference-adopt-v1"
-    cmd = f"{controller}/bin/lifecycle adopt"
+    cmd = "runuser -u admin -- /run/current-system/sw/bin/infra remote-request adopt"
     for change in (dict(writer=old), dict(persist_guid=guid+1), dict(probe="0"*64)):
         vm.guest(f"""cd /root
         if {cmd}; then exit 1; fi

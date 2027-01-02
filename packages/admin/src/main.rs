@@ -37,6 +37,7 @@ mod direct;
 mod escrow;
 mod handoff;
 mod receive;
+mod remote;
 #[cfg(feature = "legacy-fixture")]
 mod replacement;
 mod storage;
@@ -497,6 +498,8 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     let (root, plans) = match words.as_slice() {
+        ["remote-request", action] => return remote::request(action),
+        ["remote-worker", controller] => return remote::worker(controller),
         ["storage-access", root] | ["import-escrow", root, _, _, _, _] => {
             (fs::canonicalize(root)?, "")
         }
@@ -587,7 +590,13 @@ fn main() -> Result<()> {
     }
     if matches!(
         words.first(),
-        Some(&"authorize-adoption" | &"writer-policy" | &"backup-permit" | &"writer-access")
+        Some(
+            &"stream-recovery"
+                | &"authorize-adoption"
+                | &"writer-policy"
+                | &"backup-permit"
+                | &"writer-access"
+        )
     ) {
         return handoff::run(&root, &cfg, &words);
     }

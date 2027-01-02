@@ -150,7 +150,6 @@ def placement(vm, controller, receipt, candidate, capture=None):
     manifest = ROOT / "packages/lifecycle/src/reference.json"
     plan = json.loads(manifest.read_bytes())
     assert image["incusFingerprint"] == plan["release"]["image"]
-    vm.push(controller / "bin/lifecycle", "/root/controller")
     vm.push(manifest, "/root/plan")
     for name in ("metadata.tar.xz", "rootfs.tar.xz"):
         vm.push(Path(image["artifact"]) / name, "/root/" + name)
@@ -159,15 +158,16 @@ def placement(vm, controller, receipt, candidate, capture=None):
     intent = json.dumps(["vm", pin, receipt["repository"], receipt["writer"]], separators=(",", ":"))[:-1] + "," + manifest.read_text() + "]"
     Path("intent").write_bytes(intent.encode())
     vm.push("intent", "/root/intent")
-    vm.guest("chmod 700 /root/controller")
     vm.guest("""cd /root
     ssh-keygen -Y sign -f wrong -n infrastructure-test-first-install-v1 < intent > bad
-    if ./controller install < bad; then exit 1; fi
+    if runuser -u admin -- /run/current-system/sw/bin/infra remote-request install < bad; then exit 1; fi
     test ! -e /var/lib/infrastructure-lifecycle/controller
     ssh-keygen -Y sign -f signer -n infrastructure-test-first-install-v1 < intent > sig
     cp metadata.tar.xz original
     echo damaged >metadata.tar.xz
-    ./controller install < sig
+    # Stand in for the public mirror inside this networkless VM.
+    cp metadata.tar.xz rootfs.tar.xz /var/lib/infrastructure-remote/
+    runuser -u admin -- /run/current-system/sw/bin/infra remote-request install < sig
     """)
     base = "/var/lib/infrastructure-lifecycle"
     record = base + "/reference-01/placement/identity.json"

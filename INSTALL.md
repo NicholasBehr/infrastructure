@@ -129,7 +129,12 @@ Tagged device keys can outlive the test.
 
 With the reviewed policy in place, run
 `host-bootstrap login-ssh DEPLOYMENT_ID` at that console. Approve the
-displayed URL privately in the intended account. This opts in to
+login privately in the intended account. New installer builds request a
+compact QR code alongside the login URL on the attached console. Scan
+it with a trusted device and check the destination before approving.
+Keep both the code and the URL out of screenshots and logs. No auth
+key is needed in cloud-init. The separate signer comparison still applies.
+This opts in to
 Tailscale SSH on the installed node. It does not enable public OpenSSH.
 The client checks the control URL, hostname, running state, SSH preference
 and node ID. It requires exactly the test tag before enabling SSH and

@@ -1,5 +1,6 @@
 { lib, config, ... }:
 {
+  imports = [ ./remote.nix ];
   # The operator installs this controller only on disposable test hosts.
   systemd.timers.infra-reconcile = {
     wantedBy = [ "timers.target" ];

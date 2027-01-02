@@ -78,9 +78,12 @@ def qualify(vm, bundle, plan, launcher, unattended=False):
         test "$(id -Gn admin)" = users
         test ! -e /var/lib/host-bootstrap/node
         test ! -e /etc/infrastructure/backup-admin.pub
+        test "$(stat -c %U:%a /run/infra-remote.sock)" = admin:600
+        if echo bad | runuser -u admin -- /run/current-system/sw/bin/infra remote-request install; then exit 1; fi
+        test ! -e /var/lib/infrastructure-lifecycle/controller
         test ! -e /run/plan.json
         if systemctl is-active getty@tty1.service sshd.service; then exit 1; fi
-        for unit in host-bootstrap provision-identity infra-provision.socket host-enrollment; do systemctl is-active "$unit"; done
+        for unit in host-bootstrap provision-identity infra-provision.socket infra-remote.socket host-enrollment; do systemctl is-active "$unit"; done
         pid=$(systemctl show -p MainPID --value host-enrollment.service)
         test "$(readlink /proc/$pid/fd/0)" = /dev/tty1
         test "$(systemctl show -p NRestarts --value host-enrollment.service)" = 0

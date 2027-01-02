@@ -5,6 +5,39 @@ machine tests below used the restricted Incus test project, isolated machines
 and synthetic data. Only explicitly authorized Storage Box exercises used
 hosted backup storage. No production secrets were used.
 
+## Remote reference recovery
+
+Two sequential disposable test VMs passed the paired scenario with
+synthetic keys, a local SSH Borg provider and a networkless guest. The
+host exposed a separate local socket to the unprivileged admin. Test
+setup supplied an offline image mirror and paired writer fixtures.
+The initial install request rejected an untrusted signer and reconciliation
+rejected a damaged image. The signed install, patch and subsequent
+single-use capture passed. The source was removed before replacement.
+
+The replacement refused an incorrect installation pin, mismatched writer
+and truncated payload. The admin socket accepted the signed point,
+reconstructed the exact archived image and persist stream and returned
+the observed UUID and GUID. The probe and pre-capture data matched.
+Post-capture data was absent. Signed adoption refused a stale writer,
+wrong GUID, wrong probe and replay. Reboot preserved reconciliation.
+Two scheduled windows captured distinct points with duplicate suppression.
+Independent extraction verified all three generations. Cleanup verified
+both VMs and ISO volumes absent.
+
+One earlier run lost the lab connection during restart. A second found
+an incomplete PATH in the synthetic capture wrapper. Both cleaned up
+before the successful run. The wrapper now uses an absolute executable.
+The lab exercises the recovery socket as admin with a local transport.
+The Mac sender and enrollment are tested separately. Live QR scanning,
+Tailscale transport of the full recovery stream and hosted backup through
+this socket remain unqualified.
+
+The same build passed both manual and unattended takeover. A lost ISO
+import acknowledgement was resolved by checking operations and removing
+the detached test ISO before using a fresh VM. Both runs cleaned up.
+The unattended path rejected a request before signer enrollment.
+
 ## Unattended test installation
 
 A fresh Debian cloud VM downloaded the earlier manual Incus release
@@ -24,9 +57,13 @@ A second VM passed manual confirmation, cancellation, tamper refusal,
 password setup and disk boot. Both VMs and their ISO volumes were removed.
 
 The cloud-config wiring test substitutes a local launcher and hostname.
-The VM test exercises the actual launcher with an offline mirror. Neither
-proves cloud-init delivery on a live provider, interactive Tailscale login
-from the new console, or signer pairing through that console.
+The VM test exercises the actual launcher with an offline mirror. The subsequent live
+cloud-init rehearsal on a disposable Debian VM reached the restricted
+console with root locked. The operator approved Tailscale, compared the
+administrator fingerprint, paired and logged in as unprivileged admin.
+The provisioning socket was active with no failed units. Dual-stack
+connectivity, direct IPv6 Tailscale transport, zram and disk swap passed.
+This rehearsal predates QR display and the remote recovery socket.
 
 ## Anonymous Incus installer retrieval
 

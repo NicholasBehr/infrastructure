@@ -7,7 +7,7 @@ runcmd:
     umask 077
     host=REPLACE_TEST_HOSTNAME
     binary=d25eeea60af6ca364811b551ea778c1af38962ff342a25008f5c8faf7fee183a
-    pin=6911447c18e20e54fdafd1f86dfd640413a0c1b058622d3e08606f230a0605d0
+    pin=5c3d35205b9f3208efcb220b83c2cc6ed6a5d51c119d2dce6e181c6a547897c2
     case "$host" in ""|*[!a-z0-9-]*) exit 1 ;; esac
     test "$(hostname -s)" = "$host"
     for hash in "$binary" "$pin"; do

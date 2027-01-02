@@ -269,6 +269,20 @@ with tempfile.TemporaryDirectory() as tmp:
         assert body["installation"] == handoff[8]
         assert body["writer"] == receipt["writer"] and body["persist_guid"] == int(adopt[-2])
         assert body["manifest"] == hashlib.sha256(Path("recovered/recovery.json").read_bytes()).hexdigest()
+        stream = ["infra","stream-recovery","import-state","replacement.json","old-point","recovered",adopt[-1]]
+        raw = subprocess.check_output(stream)
+        header, payload = raw.split(b"\n", 1)
+        request = json.loads(header)["Restore"]
+        assert request["proof"] == json.loads(witnessed)
+        target = json.loads(request["grant"]["body"])
+        assert target["installation"] == receipt["installation"] and target["writer"] == receipt["writer"]
+        assert target["manifest"] == body["manifest"] and target["probe"] == adopt[-1]
+        for part in ("image","image.root","persist.zfs"):
+            data = (Path("recovered")/part).read_bytes()
+            assert payload.startswith(len(data).to_bytes(8,"big")+data)
+            payload = payload[8+len(data):]
+        assert not payload and record["passphrase"].encode() not in raw
+        run(*stream[:-1],"invalid",fail=True)
         run(*adopt[:-2],"0",adopt[-1],fail=True)
         Path("replacement.json").write_text(json.dumps(dict(receipt,host="changed")))
         run(*adopt,fail=True)

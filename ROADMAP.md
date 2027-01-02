@@ -12,10 +12,10 @@ to the original repository. Preserve both recovery points, escrow and
 independent journal evidence.
 
 [Anonymous retrieval](ACCEPTANCE.md#anonymous-incus-installer-retrieval)
-and manual installation passed on a cloud VM. Next, qualify
-[unattended cloud-init installation](INSTALL.md#unattended-disposable-vm)
-on a fresh disposable VM. Verify the restricted console, browser approval,
-SSH access and administrator pairing. The [local harness](HARNESS.md) continues to
+and [unattended cloud-init installation](INSTALL.md#unattended-disposable-vm)
+passed on disposable cloud VMs. Next, qualify QR login and
+[remote recovery](ADMIN.md#remote-reference-recovery) on the updated
+test system. The [local harness](HARNESS.md) continues to
 exercise both roles without publishing.
 
 Before another live replacement, preserve the [ownership checkpoint](ADMIN.md#recover-an-imported-deployment-after-losing-the-mac)
@@ -409,3 +409,12 @@ test project. Exercise allowed status reads and denied mutations, exec,
 console, file access and sensitive configuration reads on a disposable VM.
 Keep operator and agent identities separate. Defer a custom status service
 unless a concrete monitoring need remains.
+
+## Installed host access
+
+Target locked interactive root login for both installation modes after
+qualifying rescue, recovery diagnostics and signed maintenance operations.
+Keep the privileged service identities needed by systemd, Incus and ZFS.
+Test the effective Tailscale SSH policy independently from the password
+lock. Inventory hypervisor agent access separately. The manual installer
+still sets a local root password for existing test procedures.
