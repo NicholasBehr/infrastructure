@@ -18,6 +18,24 @@ passed. This used no Cachix delivery or live release publisher. An earlier
 run lost the lab connection during an interface check and cleaned up.
 Only read-only observations gained connection retries.
 
+## Successive replacements from one retained point
+
+A third disposable cloud installation booted with the discovered uplink,
+disk and IPv6 configuration. The operator paired its new installation,
+verified an empty project and healthy ZFS pool, and reconstructed the
+original reference release from the Mac's encrypted cold copy with a
+fresh agent signature. The guest had no NIC or profiles, autostart was
+disabled, and the offline check and original token digest matched.
+This qualifies reconstruction through offline health only.
+
+The local admin contract reproduced the earlier three-field reservation
+without an acknowledgement. It rejected a wrong previous host and key,
+retried an explicitly authorized replacement, retired a further writer,
+and rejected old receipts, stale adoption proofs and writer reuse.
+The escrow item and repository identity were unchanged. Provider changes
+in this test used the synthetic SFTP fixture. Live successive provisioning,
+adoption, reboot and the next offsite capture remain open.
+
 ## Administrative handoff qualification
 
 The offline admin contract exercised an agent-signed recovery witness from

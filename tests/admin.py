@@ -276,8 +276,46 @@ with tempfile.TemporaryDirectory() as tmp:
     assert record["passphrase"] not in result
     assert not Path("import-state/deployments/archive").exists()
     assert Path("vault.json").read_text() == imported
-    run(*destination("conflicting"), fail=True)
+    other = destination("conflicting")
+    run(*other, fail=True)
     assert not Path("conflicting/archive/binding").exists()
+    # Reproduce the original imported handoff with no local delivery receipt.
+    directory = Path("import-state/import-archive")
+    active = directory/"handoff"
+    original = json.loads(active.read_text())
+    legacy = {k:original[k] for k in ("peer","manifest","retired")}
+    active.write_text(json.dumps(legacy,separators=(",",":")))
+    (directory/"acknowledged").unlink()
+    def supersede(host, key):
+        return ["--supersede-revoked",host,key]
+    run(*other,*supersede("wrong",receipt["public_key"]),fail=True)
+    run(*other,*supersede("peer",record["writer_public"]),fail=True)
+    assert json.loads(active.read_text()) == legacy
+    assert not Path("conflicting/archive/binding").exists()
+    switch = other + supersede("peer",receipt["public_key"])
+    with agent():
+        run("ssh-add","signer")
+        result2 = run(*["@1password" if x=="signer" else x for x in switch])
+    assert result2 == run(*switch)
+    second = json.loads(result2)
+    assert second["repository"] == receipt["repository"] and second["item"] == receipt["item"]
+    assert json.loads(active.read_text())["history"] == [dict(legacy,writer=receipt["writer"])]
+    run(*handoff,*supersede("peer",second["public_key"]),fail=True)
+    Path("replacement.json").write_text(result)
+    run(*policy,"grant",prefix,"original","original",fail=True)
+    Path("replacement.json").write_text(result2)
+    run(*policy,"grant",prefix,"original","original")
+    with agent():
+        run("ssh-add","signer")
+        run(*adopt)
+    third = destination("third")
+    run(*third,*supersede("peer",receipt["public_key"]),fail=True)
+    current_receipt = run(*third,*supersede("peer",second["public_key"]))
+    assert len(json.loads(active.read_text())["history"]) == 2
+    run(*switch,fail=True)
+    run(*policy,"grant",prefix,"original","original",fail=True)
+    assert Path("vault.json").read_text() == imported
+    print("legacy reservation, repeated handoff, retired writer and stale receipt rejection passed")
     Path("vault.json").unlink()
     run(*migrate, fail=True)
     assert not Path("vault.json").exists()
@@ -341,6 +379,10 @@ with tempfile.TemporaryDirectory() as tmp:
     Path("adoption").write_text(json.dumps(signed))
     with agent():
         run("ssh-add","signer")
+        run("infra","backup-permit","import-state","replacement.json","adoption",prefix,fail=True)
+        Path("replacement.json").write_text(current_receipt)
+        run("infra","backup-permit","import-state","replacement.json","adoption",prefix,fail=True)
+        Path("adoption").write_text(run(*adopt))
         permit = json.loads(run("infra","backup-permit","import-state","replacement.json","adoption",prefix))
         assert json.loads(permit["body"])["account"] == "u123456"
     remote=Path("fixture-authorized").absolute()
@@ -353,7 +395,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert remote.read_bytes()==original
     run(*access,"grant",*options)
     installed=remote.read_bytes()
-    assert installed.startswith(original) and receipt["public_key"].encode() in installed
+    assert installed.startswith(original) and json.loads(current_receipt)["public_key"].encode() in installed
     run(*access,"grant",*options)
     assert remote.read_bytes()==installed
     remote.write_bytes(installed+b"# drift\n")

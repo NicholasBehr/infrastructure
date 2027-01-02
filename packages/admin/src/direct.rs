@@ -158,6 +158,10 @@ pub fn send(
     pin: &str,
     options: &[&str],
 ) -> Result<()> {
+    let (options, previous) = match options {
+        [args @ .., "--supersede-revoked", host, writer] => (args, Some((*host, *writer))),
+        _ => (options, None),
+    };
     let (replace, imported) = match options {
         [] => (None, None),
         ["--replace-revoked", old] if !matches!(via, Via::Local(_)) => (Some(*old), None),
@@ -178,6 +182,10 @@ pub fn send(
     if key == agent::SELECTOR && !matches!(via, Via::Ssh) {
         agent::prove(&cfg.signer)?;
     }
+    check!(
+        previous.is_none() || imported.is_some(),
+        "imported handoff required"
+    );
     let mut policy = Policy::load(root)?;
     check!(
         (replace.is_some() || !policy.revoked(id))
@@ -209,6 +217,7 @@ pub fn send(
     let mut initial = None;
     let parent = root.join("deployments");
     let path = parent.join(id);
+    let mut receipt_name = None;
     let (item, r) = if let Some((old, proof, repo)) = imported {
         let dir = root.join(format!("import-{id}"));
         let next = digest(peer.writer.as_bytes());
@@ -226,14 +235,14 @@ pub fn send(
         let (item, r) = escrow::load(&dir, vault, id, None)?;
         check!(&r.assignment == assignment, "escrow binding changed");
         let manifest = borg::handoff(&r, &cfg.signer, old, proof, repo, host)?;
-        // Reserve before sending the passphrase. A lost reply must not permit
-        // a second destination to obtain the same credentials.
-        let claim = encode(&json!({"manifest":manifest,"peer":pin,"retired":old}))?;
-        let file = dir.join("handoff");
-        if !file.try_exists()? {
-            atomic(&dir, "handoff", &claim)?;
-        }
-        check!(read(file)? == claim, "conflicting imported handoff");
+        receipt_name = Some(handoff::reserve(
+            &dir,
+            &peer,
+            installation,
+            manifest,
+            old,
+            previous,
+        )?);
         (item, r)
     } else {
         if let Some(old) = replace {
@@ -324,14 +333,14 @@ pub fn send(
     };
     let ack: String = verify(&decode(&reply)?, ACK, &d.peer.writer)?;
     check!(ack == digest(&encode(&d)?), "delivery mismatch");
-    if imported.is_some() {
+    if let Some(receipt_name) = receipt_name {
         let receipt = encode(
             &json!({"host":host,"deployment":id,"repository":r.repository,"writer":digest(d.peer.writer.as_bytes()),"public_key":d.peer.writer,"item":item,"provider_grant":"external","installation":installation}),
         )?;
         let dir = root.join(format!("import-{id}"));
-        let path = dir.join("acknowledged");
+        let path = dir.join(&receipt_name);
         if !path.try_exists()? {
-            atomic(&dir, "acknowledged", &receipt)?;
+            atomic(&dir, &receipt_name, &receipt)?;
         }
         check!(read(path)? == receipt, "changed delivery receipt");
         println!("{}", std::str::from_utf8(&receipt)?);

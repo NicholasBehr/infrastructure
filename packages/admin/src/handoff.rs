@@ -16,8 +16,123 @@ fn hash(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+// The first imported reservation predates delivery receipts. Its peer
+// digest still commits to the administrator, host, deployment and writer.
+record!(Retirement {
+    peer: String,
+    writer: String,
+    manifest: String,
+    retired: String
+});
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Claim {
+    manifest: String,
+    peer: String,
+    retired: String,
+    #[serde(default)]
+    history: Vec<Retirement>,
+    #[serde(default)]
+    installation: Option<String>,
+}
+
+impl Claim {
+    fn receipt_name(&self) -> String {
+        if self.history.is_empty() {
+            "acknowledged".into()
+        } else {
+            format!("acknowledged-{}", self.peer)
+        }
+    }
+}
+
+pub fn reserve(
+    dir: &Path,
+    peer: &provision::Peer,
+    installation: &str,
+    manifest: String,
+    source: &str,
+    previous: Option<(&str, &str)>,
+) -> Result<String> {
+    let pin = digest(&encode(peer)?);
+    let next = digest(peer.writer.as_bytes());
+    let path = dir.join("handoff");
+    let mut claim = Claim {
+        manifest,
+        peer: pin,
+        retired: source.into(),
+        history: Vec::new(),
+        installation: Some(installation.into()),
+    };
+    let prior = previous
+        .map(|(host, writer)| -> Result<_> {
+            check!(
+                name(host) && public(writer)? == writer,
+                "invalid previous peer"
+            );
+            let old = provision::Peer {
+                host: host.into(),
+                deployment: peer.deployment.clone(),
+                admin: peer.admin.clone(),
+                writer: writer.into(),
+            };
+            Ok((digest(&encode(&old)?), digest(writer.as_bytes())))
+        })
+        .transpose()?;
+    if path.try_exists()? {
+        let mut active: Claim = decode(&read(path)?)?;
+        check!(
+            hash(&active.peer) && hash(&active.retired) && hash(&active.manifest),
+            "invalid imported reservation"
+        );
+        if active.peer == claim.peer {
+            check!(
+                active.manifest == claim.manifest
+                    && active.retired == source
+                    && active
+                        .installation
+                        .as_deref()
+                        .is_none_or(|p| p == installation)
+                    && prior.as_ref().is_none_or(|(p, w)| active
+                        .history
+                        .last()
+                        .is_some_and(|h| &h.peer == p && &h.writer == w)),
+                "conflicting imported retry"
+            );
+            return Ok(active.receipt_name());
+        }
+        let (pin, writer) = prior.ok_or("conflicting imported handoff")?;
+        check!(
+            pin == active.peer
+                && writer != next
+                && active.retired != next
+                && !active
+                    .history
+                    .iter()
+                    .any(|h| h.writer == next || h.retired == next)
+                && ((active.manifest == claim.manifest && active.retired == source)
+                    || writer == source),
+            "wrong revoked peer, retired writer or unrelated point"
+        );
+        active.history.push(Retirement {
+            peer: active.peer,
+            writer,
+            manifest: active.manifest,
+            retired: active.retired,
+        });
+        claim.history = active.history;
+    } else {
+        check!(prior.is_none(), "missing previous reservation");
+    }
+    // The locked, atomic write both retires the old peer and reserves the
+    // new one before private delivery. Historical receipts stay untouched.
+    atomic(dir, "handoff", &encode(&claim)?)?;
+    Ok(claim.receipt_name())
+}
+
 impl Receipt {
-    fn load(root: &Path, cfg: &Config, path: &str) -> Result<(Self, Value)> {
+    fn load(root: &Path, cfg: &Config, path: &str) -> Result<(Self, Claim)> {
         let r: Self = decode(&read(path)?)?;
         check!(
             cfg.schema == 2
@@ -31,11 +146,16 @@ impl Receipt {
             "invalid replacement receipt"
         );
         let dir = root.join(format!("import-{}", r.deployment));
+        let claim: Claim = decode(&read(dir.join("handoff"))?)?;
         check!(
-            hash(&r.installation) && decode::<Receipt>(&read(dir.join("acknowledged"))?)? == r,
+            hash(&r.installation)
+                && claim
+                    .installation
+                    .as_ref()
+                    .is_none_or(|p| p == &r.installation)
+                && decode::<Receipt>(&read(dir.join(claim.receipt_name()))?)? == r,
             "receipt not acknowledged"
         );
-        let claim: Value = decode(&read(dir.join("handoff"))?)?;
         let peer = provision::Peer {
             host: r.host.clone(),
             deployment: r.deployment.clone(),
@@ -43,8 +163,8 @@ impl Receipt {
             writer: r.public_key.clone(),
         };
         check!(
-            claim["peer"] == digest(&encode(&peer)?)
-                && claim["retired"] != r.writer
+            claim.peer == digest(&encode(&peer)?)
+                && claim.retired != r.writer
                 && read(dir.join("item"))? == r.item.as_bytes(),
             "unreserved replacement peer"
         );
@@ -91,7 +211,7 @@ pub fn run(root: &Path, cfg: &Config, args: &[&str]) -> Result<()> {
                 a["deployment"] == r.deployment
                     && a["host"] == r.host
                     && a["writer"] == r.writer
-                    && a["manifest"] == claim["manifest"]
+                    && a["manifest"] == claim.manifest
                     && a["repository"] == r.repository
                     && prefix
                         .strip_prefix("lab-")
@@ -116,8 +236,8 @@ pub fn run(root: &Path, cfg: &Config, args: &[&str]) -> Result<()> {
             let manifest = digest(signed.body.as_bytes());
             let guid = guid.parse::<u64>()?;
             check!(
-                claim["manifest"] == manifest
-                    && claim["retired"] == m["binding"]["writer_sha256"]
+                claim.manifest == manifest
+                    && claim.retired == m["binding"]["writer_sha256"]
                     && m["scope"]["deployment"] == r.deployment
                     && m["scope"]["repository_id"] == r.repository
                     && m["scope"]["host"] != r.host

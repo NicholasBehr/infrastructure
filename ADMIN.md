@@ -335,9 +335,29 @@ The client verifies it against the signed manifest and checks the exact
 archived bytes, repository key, probe, assignment and replacement peer.
 Before sending the Borg passphrase it reserves that specific peer and
 manifest under `STATE/import-DEPLOYMENT/handoff`. A retry must match them.
-This one-time import path refuses another handoff to a different installation.
-If the acknowledgement is lost, retry with identical inputs. Never remove
-the reservation to work around a mismatch.
+A different installation is refused by default. If the acknowledgement is
+lost, retry with identical inputs. Never remove the reservation to work
+around a mismatch.
+
+For a subsequent replacement, first fence the last destination, remove its
+external grant, drain existing sessions and verify the administrator-only
+baseline. Keep the signed point's capture writer in `--replace-revoked`.
+Append the following arguments to the import command using the immediately
+preceding destination's host ID and canonical public key from its delivery
+output, without a comment.
+
+```sh
+--supersede-revoked PREVIOUS_HOST "ssh-ed25519 PREVIOUS_PUBLIC_KEY"
+```
+
+This is an explicit operator assertion of revocation. It does not contact
+the provider. The client reconstructs the previous peer digest even for an
+older reservation without a saved acknowledgement. It accepts the same
+witnessed recovery point or a point captured by that previous writer.
+It retires the previous peer and reserves the successor in one atomic
+update before private delivery. Each successor has a separate receipt.
+Only the active receipt can authorize adoption, permits or grant edits.
+If the previous key cannot be verified, stop and preserve the ledger.
 
 The signed delivery contains the Borg passphrase needed by the backup runner.
 The Storage Box management key and the administrator signing key remain
