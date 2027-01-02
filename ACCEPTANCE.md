@@ -2,7 +2,7 @@
 
 This document separates demonstrated behavior from rollout requirements. All
 machine tests below used the restricted Incus test project, isolated machines
-and synthetic data. Only the explicitly authorized Storage Box exercise used
+and synthetic data. Only explicitly authorized Storage Box exercises used
 hosted backup storage. No production secrets were used.
 
 ## Numbered release downloads in the rotation rehearsal
@@ -26,15 +26,31 @@ verified an empty project and healthy ZFS pool, and reconstructed the
 original reference release from the Mac's encrypted cold copy with a
 fresh agent signature. The guest had no NIC or profiles, autostart was
 disabled, and the offline check and original token digest matched.
-This qualifies reconstruction through offline health only.
+
+The operator used the admin client at `82b8e72` to supersede the revoked
+writer while keeping the same 1Password item and Borg repository. Signed
+adoption passed. After reboot, the restored container ran without manual
+startup. Two successive offline checks reported the same instance UUID
+and persist filesystem GUID as before reboot. No systemd units had failed.
+
+A separately authorized capture verified a second offsite point. The
+operator revoked the temporary grant and confirmed the downloaded
+authorization file matched the administrator-only baseline byte for byte.
+From one fresh encrypted copy (273 MiB on the Mac), the operator used
+1Password escrow to extract both generations independently. Each manifest
+matched its own host journal. The image metadata and root archives were
+byte-identical across generations. Each persist stream measured 47 KiB.
+
+The original point was boot-tested. The second passed verified extraction
+only. This exercise used an isolated synthetic workload, a manual capture
+and an operator-staged installer. Cumulative network bytes were not metered.
 
 The local admin contract reproduced the earlier three-field reservation
 without an acknowledgement. It rejected a wrong previous host and key,
 retried an explicitly authorized replacement, retired a further writer,
 and rejected old receipts, stale adoption proofs and writer reuse.
 The escrow item and repository identity were unchanged. Provider changes
-in this test used the synthetic SFTP fixture. Live successive provisioning,
-adoption, reboot and the next offsite capture remain open.
+in this local test used the synthetic SFTP fixture.
 
 ## Administrative handoff qualification
 
@@ -44,9 +60,8 @@ separately signed backup permit. A synthetic SFTP process checked the
 staged rename, readback, idempotent grant, revocation and exact restoration
 of the administrator file. Changed authorization bytes, destination and
 peer, unsafe namespace and invalid volume identity were refused. The mock
-uses a local file and no external SSH connection. These new CLI commands
-still need a live operator rehearsal. The previous cloud rehearsal used
-manual steps and does not qualify them.
+uses a local file and no external SSH connection. The subsequent cloud trial above
+exercised signed recovery, adoption, a backup permit and revocation.
 
 ## Console takeover on an occupied disk
 
@@ -101,7 +116,7 @@ replacement received a fresh deployment writer using the same escrow
 and repository. The operator installed the restricted grant, verified the
 authorization file, then restored the original file and confirmed admin
 access before deleting both disposable servers. The offsite point remains.
-Live adoption, reboot and a second capture remain open for a future host.
+The third installation above completed adoption, reboot and a second capture.
 
 ## Deployment escrow and cross-host recovery
 
@@ -122,7 +137,7 @@ the later marker was absent. Both VMs and the temporary ISO were removed.
 
 This run used a local provider and mock vault. The earlier hosted exercise
 below used the previous escrow format. The Mac checks below cover native fields and agent access separately.
-The cloud test above covers recovery. Hosted writer handoff remains open.
+The third cloud installation above also exercised hosted writer replacement.
 
 ## Mac qualification with 1Password CLI 2.44.0
 

@@ -4,23 +4,18 @@ The first development stack contained 12 commits through `bce09b9`.
 See the [acceptance ledger](ACCEPTANCE.md) for evidence and remaining gates. Existing installations retain their
 original release and recovery authority until a separately approved cutover.
 
-## Next qualification session
+## After the cloud recovery rehearsal
 
-The [qualification ledger](ACCEPTANCE.md) records the completed disposable
-trials separately from operator evidence. The prior cloud test ended after
-isolated recovery and removal of the replacement grant. Both servers were
-deleted. Keep the original escrow and offsite point intact.
+The [third installation](ACCEPTANCE.md#successive-replacements-from-one-retained-point)
+completed isolated recovery, signed adoption, reboot and continued backup
+to the original repository. Preserve both recovery points, escrow and
+independent journal evidence.
 
-1. With renewed operator approval, test the simplified [takeover](INSTALL.md)
-   on one fresh disposable VM. Confirm disk identity at the console and
-   enroll a new host identity.
-2. Use the [admin client](ADMIN.md) to verify and restore the retained point
-   offline. Compare the original probe and pin the new storage identities.
-   Verify the old writer is fenced before granting a replacement.
-3. Authorize adoption, reboot and check that reconciliation preserves the
-   restored instance and volume. Capture a second point in the existing
-   repository, recover both independently, then revoke the test grant and
-   verify administrator access. Stop on drift or insufficient transfer budget.
+Prioritize direct retrieval of the verified installer from GitHub Releases
+before another cloud installation. Reuse the [release part protocol](DISTRIBUTION.md)
+and [takeover](INSTALL.md) with an independently trusted bootstrap pin.
+Rehearse locally first. Publication of installer assets requires separate
+approval.
 
 Separate rollout gates include protected release freshness and revocation,
 physical boot and recovery, and per-workload migration approval. The historical
