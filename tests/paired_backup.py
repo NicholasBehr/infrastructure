@@ -51,7 +51,7 @@ def permit(vm, escrow, key, account="fixture", prefix=""):
     vm.push("permit", PERMIT)
 
 
-def local_capture(vm, escrow, admin, wrapper):
+def local_capture(vm, escrow, admin, wrapper, *, schedule=None):
     paths = run("nix-store", "-qR", admin).decode().splitlines()
     ssh = next(Path(p, "bin") for p in paths if Path(p, "bin/sshd").exists())
     borg = next(Path(p, "bin/borg") for p in paths if Path(p, "bin/borg").exists())
@@ -72,11 +72,58 @@ AuthenticationMethods publickey
 AllowUsers fixture
 UsePAM no
 """)
-    permit(vm, escrow, Path("server.pub").read_text())
     vm.push(ROOT/"tests/native-borg.py", "/run/native-borg.py")
-    subprocess.run([sys.executable, ROOT/"tests/native-borg.py", vm.vm, sys.executable,
-                    BASE+"/controller", wrapper], check=True, timeout=600,
-                   env=dict(os.environ, PATH=str(ssh)+":"+os.environ["PATH"]))
+    def relay(runner):
+        subprocess.run([sys.executable, ROOT/"tests/native-borg.py", vm.vm, sys.executable,
+                        runner, wrapper], check=True, timeout=600,
+                       env=dict(os.environ, PATH=str(ssh)+":"+os.environ["PATH"]))
+
+    if schedule is None:
+        permit(vm, escrow, Path("server.pub").read_text())
+        relay(BASE+"/controller")
+        return
+
+    # Dispatch the installed oneshot while the loopback provider is listening.
+    # Never advance the VM clock or modify a receipt to simulate a missed slot.
+    vm.guest("""cat > /run/infra-host <<'EOF'
+#!/run/current-system/sw/bin/bash
+exec /run/current-system/sw/bin/systemctl start infra-reconcile.service
+EOF
+    chmod 700 /run/infra-host""")
+    namespace = "infrastructure-test-reference-schedule-v1"
+    path = "/etc/infrastructure/reference-schedule.json"
+    def install(body, ns=namespace):
+        Path("schedule").write_bytes(signed(body, ns))
+        vm.push("schedule", path)
+    now = int(vm.guest("date +%s", read_only=True)) // 21600
+    windows = ("night", "morning", "afternoon", "evening")
+    body = dict(server_key=" ".join(Path("server.pub").read_text().split()[:2]),
+                adoption=schedule, windows=[windows[(now-2) % 4]])
+    for change, ns in [({}, "infrastructure-test-reference-backup-v1"),
+                       (dict(adoption="0"*64), namespace),
+                       (dict(account="u123456"), namespace),
+                       (dict(windows=["bad"]), namespace)]:
+        install(dict(body, **change), ns)
+        vm.guest(f"""if {BASE}/controller reconcile; then exit 1; fi
+        test ! -e {JOURNALS}/{ID}.pending
+        test ! -e {JOURNALS}/{ID}.latest
+        test ! -e {JOURNALS}/{ID}.window""")
+
+    points = []
+    for slot in (now-2, now-1):
+        install(dict(body, windows=[windows[slot % 4]]))
+        relay("/run/infra-host")
+        window = json.loads(vm.guest(f"cat {JOURNALS}/{ID}.window", read_only=True))
+        assert window["slot"] == slot
+        point = json.loads(vm.guest(f"cat {JOURNALS}/{ID}.latest", read_only=True))
+        assert window["point"] == point and point.startswith("backup-guests-")
+        assert point.replace("-", "").isalnum() and point not in points
+        # A duplicate pass must succeed with the relay completely disconnected.
+        vm.guest("systemctl start infra-reconcile.service")
+        assert json.loads(vm.guest(f"cat {JOURNALS}/{ID}.window", read_only=True)) == window
+        points.append(point)
+    print("scheduled replacement verified two distinct catch-up slots and duplicate suppression", flush=True)
+    return points
 
 
 def completed(vm, proof):
@@ -185,20 +232,26 @@ def adopt(vm, admin, controller, wrapper, proof, receipt):
         if {cmd}; then exit 1; fi
         test ! -e {BASE}/controller
         test ! -e {BASE}/{ID}/placement""", input=signed(dict(grant, **change), ns))
-    vm.guest(f"cd /root; {cmd}", input=signed(grant, ns))
+    adoption = signed(grant, ns)
+    vm.guest(f"cd /root; {cmd}", input=adoption)
     vm.guest(f"cd /root; if {cmd}; then exit 1; fi", input=signed(grant, ns))
     vm.outer("restart", vm.vm, "--timeout", "120")
     vm.wait("systemctl is-active infra-reconcile.timer && " + INSIDE + "systemctl is-active reference.service")
     vm.guest("systemctl stop infra-reconcile.timer; systemctl start infra-reconcile.service")
     assert vm.guest(INSIDE + "sha256sum /persist/kept", read_only=True) == checksum
     print("replacement rejected stale writer, wrong GUID, probe and replay, reconciled after reboot", flush=True)
-    local_capture(vm, escrow, admin, wrapper)
+    digest = hashlib.sha256(json.loads(adoption)["body"].encode()).hexdigest()
+    points = local_capture(vm, escrow, admin, wrapper, schedule=digest)
+    first = json.loads(vm.guest(f"cat {JOURNALS}/test-{ID}-{points[0]}/state.json", read_only=True))
     new = completed(vm, proof)
+    assert new["recovery_point"] == points[1]
+    assert first["recovery_point"] == points[0]
+    assert first["binding"]["writer_sha256"] == grant["writer"]
     assert new["recovery_point"] != receipt["recovery_point"]
     assert new["binding"]["writer_sha256"] == grant["writer"]
     assert new["scope"]["repository_id"] == fields["repository"]
     assert new["instance_id"] == grant["uuid"]
-    for entry in (receipt, new):
+    for entry in (receipt, first, new):
         run(cli, "recover-point", REPO, entry["recovery_point"], entry["manifest_sha256"],
             entry["recovery_point"], input=escrow)
-    print("independently recovered both points after writer rotation", flush=True)
+    print("independently recovered the source and both scheduled points after writer rotation", flush=True)

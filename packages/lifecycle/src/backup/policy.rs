@@ -212,7 +212,7 @@ impl Runtime {
             .backup;
         require!(
             (!p.windows.is_empty() || s.upgrade == "manual")
-                && p.windows.iter().all(|w| WINDOWS.contains(&w.as_str()))
+                && valid_windows(&p.windows)
                 && !p.retention.is_empty()
                 && p.retention.iter().all(|(key, n)| *n > 0
                     && matches!(
@@ -225,36 +225,48 @@ impl Runtime {
     }
     // Locks are shared by all runner invocations on this host, including upgrade captures.
     pub fn slot(&self) -> Result<File> {
-        for i in 0..self.connections {
-            let file = File::options()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .open(journals().join(format!(".writer-{i}")))?;
-            // The isolated provider permits one session. Wait without
-            // taking a sibling's instance lock or cancelling its work.
-            #[cfg(feature = "native-test")]
-            if self.connections == 1 {
-                file.lock()?;
-                return Ok(file);
-            }
-            match file.try_lock() {
-                Ok(()) => return Ok(file),
-                Err(std::fs::TryLockError::WouldBlock) => continue,
-                Err(e) => return Err(e.into()),
-            }
-        }
-        Err("host writer budget busy".into())
+        writer_slot(self.connections)
     }
 }
+
+pub(super) fn writer_slot(connections: usize) -> Result<File> {
+    for i in 0..connections {
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(journals().join(format!(".writer-{i}")))?;
+        // The isolated provider permits one session. Wait without
+        // taking a sibling's instance lock or cancelling its work.
+        #[cfg(feature = "native-test")]
+        if connections == 1 {
+            file.lock()?;
+            return Ok(file);
+        }
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err("host writer budget busy".into())
+}
 const WINDOWS: [&str; 4] = ["night", "morning", "afternoon", "evening"];
+pub(super) fn valid_windows(windows: &BTreeSet<String>) -> bool {
+    windows.iter().all(|w| WINDOWS.contains(&w.as_str()))
+}
+
 impl Policy {
     pub fn due(&self, seconds: u64) -> Option<u64> {
-        let latest = seconds / 21600;
-        (latest.saturating_sub(3)..=latest)
-            .rev()
-            .find(|slot| self.windows.contains(WINDOWS[(slot % 4) as usize]))
+        due(&self.windows, seconds)
     }
+}
+
+pub(super) fn due(windows: &BTreeSet<String>, seconds: u64) -> Option<u64> {
+    let latest = seconds / 21600;
+    (latest.saturating_sub(3)..=latest)
+        .rev()
+        .find(|slot| windows.contains(WINDOWS[(slot % 4) as usize]))
 }
 #[test]
 fn catch_up() {

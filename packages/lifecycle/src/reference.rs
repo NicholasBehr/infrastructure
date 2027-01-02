@@ -473,7 +473,7 @@ fn reconcile(
         "capture requires committed patch"
     );
     let offer = assets.join("patch.sig");
-    if let Some(a) = adopted {
+    if let Some(ref a) = adopted {
         require!(
             !journal
                 && !offer.try_exists()?
@@ -611,6 +611,10 @@ fn reconcile(
         if !journal {
             rotate(run, &dir, image, grant)?;
         }
+    }
+    if adopted.is_some() && backup::scheduled_reference(&scope, release, grant)? {
+        health(&scope, &dir, "verify")?;
+        scope.check(release, State::Isolated)?;
     }
     println!(
         "{id} offline healthy, UUID {}, persist GUID {}",

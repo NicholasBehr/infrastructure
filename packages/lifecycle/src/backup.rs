@@ -537,6 +537,9 @@ impl Scope {
         Ok(receipt)
     }
     fn completed_window(&self, slot: u64) -> Result<Option<String>> {
+        Ok(self.window_receipt(slot)?.map(|(_, point)| point))
+    }
+    fn window_receipt(&self, slot: u64) -> Result<Option<(u64, String)>> {
         let path = journals().join(format!("{}.window", self.instance));
         if !path.try_exists()? {
             return Ok(None);
@@ -557,7 +560,7 @@ impl Scope {
             receipt["rotation"] == false && receipt["scheduled_slot"] == saved,
             "wrong scheduled receipt"
         );
-        Ok(Some(point.to_owned()))
+        Ok(Some((saved, point.to_owned())))
     }
     fn fresh_capture(&self, since: u128, expected: &str, usage: CaptureUse) -> Result<String> {
         let point: String = serde_json::from_slice(&read(
@@ -853,6 +856,11 @@ pub(super) fn verify_writer(scope: &Scope, expected: &str) -> Result<()> {
 // the deployment and instance guards through capture, verification and resume.
 #[cfg(feature = "reference-test")]
 pub(super) fn reference_capture(scope: &Scope, release: &Release) -> Result<()> {
+    let etc = root().join("etc/infrastructure");
+    require!(
+        !etc.join("reference-schedule.json").try_exists()?,
+        "manual and scheduled capture cannot overlap"
+    );
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Permit {
@@ -865,7 +873,6 @@ pub(super) fn reference_capture(scope: &Scope, release: &Release) -> Result<()> 
         account: String,
         prefix: String,
     }
-    let etc = root().join("etc/infrastructure");
     let signed = serde_json::from_slice(&read(&etc.join("reference-backup.json"))?)?;
     let permit: Permit = provision::verify(
         &signed,
@@ -878,10 +885,7 @@ pub(super) fn reference_capture(scope: &Scope, release: &Release) -> Result<()> 
             && scope.deployment == permit.deployment
             && scope.repository_id == permit.repository
             && scope.uuid == permit.uuid
-            && release.image == permit.image
-            && scope.deployment == "reference-01"
-            && scope.volumes.len() == 1
-            && scope.volumes["persist"].size_mib == 4096,
+            && release.image == permit.image,
         "backup permit does not match placement"
     );
     let key = provision::public(&permit.server_key).map_err(|_| "invalid provider key")?;
@@ -911,13 +915,90 @@ pub(super) fn reference_capture(scope: &Scope, release: &Release) -> Result<()> 
         user: permit.account,
         prefix: permit.prefix,
     };
+    capture_reference_locked(scope, release, endpoint, None)
+}
+
+// Rehearse the same scheduler after signed adoption without making any
+// hosted permit reusable. This intent has no configurable network address.
+#[cfg(feature = "reference-test")]
+pub(super) fn scheduled_reference(
+    scope: &Scope,
+    release: &Release,
+    adoption: &str,
+) -> Result<bool> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Schedule {
+        adoption: String,
+        server_key: String,
+        windows: BTreeSet<String>,
+    }
+    let etc = root().join("etc/infrastructure");
+    let path = etc.join("reference-schedule.json");
+    if !path.try_exists()? {
+        return Ok(false);
+    }
+    require!(
+        !etc.join("reference-backup.json").try_exists()?,
+        "schedule requires an isolated replacement fixture"
+    );
+    let signed = serde_json::from_slice(&read(&path)?)?;
+    let schedule: Schedule = provision::verify(
+        &signed,
+        "infrastructure-test-reference-schedule-v1",
+        &pin(&etc.join("backup-admin.pub"))?,
+    )
+    .map_err(|_| "invalid fixture schedule")?;
+    let key = provision::public(&schedule.server_key).map_err(|_| "invalid fixture key")?;
+    require!(
+        schedule.adoption == adoption
+            && key == schedule.server_key
+            && policy::valid_windows(&schedule.windows),
+        "wrong fixture schedule"
+    );
+    let slot = policy::due(&schedule.windows, now()?).ok_or("missing fixture window")?;
+    let latest = journals().join(format!("{}.latest", scope.instance));
+    if latest.try_exists()? {
+        let point: String = serde_json::from_slice(&read(&latest)?)?;
+        let (saved, recorded) = scope.window_receipt(0)?.ok_or("missing fixture window")?;
+        require!(recorded == point, "stale fixture window");
+        if saved >= slot {
+            return Ok(false);
+        }
+    }
+    let endpoint = Endpoint {
+        known_hosts: format!("[127.0.0.1]:2222 {key}\n").into_bytes(),
+        host: "127.0.0.1".into(),
+        port: 2222,
+        user: "fixture".into(),
+        prefix: String::new(),
+    };
+    let _slot = policy::writer_slot(1)?;
+    capture_reference_locked(scope, release, endpoint, Some(slot))?;
+    Ok(true)
+}
+
+#[cfg(feature = "reference-test")]
+fn capture_reference_locked(
+    scope: &Scope,
+    release: &Release,
+    endpoint: Endpoint,
+    slot: Option<u64>,
+) -> Result<()> {
     let pending = journals().join(format!("{}.pending", scope.instance));
+    let latest = journals()
+        .join(format!("{}.latest", scope.instance))
+        .try_exists()?;
+    let scheduled = journals()
+        .join(format!("{}.window", scope.instance))
+        .try_exists()?;
     require!(
         !pending.try_exists()?
-            && !journals()
-                .join(format!("{}.latest", scope.instance))
-                .try_exists()?,
-        "reference capture already performed or pending"
+            && ((!scheduled && !latest) || (scheduled && latest && slot.is_some()))
+            && scope.deployment == "reference-01"
+            && scope.volumes.len() == 1
+            && scope.volumes["persist"].size_mib == 4096,
+        "reference capture already performed, invalid or pending"
     );
     let used = zfs(&[
         "get",
@@ -932,12 +1013,15 @@ pub(super) fn reference_capture(scope: &Scope, release: &Release) -> Result<()> 
         used <= 32 * 1048576,
         "reference exceeds synthetic capture limit"
     );
-    let (point, digest) = scope.capture(&endpoint, &pending, false, None, None)?;
+    let (point, digest) = scope.capture(&endpoint, &pending, false, slot, None)?;
     let receipt = scope.receipt(&point, &digest)?;
     require!(
         receipt["release"] == json!(release) && receipt["isolated"] == true,
         "incorrect reference capture"
     );
+    if let Some(slot) = slot {
+        save_window(scope, slot, &point, &digest)?;
+    }
     finish(&pending)?;
     println!("Verified isolated recovery point {point}");
     Ok(())

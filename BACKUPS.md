@@ -22,7 +22,7 @@ archives and verifies the immutable image, stops the guest for a snapshot,
 resumes it and verifies the persistent stream and manifest off host. A pending
 journal blocks further reconciliation until inspected. A completed point
 blocks repeat capture. This test permits only a small synthetic workload
-with one 4 GiB fast volume. No scheduled backup is enabled.
+with one 4 GiB fast volume. Hosted backup always requires a one-shot permit.
 
 The provider needs a unique encrypted repository seeded before the first
 host write and a fresh append-only SSH grant restricted to that repository.
@@ -56,6 +56,29 @@ Keep the controller closure rooted. After reboot, verify that the timer brought
 the same isolated guest back and that the probe still passes. Authorize a new
 capture with a separate backup permit for the replacement. Independently
 verify both recovery points before retiring the old disk or any backup.
+
+### Synthetic schedule after adoption
+
+In the disconnected test VM the paired harness can instead install an
+administrator-signed `/etc/infrastructure/reference-schedule.json`. Its
+signature uses `infrastructure-test-reference-schedule-v1` and covers the
+SHA-256 digest of the exact adoption body, the synthetic SSH server key and
+the set of UTC backup windows. The only destination is the loopback fixture
+on port 2222. Unknown fields, a wrong signature or placement and coexistence
+with a manual permit are rejected. Keep this fixture off hosted systems.
+
+After the isolated health check, reconciliation uses the fleet window
+calculation, writer lock, capture and receipt code. The latest point must
+match the verified scheduled receipt before a later capture can proceed.
+A completed window suppresses another upload even if the provider is down.
+Remove the fixture schedule to stop future captures. This does not cancel
+a running transfer or authorize deletion.
+
+The [paired harness](tests/paired_backup.py) drives the installed systemd
+service with two signed catch-up windows after reboot. It stops the timer
+during the relay test to make each invocation explicit. It checks the
+duplicate pass with the relay disconnected and extracts the original and
+both replacement points using the mock escrow.
 
 ## Enrollment boundary
 
