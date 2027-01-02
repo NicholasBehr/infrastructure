@@ -225,12 +225,22 @@ fn main() -> Result<()> {
     {
         return Err("requires matching deployment ID and a disposable KVM/QEMU VM".into());
     }
-    let console = takeover || args[1] == "--apply-console";
+    let unattended = replacement.as_ref().is_some_and(|t| t.unattended);
+    if unattended && control != "https://controlplane.tailscale.com" {
+        return Err("unattended installation requires the test enrollment console".into());
+    }
+    let console = if takeover {
+        !unattended
+    } else {
+        args[1] == "--apply-console"
+    };
     if console && !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
         return Err("console setup requires an interactive terminal".into());
     }
     if let Some(target) = &replacement {
-        target.confirm(disks[0])?;
+        if !unattended {
+            target.confirm(disks[0])?;
+        }
     }
     let _lock = fs::File::create_new("/run/host-install.started")?;
     fs::create_dir_all("/mnt")?;
@@ -346,6 +356,10 @@ fn main() -> Result<()> {
     if !Path::new("/mnt/boot/EFI/BOOT/BOOTX64.EFI").exists() {
         return Err("missing EFI fallback loader".into());
     }
+    if unattended {
+        run("nixos-enter", &["--root", "/mnt", "-c", "passwd -l root"])?;
+        fs::write("/mnt/etc/infrastructure/unattended", "1\n")?;
+    }
     if console {
         println!("Set a fresh local test password for the installed root console.");
         run(
@@ -365,7 +379,10 @@ fn main() -> Result<()> {
         }
         run("zpool", &["export", "system"])?;
     }
-    if takeover {
+    if unattended {
+        println!("Installed {id}. Rebooting with locked root.");
+        run("systemctl", &["--no-block", "reboot"])?;
+    } else if takeover {
         println!("Installed {id}. Reboot from disk.");
     } else {
         println!("Installed {id}. Power off and detach the ISO before booting.");

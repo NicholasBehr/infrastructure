@@ -1,5 +1,5 @@
 // Stage an inspected, pinned file for a draft release or fetch it by digest.
-// This tool has no publishing credentials and never imports or runs its output.
+// Only explicit boot executes the verified takeover. No publishing credentials.
 #[path = "../assets.rs"]
 mod assets;
 mod installer;
@@ -59,7 +59,7 @@ fn main() -> Result<()> {
         }
         ["fetch", tag, name, digest, dest] => assets::fetch(tag, name, digest, Path::new(dest)),
         _ => Err(
-            "expected stage TAG NAME SHA256 SOURCE DIRECTORY, fetch TAG NAME SHA256 DESTINATION, stage-installer BUNDLE OUTPUT, or boot|verify-installer SHA256 HOST|@PLAN [--prepare-debian] [--offline DIRECTORY]"
+            "expected stage TAG NAME SHA256 SOURCE DIRECTORY, fetch TAG NAME SHA256 DESTINATION, stage-installer BUNDLE OUTPUT, or boot|verify-installer SHA256 HOST|@PLAN [--unattended] [--prepare-debian] [--offline DIRECTORY]"
                 .into(),
         ),
     }

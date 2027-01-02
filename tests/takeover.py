@@ -22,7 +22,11 @@ def arguments(scenario):
     return iso, install / "single.json", *tools
 
 
-def qualify(vm, bundle, plan, launcher):
+def qualify(vm, bundle, plan, launcher, unattended=False):
+    if unattended:
+        # Blank disk falls through to the ISO. The next firmware boot must
+        # choose the installed disk without changing the VM or unplugging media.
+        vm.outer("config", "device", "set", vm.vm, "root", "boot.priority=20")
     vm.outer("start", vm.vm)
     vm.wait("command -v host-install")
     assert vm.inspect() == "Running"
@@ -32,6 +36,14 @@ def qualify(vm, bundle, plan, launcher):
         vm.push(f, "/mnt/test/" + f.name)
     vm.push(plan, "/mnt/test/plan.json")
     vm.push(launcher, "/mnt/test/infra-install")
+    boot = """
+    if ./infra-install boot "$pin" @plan.json --unattended --offline mirror; then exit 1; fi
+    test "$(cat /sys/kernel/kexec_loaded)" = 0
+    jq '.controlServer="https://controlplane.tailscale.com"' plan.json > auto.json
+    ./infra-install boot "$pin" @auto.json --unattended --offline mirror
+    """ if unattended else """
+    ./infra-install boot "$pin" @plan.json --offline mirror
+    """
     vm.guest("""cd /mnt/test
     set -- /nix/store/*-kexec-tools-*/bin /nix/store/*-cpio-*/bin
     test "$#" = 2
@@ -53,7 +65,29 @@ def qualify(vm, bundle, plan, launcher):
     mv missing "$dir/initrd.001"
     ./infra-install verify-installer "$pin" @plan.json --offline mirror
     mv mirror offline
-    ./infra-install boot "$pin" @plan.json --offline mirror""", timeout=240)
+    """ + boot, timeout=240)
+    if unattended:
+        try:
+            vm.wait("test -f /etc/infrastructure/unattended && systemctl is-active host-enrollment.service")
+        except Exception:
+            print(vm.guest("journalctl -b -u host-unattended -u host-enrollment -u host-bootstrap -n 16 --no-pager; cat /proc/cmdline", read_only=True), flush=True)
+            raise
+        assert vm.inspect() == "Running"
+        vm.guest("""test "$(hostname)" = lab-virtual
+        test "$(passwd -S root | cut -d ' ' -f2)" = L
+        test "$(id -Gn admin)" = users
+        test ! -e /var/lib/host-bootstrap/node
+        test ! -e /etc/infrastructure/backup-admin.pub
+        test ! -e /run/plan.json
+        if systemctl is-active getty@tty1.service sshd.service; then exit 1; fi
+        for unit in host-bootstrap provision-identity infra-provision.socket host-enrollment; do systemctl is-active "$unit"; done
+        pid=$(systemctl show -p MainPID --value host-enrollment.service)
+        test "$(readlink /proc/$pid/fd/0)" = /dev/tty1
+        test "$(systemctl show -p NRestarts --value host-enrollment.service)" = 0
+        test -z "$(systemctl --failed --no-legend)"
+        """, read_only=True)
+        print("unattended erase, disk reboot, locked root and tty1 enrollment passed", flush=True)
+        return
     vm.wait("test -f /run/plan.json")
     assert vm.inspect() == "Running"
     vm.guest("""trap 'cat /run/refusal /run/cancel >&2 2>/dev/null || true' ERR
@@ -113,5 +147,6 @@ def qualify(vm, bundle, plan, launcher):
 
 if __name__ == "__main__":
     iso, plan, bundle, launcher = arguments("takeover")
-    with VM().create(iso) as vm:
-        qualify(vm, bundle, plan, launcher / "bin/infra-install")
+    for unattended in (True, False):
+        with VM().create(iso) as vm:
+            qualify(vm, bundle, plan, launcher / "bin/infra-install", unattended)

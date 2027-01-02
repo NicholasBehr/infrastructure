@@ -5,6 +5,29 @@ machine tests below used the restricted Incus test project, isolated machines
 and synthetic data. Only explicitly authorized Storage Box exercises used
 hosted backup storage. No production secrets were used.
 
+## Unattended test installation
+
+A fresh Debian cloud VM downloaded the earlier manual Incus release
+from GitHub in 36 seconds. Discovery resolved the disk, MAC and static
+IPv6 configuration. The operator confirmed the plan, set the console
+password and rebooted. The console showed both IP families, both Incus
+ZFS pools, zram, disk swap and zero failed units.
+
+The subsequent [unattended mode](INSTALL.md#unattended-disposable-vm)
+passed in a networkless disposable KVM VM with an occupied disk. The
+launcher refused a non-HTTPS enrollment plan before kexec. The approved
+fixture ran without stdin, replaced the disk, rebooted and reached the
+restricted tty1 service. Root was locked, no node or signer had been
+enrolled, the admin account remained unprivileged and public SSH was
+inactive. The provisioning socket was active with no failed units.
+A second VM passed manual confirmation, cancellation, tamper refusal,
+password setup and disk boot. Both VMs and their ISO volumes were removed.
+
+The cloud-config wiring test substitutes a local launcher and hostname.
+The VM test exercises the actual launcher with an offline mirror. Neither
+proves cloud-init delivery on a live provider, interactive Tailscale login
+from the new console, or signer pairing through that console.
+
 ## Anonymous Incus installer retrieval
 
 The launcher and Incus test bundle were published manually as GitHub

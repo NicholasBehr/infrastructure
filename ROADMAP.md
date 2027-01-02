@@ -12,9 +12,10 @@ to the original repository. Preserve both recovery points, escrow and
 independent journal evidence.
 
 [Anonymous retrieval](ACCEPTANCE.md#anonymous-incus-installer-retrieval)
-passed on the builder. Next, use the verified public Incus bundle on a
-disposable cloud VM, confirm the resolved plan in the console and verify
-disk boot and enrollment. The [local harness](HARNESS.md) continues to
+and manual installation passed on a cloud VM. Next, qualify
+[unattended cloud-init installation](INSTALL.md#unattended-disposable-vm)
+on a fresh disposable VM. Verify the restricted console, browser approval,
+SSH access and administrator pairing. The [local harness](HARNESS.md) continues to
 exercise both roles without publishing.
 
 Before another live replacement, preserve the [ownership checkpoint](ADMIN.md#recover-an-imported-deployment-after-losing-the-mac)

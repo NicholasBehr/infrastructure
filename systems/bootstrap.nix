@@ -39,6 +39,37 @@ in
   environment.systemPackages = [ bootstrap ];
   networking.useNetworkd = true;
   systemd.network.wait-online.enable = false;
+  systemd.services."getty@tty1" = {
+    overrideStrategy = "asDropin";
+    unitConfig.ConditionPathExists = "!/etc/infrastructure/unattended";
+  };
+  systemd.services.host-enrollment = {
+    description = "Test host enrollment console without shell access";
+    wantedBy = [ "multi-user.target" ];
+    requires = [ "provision-identity.service" ];
+    after = [
+      "provision-identity.service"
+      "tailscaled.service"
+      "systemd-user-sessions.service"
+    ];
+    unitConfig.ConditionPathExists = "/etc/infrastructure/unattended";
+    path = [
+      pkgs.util-linux
+      pkgs.coreutils
+    ];
+    serviceConfig = {
+      ExecStart = "${bootstrap}/bin/host-bootstrap console";
+      Restart = "on-failure";
+      RestartSec = 10;
+      TTYPath = "/dev/tty1";
+      StandardInput = "tty";
+      StandardOutput = "tty";
+      StandardError = "tty";
+      TTYReset = true;
+      TTYVHangup = true;
+      UMask = "0077";
+    };
+  };
   systemd.services.host-bootstrap = {
     description = "Verify installed test host identity and prepare local storage";
     wantedBy = [ "multi-user.target" ];

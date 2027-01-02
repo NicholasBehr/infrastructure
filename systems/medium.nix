@@ -35,8 +35,25 @@
   // lib.optionalAttrs (!ram) { makeEfiBootable = true; };
 
   image.baseName = lib.mkForce "${name}-installer";
+  systemd.services.host-unattended = lib.mkIf ram {
+    description = "Apply a plan-bound single-disk takeover once";
+    wantedBy = [ "multi-user.target" ];
+    after = [
+      "systemd-udev-settle.service"
+      "local-fs.target"
+    ];
+    wants = [ "systemd-udev-settle.service" ];
+    unitConfig.ConditionKernelCommandLine = "infrastructure.erase";
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "/run/current-system/sw/bin/host-install";
+      StandardOutput = "journal+console";
+      TimeoutStartSec = "infinity";
+    };
+    environment.PATH = lib.mkForce "/run/current-system/sw/bin";
+  };
   environment.loginShellInit = lib.mkIf ram ''
-    if [ "$(tty)" = /dev/tty1 ] && [ -f /run/plan.json ] && [ ! -e /run/host-install.started ]; then
+    if [ "$(tty)" = /dev/tty1 ] && [ -f /run/plan.json ] && [ ! -e /run/host-install.started ] && ! grep -q 'infrastructure.erase=' /proc/cmdline; then
       host-install || echo 'Installation paused. Inspect the failure before continuing.'
     fi
   '';

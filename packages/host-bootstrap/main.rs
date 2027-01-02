@@ -274,6 +274,61 @@ fn enrollment(host: &str, server: &str, access: Access) -> Result<()> {
     Ok(())
 }
 
+// The console operator can enroll and compare a signer. No command input,
+// root login, password, or automatic acceptance of an SSH user's key.
+fn console(host: &str, server: &str) -> Result<()> {
+    if !std::io::stdin().is_terminal()
+        || file("unattended")? != "1"
+        || server != "https://controlplane.tailscale.com"
+    {
+        return Err("unattended test console required".into());
+    }
+    output("systemctl", &["is-active", "host-bootstrap.service"])?;
+    fn enter() -> Result<()> {
+        let mut reply = String::new();
+        if std::io::stdin().read_line(&mut reply)? == 0 || !reply.trim().is_empty() {
+            return Err("expected Enter".into());
+        }
+        Ok(())
+    }
+    if !Path::new(NODE).try_exists()? {
+        println!("Test host {host}. Root is locked. Press Enter for Tailscale enrollment.");
+        enter()?;
+        let lock = fs::File::open("/run/host-bootstrap")?;
+        lock.try_lock()?;
+        enrollment(host, server, Access::ConsoleSsh)?;
+    }
+    if !Path::new(DIR).join("backup-admin.pub").try_exists()? {
+        println!("Copy the public signer to admin@{host}:signer.pub and press Enter to compare.");
+        enter()?;
+        let key = Command::new("runuser")
+            .args([
+                "-u",
+                "admin",
+                "--",
+                "head",
+                "-c",
+                "1025",
+                "/home/admin/signer.pub",
+            ])
+            .stdin(Stdio::null())
+            .output()?;
+        if !key.status.success() || key.stdout.len() > 1024 {
+            return Err("missing or oversized public key".into());
+        }
+        let mut trust = Command::new("/run/current-system/sw/bin/provision")
+            .arg("trust")
+            .stdin(Stdio::piped())
+            .spawn()?;
+        trust.stdin.take().unwrap().write_all(&key.stdout)?;
+        if !trust.wait()?.success() {
+            return Err("pairing failed".into());
+        }
+    }
+    println!("Test host {host} paired. Use Tailscale SSH as admin.");
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let identity = file("identity")?;
@@ -287,6 +342,9 @@ fn main() -> Result<()> {
         || fs::read_to_string("/proc/sys/kernel/hostname")?.trim() != host
     {
         return Err("installed identity mismatch".into());
+    }
+    if args == ["console"] {
+        return console(host, server);
     }
     let lock = fs::File::open("/run/host-bootstrap")?;
     lock.try_lock()?;

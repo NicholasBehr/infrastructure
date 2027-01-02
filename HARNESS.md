@@ -36,7 +36,7 @@ nix run --max-jobs 1 --cores 1 path:.#infra-test -- acceptance
 | Gate | Evidence |
 | --- | --- |
 | `local` | Catalog, contract checks, inspected artifacts, offline staging and verification of both installer roles, and isolated cache rehearsal |
-| `takeover` | [Installer](INSTALL.md#offline-takeover-rehearsal), refusal paths, occupied disk replacement and disk boot |
+| `takeover` | [Installer](INSTALL.md#offline-takeover-rehearsal), refusal paths, manual and unattended disk replacement, locked root and enrollment console |
 | `paired` | [SSH provisioning](ADMIN.md#direct-provisioning), patch, off-host capture, source loss, signed reconstruction, adoption and renewed capture |
 | `selection` | Signed release selection and withdrawal |
 | `occupied` | Rotation, interrupted admission, scheduled backups and occupied boot fallback |

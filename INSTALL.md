@@ -89,7 +89,7 @@ detect changes in transit. They cannot authenticate an untrusted source OS.
 If loading or shutdown fails, inspect `/sys/kernel/kexec_loaded` before
 retrying. Never force a reboot with an unreviewed kernel staged.
 
-On tty1 the installer shows the disk layout and plan. If necessary, run
+In manual mode on tty1 the installer shows the disk layout and plan. If necessary, run
 `host-install` without arguments from the RAM console to redisplay the prompt.
 Type `ERASE` followed by a space and the displayed eight hex digits only
 after verifying the target. Any other answer cancels before writes. Until
@@ -134,7 +134,7 @@ Tailscale SSH on the installed node. It does not enable public OpenSSH.
 The client checks the control URL, hostname, running state, SSH preference
 and node ID. It requires exactly the test tag before enabling SSH and
 attempts to disconnect on verification failure. The local `admin` user
-has no sudo grant. Use the console for root operations. Verify `host-bootstrap status` and a separate SSH login from
+has no sudo grant. Only manual installations have a console password for root operations. Verify `host-bootstrap status` and a separate SSH login from
 the authorized Mac as `admin` before closing the console. A running node alone does
 not prove the tailnet permits login. Keep the existing piped `enroll`
 path for noninteractive enrollment without SSH.
@@ -142,8 +142,10 @@ path for noninteractive enrollment without SSH.
 ### Offline takeover rehearsal
 
 Run `python3 -B tests/takeover.py` from the repository root with the
-restricted lab-test enrollment. It uses the shared native fixture, one
-networkless 4 GiB VM and a synthetic occupied disk. It checks RAM boot,
+restricted lab-test enrollment. It uses the shared native fixture, two
+sequential networkless 4 GiB VMs with synthetic occupied disks. The
+first exercises unattended takeover, disk reboot, locked root and the
+enrollment console without a login. The second exercises manual takeover. It checks RAM boot,
 unchanged plan and disk contents, refusal of an occupied disk and a
 noninteractive password prompt, then installs with a random console
 password and boots from disk. It checks for an unprivileged admin account,
@@ -443,3 +445,59 @@ other sizes or explicit addressing. The launcher accepts only single-disk
 test plans matching the pinned role. Keep console access throughout.
 Review the resolved plan and confirm erasure locally before installation.
 Retain the existing separate pairing and Tailscale approval steps.
+
+## Unattended disposable VM
+
+**This option authorizes erasure at launch.** Use only on a newly created
+disposable test VM with a trusted source OS, one fixed disk, working UEFI
+and kexec, Secure Boot disabled and independent rescue access. Rebuilding
+an occupied installation requires separate authorization. Never attach
+data disks or reuse destructive user data on an existing machine.
+
+Use an independently reviewed launcher and matching bundle built with
+unattended support. The earlier public release at `563c1e9` supports manual
+takeover only. For cloud-init on Debian with curl and CA certificates,
+copy [this cloud-config](examples/incus-test.cloud-init.yaml) and fill in
+the expected short hostname. Check both embedded digests against the
+independent release record before use.
+Supply it only when creating the VM. The hostname must already match
+when cloud-init runs the command. The template refuses to reuse its
+staging directory. It contains no authentication material. Keep all
+private keys, password hashes and Tailscale tokens out of user data.
+
+For an interactive launch from a verified private working directory,
+the equivalent command after verifying the launcher is
+
+```sh
+./infra-install boot "$pin" "$host" --unattended --prepare-debian
+```
+
+The launcher resolves the disk by ID and discovers the uplink and IPv6
+settings. The installer checks the explicit erase flag against the plan
+digest, verifies disk size and use, rechecks the target, installs the
+system and reboots. The flag belongs only to this RAM boot. It grants
+no recurring authority. An error after the first write requires inspection
+from the live console or rescue system. Never repeat the launch blindly.
+
+### First boot
+
+The installed root account is locked. There is no generated, shared or
+inherited root password. The admin account has no sudo access. Use the
+provider's rescue environment for privileged repair. For a fresh test
+host where a local root shell is required, use manual takeover instead.
+
+Installation ends at the restricted tty1 enrollment prompt. Press Enter
+to start the [Tailscale approval](#operator-controlled-tailscale-ssh).
+After checking the node and its isolated tag, use the Mac to test access
+and send only the administrator's public key.
+
+```sh
+ssh "admin@$host" 'hostname; id'
+ssh-keygen -lf admin.pub
+ssh "admin@$host" 'umask 077; cat > signer.pub' < admin.pub
+```
+
+At the console press Enter to display the fingerprint. Only if it matches
+the Mac, type `PAIR`. Retain the installation pin privately. The console
+does not run commands supplied by the SSH user. If the node identity
+is lost or the signer is wrong, inspect it via rescue before re-enrollment.

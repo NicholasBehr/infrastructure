@@ -8,8 +8,19 @@ pub struct Target {
     canonical: std::path::PathBuf,
     layout: String,
     signatures: String,
+    pub unattended: bool,
 }
-pub fn verify() -> Result<(String, u64)> {
+fn erase_mode(cmd: &str, digest: &str) -> Result<bool> {
+    let mut modes = cmd
+        .split_whitespace()
+        .filter(|s| s.split('=').next() == Some("infrastructure.erase"));
+    match (modes.next(), modes.next()) {
+        (None, None) => Ok(false),
+        (Some(m), None) if m.strip_prefix("infrastructure.erase=") == Some(digest) => Ok(true),
+        _ => Err("ambiguous or mismatched erase authorization".into()),
+    }
+}
+pub fn verify() -> Result<(String, u64, bool)> {
     let cmd = fs::read_to_string("/proc/cmdline")?;
     let mut pins = cmd
         .split_whitespace()
@@ -25,10 +36,16 @@ pub fn verify() -> Result<(String, u64)> {
     {
         return Err("changed takeover plan".into());
     }
-    Ok((digest.into(), size.parse()?))
+    Ok((digest.into(), size.parse()?, erase_mode(&cmd, digest)?))
 }
 pub fn inspect(disk: &str, min: u64) -> Result<Target> {
-    let (digest, expected) = verify()?;
+    let (digest, expected, unattended) = verify()?;
+    if unattended {
+        let devices = read("lsblk", &["-dnro", "TYPE"])?;
+        if devices.lines().filter(|s| s.trim() == "disk").count() != 1 {
+            return Err("unattended takeover requires exactly one disk".into());
+        }
+    }
     if !disk.starts_with("/dev/disk/by-id/") || expected < min * 1048576 {
         return Err("takeover requires a stable, sufficiently large disk".into());
     }
@@ -75,6 +92,7 @@ pub fn inspect(disk: &str, min: u64) -> Result<Target> {
         device,
         layout,
         signatures,
+        unattended,
     })
 }
 impl Target {

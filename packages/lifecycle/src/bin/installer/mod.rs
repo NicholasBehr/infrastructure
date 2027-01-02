@@ -206,6 +206,10 @@ fn prerequisites(prepare: bool) -> Result<()> {
 }
 
 pub fn run(mode: &str, pin: &str, input: &str, opts: &[&str]) -> Result<()> {
+    let (unattended, opts) = match opts {
+        ["--unattended", rest @ ..] if mode == "boot" => (true, rest),
+        _ => (false, opts),
+    };
     let (prepare, opts) = match opts {
         ["--prepare-debian", rest @ ..] if mode == "boot" => (true, rest),
         _ => (false, opts),
@@ -240,6 +244,14 @@ pub fn run(mode: &str, pin: &str, input: &str, opts: &[&str]) -> Result<()> {
     if mode == "verify-installer" {
         return Ok(());
     }
+    if unattended {
+        let request: serde_json::Value = serde_json::from_slice(&data)?;
+        if request["storage"]["disk"] != "auto"
+            || request["controlServer"] != "https://controlplane.tailscale.com"
+        {
+            return Err("unattended requires single disk discovery and test SSH enrollment".into());
+        }
+    }
     prerequisites(prepare)?;
     // A unique private copy of the plan is the sole mutable input.
     let work = tempfile::tempdir_in(&cache)?;
@@ -248,7 +260,11 @@ pub fn run(mode: &str, pin: &str, input: &str, opts: &[&str]) -> Result<()> {
     }
     fs::write(work.path().join("plan.json"), data)?;
     let status = Command::new(work.path().join("takeover"))
-        .arg("--boot-installer")
+        .arg(if unattended {
+            "--boot-unattended"
+        } else {
+            "--boot-installer"
+        })
         .current_dir(work.path())
         .env_clear()
         .env("PATH", std::env::var_os("PATH").ok_or("PATH required")?)
