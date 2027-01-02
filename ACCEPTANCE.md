@@ -5,6 +5,31 @@ machine tests below used the restricted Incus test project, isolated machines
 and synthetic data. Only explicitly authorized Storage Box exercises used
 hosted backup storage. No production secrets were used.
 
+## Installer, workstation loss and resumed backup
+
+The [acceptance driver](HARNESS.md) recorded the following gates on
+the development builder. Times include build work and depend on store
+contents. The private runner records used temporary local storage.
+
+| Revision | Gate | Elapsed | Observed result |
+| --- | --- | --- | --- |
+| `539df00` | paired | 411 s | Paired over loopback SSH, patched the guest, rebooted, captured, destroyed the source and reconstructed on a fresh VM. Rejected stale adoption and checked the original data. Two distinct scheduled windows completed after adoption. A disconnected duplicate did no upload. All three points extracted independently. |
+| `539df00` | local | 788 s | All twelve contract and artifact checks passed. Both kexec roles staged and verified offline. The isolated cache restored and verified 24 paths. The synthetic vault test rebuilt a fresh administrative client from a pinned signed checkpoint and rejected retired writers. |
+| `539df00` | takeover | 122 s | A missing second initrd part failed closed. Verified retry, reuse without the mirror, RAM handoff, plan tampering and cancellation refusals, confirmed replacement, disk boot and bootstrap. |
+| `f7ead8e` | cross-host | 528 s | Two simultaneous SSH writers, overcommit rejection, independent progress during denial and offline recovery on two fresh hosts passed after batching fixture setup. |
+
+Two paired attempts and two cross-host attempts ended on remote Incus
+transport errors. Each fixture was removed and checked before a fresh run.
+Only explicitly read-only exec calls gained retries for a lost operation.
+The driver reused the completed paired evidence on the same commit.
+The final cross-host change only grouped nested test setup commands.
+
+These checks used a local release mirror, simulated vault and synthetic
+SSH storage. The workstation-loss test and native replacement ran separately.
+The replacement test invoked the installed service with the timer paused
+for the relay. It did not qualify a live recurring writer, wall-clock
+timer delivery, public installer retrieval or physical boot.
+
 ## Numbered release downloads in the rotation rehearsal
 
 The disposable `native rotation` VM pulled signed state and numbered
