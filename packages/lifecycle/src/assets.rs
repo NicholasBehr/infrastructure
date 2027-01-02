@@ -25,11 +25,22 @@ pub fn validate(tag: &str, name: &str, digest: &str) -> Result<()> {
         || !matches!(
             (kind, name),
             ("image", "metadata.tar.xz" | "rootfs.tar.xz")
+                | (
+                    "kexec",
+                    "bundle.json"
+                        | "kernel"
+                        | "initrd"
+                        | "cmdline"
+                        | "takeover"
+                        | "resolve"
+                        | "SHA256SUMS"
+                )
+                | ("launcher", "infra-install")
                 | ("iso", "host.iso")
                 | ("closure", "closure.zst")
                 | ("controller", "controller")
         )
-        || (kind != "image" && id != digest)
+        || (kind != "image" && (kind != "kexec" || name == "bundle.json") && id != digest)
     {
         return Err("invalid release pin".into());
     }
@@ -87,7 +98,10 @@ fn receive(
 pub fn limit(name: &str) -> u64 {
     match name {
         "metadata.tar.xz" => 1 << 20,
-        "controller" => 64 << 20,
+        "bundle.json" | "SHA256SUMS" | "cmdline" => 16384,
+        "kernel" => 128 << 20,
+        "initrd" => 4 * CHUNK,
+        "controller" | "takeover" | "resolve" | "infra-install" => 64 << 20,
         _ => 16 * CHUNK,
     }
 }
@@ -121,30 +135,34 @@ pub fn fetch(tag: &str, name: &str, digest: &str, dest: &Path) -> Result<()> {
         limit(name),
         |suffix, limit, file| {
             let url = format!("{ORIGIN}/{suffix}");
-            let ok = Command::new("/run/current-system/sw/bin/curl")
-                .env_clear()
-                .args([
-                    "-q",
-                    "--proto",
-                    "=https",
-                    "--proto-redir",
-                    "=https",
-                    "--location",
-                    "--max-redirs",
-                    "3",
-                    "--fail",
-                    "--silent",
-                    "--connect-timeout",
-                    "15",
-                    "--max-time",
-                    "600",
-                    "--max-filesize",
-                    &limit.to_string(),
-                    "--output",
-                ])
-                .arg(file)
-                .arg(url)
-                .status()?;
+            let ok = Command::new(if Path::new("/run/current-system/sw/bin/curl").is_file() {
+                "/run/current-system/sw/bin/curl"
+            } else {
+                "/usr/bin/curl"
+            })
+            .env_clear()
+            .args([
+                "-q",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--location",
+                "--max-redirs",
+                "3",
+                "--fail",
+                "--silent",
+                "--connect-timeout",
+                "15",
+                "--max-time",
+                "600",
+                "--max-filesize",
+                &limit.to_string(),
+                "--output",
+            ])
+            .arg(file)
+            .arg(url)
+            .status()?;
             if !ok.success() {
                 return Err("GitHub release asset unavailable".into());
             }

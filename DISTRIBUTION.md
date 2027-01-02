@@ -80,3 +80,56 @@ ISO and closure file formats for future qualification.
 Retain every artifact referenced by an active deployment or rollback.
 Keep the separate encrypted offsite recovery copy for every retained backup.
 Do not rely on GitHub availability or cache retention for disaster recovery.
+
+## Pinned takeover
+
+The static x86_64 launcher uses two independent SHA-256 pins. Obtain both
+from the approved build record before contacting the mirror. Never accept
+pins from the download itself. The address of the executable is
+`launcher-<binary digest>/infra-install.000`. The bundle index is
+`kexec-<manifest digest>/bundle.json.000`. Its exact bytes bind the host
+role and the six file hashes. Kernel, initrd, command line, resolver,
+takeover script and checksum list use the same numbered parts as images.
+No install plan enters a release.
+
+For a **local rehearsal** in a private Linux working directory, set
+`tool` to the built `infra-install` executable and `bundle` to the realized
+`incus-kexec` or `gateway-kexec` directory. Use a new mirror each time.
+
+```sh
+mkdir -m 700 mirror
+binary=$(sha256sum "$tool" | cut -d' ' -f1)
+mkdir "mirror/launcher-$binary"
+"$tool" stage "launcher-$binary" infra-install "$binary" "$tool" "mirror/launcher-$binary"
+pin=$("$tool" stage-installer "$bundle" mirror)
+"$tool" verify-installer "$pin" disposable-01 --offline mirror
+```
+
+The index is staged last. Discard incomplete output on error. Keep each
+referenced launcher and bundle available through the recovery window.
+CI inspects builds only. Public upload and a real download rehearsal
+remain separate approvals.
+
+Once approved assets exist, a root operator in a trusted private directory
+on the disposable VM can use the following with the two trusted pins set.
+This example stops before kexec.
+
+```sh
+(
+  set -eu
+  umask 077
+  test "${#binary}" = 64
+  case "$binary" in *[!0-9a-f]*) exit 1 ;; esac
+  curl -q -fsSL --proto '=https' --proto-redir '=https' --max-filesize 67108864 \
+    "https://github.com/NicholasBehr/infrastructure/releases/download/launcher-$binary/infra-install.000" -o infra-install
+  echo "$binary  infra-install" | sha256sum -c -
+  chmod 700 infra-install
+  ./infra-install verify-installer "$pin" @plan.json
+)
+```
+
+The launcher caches complete verified files in the working directory
+and hashes them again before every use. It refuses a mismatched cached
+file. Inspect any mismatch before using a new directory. Verification
+checks the bundle and plan scope. Disk discovery and full machine checks
+run during [takeover](INSTALL.md#pinned-launcher).

@@ -2,6 +2,7 @@
 // This tool has no publishing credentials and never imports or runs its output.
 #[path = "../assets.rs"]
 mod assets;
+mod installer;
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
@@ -49,12 +50,16 @@ fn main() -> Result<()> {
         .collect::<Vec<_>>()
         .as_slice()
     {
+        ["stage-installer", source, out] => installer::prepare(Path::new(source), Path::new(out)),
+        [mode @ ("verify-installer" | "boot"), pin, input, opts @ ..] => {
+            installer::run(mode, pin, input, opts)
+        }
         ["stage", tag, name, digest, input, dir] => {
             stage(tag, name, digest, Path::new(input), Path::new(dir))
         }
         ["fetch", tag, name, digest, dest] => assets::fetch(tag, name, digest, Path::new(dest)),
         _ => Err(
-            "expected stage TAG NAME SHA256 SOURCE DIRECTORY or fetch TAG NAME SHA256 DESTINATION"
+            "expected stage TAG NAME SHA256 SOURCE DIRECTORY, fetch TAG NAME SHA256 DESTINATION, stage-installer BUNDLE OUTPUT, or boot|verify-installer SHA256 HOST|@PLAN [--prepare-debian] [--offline DIRECTORY]"
                 .into(),
         ),
     }

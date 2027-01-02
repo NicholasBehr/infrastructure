@@ -420,3 +420,26 @@ checks each recovery binding again before promotion. A missing guest, an
 extra guest, a substituted point or a hold blocks the trial.
 Remote cache transport, Secure Boot and physical firmware require
 separate qualification.
+
+## Pinned launcher
+
+Use the [release staging and verification procedure](DISTRIBUTION.md#pinned-takeover)
+first. The launcher runs on x86_64 Linux without Nix. A working system
+curl and trusted CA store are required for online retrieval. Run as root
+from the same private directory with the same pin and reviewed test plan.
+
+```sh
+./infra-install boot "$pin" @plan.json
+```
+
+This requests kexec and disconnects the shell. On a disposable Debian VM
+only, append `--prepare-debian` to allow apt to install missing tools.
+Append `--offline /absolute/mirror` for local parts. Omit the apt option
+for a completely offline machine. For a disposable trial, replacing
+`@plan.json` with a lowercase host ID requests discovery of the single
+disk, uplink and IPv6 configuration. The defaults reserve 1 GiB for EFI,
+4 GiB for swap and 48 GiB shared guest space on Incus. Supply a plan for
+other sizes or explicit addressing. The launcher accepts only single-disk
+test plans matching the pinned role. Keep console access throughout.
+Review the resolved plan and confirm erasure locally before installation.
+Retain the existing separate pairing and Tailscale approval steps.

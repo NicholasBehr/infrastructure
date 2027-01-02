@@ -19,5 +19,6 @@ pkgs.runCommand "host-takeover"
     cp ${../packages/host-install/takeover.sh} "$out/takeover"
     chmod +x "$out/takeover"
     cd "$out"
+    echo ${pkgs.lib.removeSuffix "-installer" config.networking.hostName} > role
     sha256sum kernel initrd cmdline takeover resolve > SHA256SUMS
   ''

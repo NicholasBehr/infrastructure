@@ -6,12 +6,15 @@
   age,
   borgbackup,
   curl,
+  glibc,
+  launcher ? false,
   fixture ? false,
   nativeTest ? false,
   referenceTest ? false,
 }:
 assert
   lib.count lib.id [
+    launcher
     fixture
     nativeTest
     referenceTest
@@ -46,5 +49,26 @@ rustPlatform.buildRustPackage (
       else
         [ ];
     meta.mainProgram = "infra-host";
+  }
+  // lib.optionalAttrs launcher {
+    pname = "infra-install";
+    cargoBuildFlags = [
+      "-p"
+      "lifecycle"
+      "--bin"
+      "release-assets"
+    ];
+    cargoTestFlags = [
+      "-p"
+      "lifecycle"
+      "--bin"
+      "release-assets"
+    ];
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C target-feature=+crt-static -L native=${glibc.static}/lib";
+    postInstall = ''
+      mv "$out/bin/release-assets" "$out/bin/infra-install"
+      if readelf -l "$out/bin/infra-install" | grep -q INTERP; then exit 1; fi
+    '';
+    meta.mainProgram = "infra-install";
   }
 )

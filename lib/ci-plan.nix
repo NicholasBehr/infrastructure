@@ -12,6 +12,7 @@ let
     else
       {
         inherit (contract) kind;
+        takeover = flake.packages.x86_64-linux."${target}-kexec".drvPath or null;
         inspection =
           if target == "reference" then flake.packages.x86_64-linux.lab-inspection.drvPath or null else null;
         check = flake.checks.x86_64-linux."artifact-${target}".drvPath;

@@ -103,6 +103,7 @@
           inventory = pkgs.writeText "lab-inventory.json" (builtins.toJSON self.lib.labInventory);
         };
         lab-planner = pkgs.callPackage ./packages/lifecycle/package.nix { fixture = true; };
+        infra-install = pkgs.callPackage ./packages/lifecycle/package.nix { launcher = true; };
         reference-controller = pkgs.callPackage ./packages/lifecycle/package.nix { referenceTest = true; };
         lab-backup = pkgs.callPackage ./packages/lifecycle/package.nix { nativeTest = true; };
         lab-inspection = lifecycleCheck.inspection;

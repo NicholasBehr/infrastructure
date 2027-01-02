@@ -115,7 +115,7 @@ jobs:
           cd "$RUNNER_TEMP/source"
           package=$(nix build --no-link --print-out-paths --no-update-lock-file --max-jobs 1 --cores 1 path:.#provision)
           variant=$(nix build --no-link --print-out-paths --no-update-lock-file path:.#lab-backup)
-          nix build --no-link --no-update-lock-file path:.#reference-controller
+          nix build --no-link --no-update-lock-file path:.#reference-controller path:.#infra-install
           python3 tests/cache.py "$package" "$variant"
       - id: plan
         name: Select changed artifacts and check service versions
@@ -198,6 +198,10 @@ jobs:
                     (.kind == "container" and ([.metadataSha256,.rootfsSha256,.incusFingerprint] | all(digest)))) |
             . + {repository:$repository, revision:$revision, tree:$tree, check:$check}
           ' "$result" > "$RUNNER_TEMP/inspection.json"
+          if jq -e '.kind == "host"' "$result" >/dev/null; then
+            bundle=$(nix build --no-update-lock-file --print-out-paths --out-link "$RUNNER_TEMP/kexec" "path:$src#$TARGET-kexec")
+            (cd "$bundle" && test "$(cat role)" = "$TARGET" && sha256sum -c SHA256SUMS)
+          fi
           if [[ "$TARGET" == reference ]]; then
             nix run --no-update-lock-file "path:$src#lab-inspection" -- "$RUNNER_TEMP/inspection.json" "$result"
           fi
