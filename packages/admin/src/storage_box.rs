@@ -2,7 +2,7 @@
 use super::*;
 
 const TITLE: &str = "infrastructure-storage-box-v1";
-const SERVER_KEY: &str =
+pub(super) const SERVER_KEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIICf9svRenC/PLKIL9nk6K/pxQgoiFC41wTNvoIncOxs";
 
 fn prompt(message: &str) -> Result<String> {
@@ -27,20 +27,21 @@ fn account(host: &str) -> Result<&str> {
 }
 
 fn verify_access(host: &str, pk: &str) -> Result<()> {
-    let user = account(host)?;
     let tmp = tempfile::tempdir()?;
-    fs::write(tmp.path().join("key.pub"), format!("{pk}\n"))?;
-    fs::write(
-        tmp.path().join("known"),
-        format!("[{host}]:23 {SERVER_KEY}\n"),
-    )?;
+    batch(host, pk, tmp.path(), "ls -l .ssh/authorized_keys\n")
+}
+fn batch(host: &str, pk: &str, dir: &Path, commands: &str) -> Result<()> {
+    let user = account(host)?;
+
+    fs::write(dir.join("key.pub"), format!("{pk}\n"))?;
+    fs::write(dir.join("known"), format!("[{host}]:23 {SERVER_KEY}\n"))?;
     let socket = env::var_os("SSH_AUTH_SOCK")
         .filter(|v| !v.is_empty())
         .ok_or("set SSH_AUTH_SOCK to the 1Password SSH agent")?;
     let mut cmd = Command::new(env!("SFTP"));
     cmd.env_clear()
         .env("SSH_AUTH_SOCK", socket)
-        .current_dir(tmp.path())
+        .current_dir(dir)
         .args([
             "-S",
             env!("SSH"),
@@ -64,7 +65,7 @@ fn verify_access(host: &str, pk: &str) -> Result<()> {
             "-oServerAliveCountMax=2",
             &format!("{user}@{host}"),
         ]);
-    invoke(&mut cmd, b"ls -l .ssh/authorized_keys\n")
+    invoke(&mut cmd, commands.as_bytes())
         .map_err(|_| "pinned SFTP check failed, check enrollment and the 1Password SSH agent")?;
     Ok(())
 }
@@ -152,5 +153,67 @@ pub fn qualify(cfg: &Config) -> Result<()> {
         }
     }
     println!("Verified test Storage Box access via 1Password");
+    Ok(())
+}
+
+pub(super) fn registered(cfg: &Config) -> Result<(String, String)> {
+    let vault = cfg.vault.as_deref().ok_or("missing vault")?;
+    let id = vault::lookup(vault, TITLE)?.ok_or("enroll storage first")?;
+    let (pk, host) = endpoint(vault, &id)?;
+    check!(
+        pk != cfg.signer && pk != SERVER_KEY && pk.len() == 80,
+        "invalid storage key"
+    );
+    Ok((pk, host.ok_or("complete storage enrollment")?))
+}
+
+// The provider has no compare-and-swap. Require a single administrator and
+// check the exact file immediately before rename and in a fresh session after.
+pub(super) fn change(
+    cfg: &Config,
+    expected: &str,
+    baseline: &[u8],
+    writer: &str,
+    render: impl Fn(&[u8]) -> Result<Vec<u8>>,
+) -> Result<()> {
+    let (pk, host) = registered(cfg)?;
+    check!(
+        host == expected
+            && pk != writer
+            && std::str::from_utf8(baseline)?
+                .lines()
+                .any(|line| line == pk || line.starts_with(&format!("{pk} "))),
+        "wrong storage administrator or destination"
+    );
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let get = || -> Result<Vec<u8>> {
+        batch(&host, &pk, dir, "get .ssh/authorized_keys current\n")?;
+        read(dir.join("current"))
+    };
+    let current = get()?;
+    let desired = render(&current)?;
+    if current != desired {
+        check!(
+            desired.len() <= LIMIT
+                && get()? == current
+                && registered(cfg)? == (pk.clone(), host.clone()),
+            "storage drift"
+        );
+        fs::write(dir.join("next"), &desired)?;
+        let stage = format!(".ssh/authorized_keys.{}", random()?);
+        batch(
+            &host,
+            &pk,
+            dir,
+            &format!("put next {stage}\nchmod 600 {stage}\nrename {stage} .ssh/authorized_keys\n"),
+        )
+        .map_err(|_| format!("update unconfirmed, inspect authorized_keys and {stage}"))?;
+        check!(
+            get()? == desired,
+            "provider readback mismatch, inspect access"
+        );
+    }
+    println!("Verified administrator access and exact writer policy");
     Ok(())
 }

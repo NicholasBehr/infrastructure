@@ -488,6 +488,68 @@ pinned image fingerprint as arguments, the test proof and escrow in that
 directory, staged files under `good` and the witness pin in `/run/witness.pub`.
 It deliberately leaves evidence in the disposable VM.
 
+## Signed recovery and replacement writer commands
+
+The following test-only flow assumes a private working directory, an initialized
+v2 state, the pinned 1Password SSH agent, and an independently verified source
+receipt. Use the recovery item from the selected vault and a quiescent encrypted
+copy. The source digest must come from the backup journal or an independent
+witness. Never obtain it from the unverified copy.
+
+```sh
+set -eu
+umask 077
+op item get "$item" --vault "$vault" --format=json |
+  infra recover-signed state cold-copy "$point" "$manifest" recovered > point.json
+```
+
+The client validates the exact archive and payload before asking the agent
+to sign the original manifest bytes. An interrupted signature may leave the
+verified output directory. Inspect it before choosing a new destination.
+Use the staged restore instructions below, then verify offline health,
+the original probe checksum, the replacement UUID and the new persist
+filesystem GUID at the console. Keep the old host fenced. Revoke and drain
+the old writer before the imported handoff. Save the acknowledged JSON
+output of `provision-ssh ... --replace-revoked ... --from-import ...` in
+`receipt.json`. Keep the original deployment escrow and repository.
+
+```sh
+infra authorize-adoption state receipt.json point.json "$uuid" "$guid" "$probe_sha256" > adopt.json
+infra backup-permit state receipt.json adopt.json "$prefix" > permit.json
+```
+
+The acknowledged receipt supplies the replacement installation pin. Earlier
+receipts without this pin cannot authorize adoption. Preserve those records
+for recovery and obtain a fresh verified delivery on the next replacement. The prefix is the
+existing private test namespace (`lab-` and 32 hex characters). These
+signatures grant separate actions. Transfer only those public envelopes.
+Use the verified test controller and the [adoption procedure](BACKUPS.md#returning-a-reconstructed-guest-to-reconciliation).
+Install the backup permit only when ready for the separate capture.
+
+### Temporary append-only access
+
+Use only a dedicated test account with one administrator, no concurrent
+editors and a trusted byte-for-byte administrator-only baseline. Keep the
+baseline outside the repository. Use the assigned hostname from the
+enrolled Storage Box item. Review the policy locally against a fresh
+download of the current authorization file before authorizing changes.
+
+```sh
+infra writer-policy state receipt.json grant "$prefix" baseline current > proposed
+infra writer-access state receipt.json grant "$prefix" baseline "$hostname" --apply
+# After the approved test, revoke even if the backup failed.
+infra writer-access state receipt.json revoke "$prefix" baseline "$hostname" --apply
+```
+
+The client checks the reserved peer, pinned provider key, administrator
+identity and exact remote bytes. It accepts only the baseline and that
+baseline plus one restricted writer. It stages a unique file, sets mode
+0600, renames it and verifies access in a fresh SFTP session. SFTP has no
+atomic compare-and-swap. A second editor can race the update. Stop on
+drift or an ambiguous result and inspect the remote file and any reported
+temporary path before retrying. Removing a key does not terminate active
+sessions. Confirm the writer is denied and prior sessions have drained.
+
 ## Restore a staged reference without transferring Borg credentials
 
 For the single-volume test deployment `reference-01`, first run the

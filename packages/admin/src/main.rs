@@ -35,6 +35,7 @@ mod agent;
 mod borg;
 mod direct;
 mod escrow;
+mod handoff;
 mod receive;
 #[cfg(feature = "legacy-fixture")]
 mod replacement;
@@ -547,6 +548,37 @@ fn main() -> Result<()> {
             || (cfg.schema == 2 && cfg.vault.as_deref().is_some_and(vault::valid)),
         "unsupported config"
     );
+    if let ["recover-signed", _, repo, point, expected, dest] = words.as_slice() {
+        let r = escrow::input()?;
+        let dest = Path::new(dest);
+        check!(cfg.schema == 2 && r.schema == 2, "test escrow required");
+        borg::stage(&r, Path::new(repo), point, expected, dest)?;
+        let raw = read(dest.join("recovery.json"))?;
+        let manifest: Value = decode(&raw)?;
+        let writer = manifest["binding"]["writer_sha256"]
+            .as_str()
+            .ok_or("missing source writer")?;
+        check!(
+            digest(&raw) == *expected
+                && writer.len() == 64
+                && writer.bytes().all(|b| b.is_ascii_hexdigit())
+                && writer != digest(cfg.signer.as_bytes()),
+            "changed or self-witnessed point"
+        );
+        let signed = agent::sign_body(
+            &cfg.signer,
+            "infrastructure-test-recovery-v1",
+            String::from_utf8(raw)?,
+        )?;
+        println!("{}", serde_json::to_string(&signed)?);
+        return Ok(());
+    }
+    if matches!(
+        words.first(),
+        Some(&"authorize-adoption" | &"writer-policy" | &"backup-permit" | &"writer-access")
+    ) {
+        return handoff::run(&root, &cfg, &words);
+    }
     if let ["import-escrow", _, identity, source, deployment, repository] = words.as_slice() {
         check!(cfg.schema == 2, "use new test state");
         return escrow::import(

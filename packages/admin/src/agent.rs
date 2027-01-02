@@ -75,11 +75,15 @@ pub fn sign(key: &str, pk: &str, ns: &str, value: &impl Serialize) -> Result<Sig
     if key != SELECTOR {
         return provision::sign(key, ns, value);
     }
+    sign_body(pk, ns, serde_json::to_string(value)?)
+}
+
+pub(super) fn sign_body(pk: &str, ns: &str, body: String) -> Result<Signed> {
     let socket =
         env::var_os("SSH_AUTH_SOCK").ok_or("set SSH_AUTH_SOCK to the 1Password SSH agent")?;
     let tmp = tempfile::tempdir()?;
     fs::write(tmp.path().join("signer.pub"), format!("{}\n", public(pk)?))?;
-    let body = serde_json::to_string(value)?;
+
     let signature = invoke(
         Command::new(SSH_KEYGEN)
             .env_clear()

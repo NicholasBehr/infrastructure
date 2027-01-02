@@ -1,0 +1,191 @@
+// Local, test-only operator actions. Never send the administrator key to the host.
+use super::*;
+
+record!(Receipt {
+    installation: String,
+    deployment: String,
+    host: String,
+    item: String,
+    provider_grant: String,
+    public_key: String,
+    repository: String,
+    writer: String
+});
+
+fn hash(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+impl Receipt {
+    fn load(root: &Path, cfg: &Config, path: &str) -> Result<(Self, Value)> {
+        let r: Self = decode(&read(path)?)?;
+        check!(
+            cfg.schema == 2
+                && name(&r.deployment)
+                && name(&r.host)
+                && r.provider_grant == "external"
+                && r.public_key == public(&r.public_key)?
+                && r.public_key != cfg.signer
+                && r.writer == digest(r.public_key.as_bytes())
+                && hash(&r.repository),
+            "invalid replacement receipt"
+        );
+        let dir = root.join(format!("import-{}", r.deployment));
+        check!(
+            hash(&r.installation) && decode::<Receipt>(&read(dir.join("acknowledged"))?)? == r,
+            "receipt not acknowledged"
+        );
+        let claim: Value = decode(&read(dir.join("handoff"))?)?;
+        let peer = provision::Peer {
+            host: r.host.clone(),
+            deployment: r.deployment.clone(),
+            admin: cfg.signer.clone(),
+            writer: r.public_key.clone(),
+        };
+        check!(
+            claim["peer"] == digest(&encode(&peer)?)
+                && claim["retired"] != r.writer
+                && read(dir.join("item"))? == r.item.as_bytes(),
+            "unreserved replacement peer"
+        );
+        Ok((r, claim))
+    }
+}
+
+pub fn run(root: &Path, cfg: &Config, args: &[&str]) -> Result<()> {
+    let [action, _, receipt, rest @ ..] = args else {
+        return Err("missing receipt".into());
+    };
+    let (r, claim) = Receipt::load(root, cfg, receipt)?;
+    match (*action, rest) {
+        ("writer-policy", [mode @ ("grant" | "revoke"), prefix, baseline, current]) => {
+            let original = read(baseline)?;
+            let installed = read(current)?;
+            let output = policy(
+                &original,
+                &installed,
+                &r.public_key,
+                &r.deployment,
+                prefix,
+                *mode == "grant",
+            )?;
+            std::io::stdout().write_all(&output)?;
+        }
+        ("writer-access", [mode @ ("grant" | "revoke"), prefix, baseline, host, "--apply"]) => {
+            let original = read(baseline)?;
+            storage_box::change(cfg, host, &original, &r.public_key, |current| {
+                policy(
+                    &original,
+                    current,
+                    &r.public_key,
+                    &r.deployment,
+                    prefix,
+                    *mode == "grant",
+                )
+            })?;
+        }
+        ("backup-permit", [adopt, prefix]) => {
+            let doc: Signed = decode(&read(adopt)?)?;
+            let a: Value = verify(&doc, "infrastructure-test-reference-adopt-v1", &cfg.signer)?;
+            check!(
+                a["deployment"] == r.deployment
+                    && a["host"] == r.host
+                    && a["writer"] == r.writer
+                    && a["manifest"] == claim["manifest"]
+                    && a["repository"] == r.repository
+                    && prefix
+                        .strip_prefix("lab-")
+                        .is_some_and(|v| v.len() == 32 && v.bytes().all(|b| b.is_ascii_hexdigit())),
+                "adoption or namespace mismatch"
+            );
+            let (pk, host) = storage_box::registered(cfg)?;
+            check!(pk != r.public_key, "administrator cannot be writer");
+            let permit = json!({"host":r.host,"deployment":r.deployment,"repository":r.repository,"uuid":a["uuid"],
+                "image":a["image"],"server_key":storage_box::SERVER_KEY,"account":host.split('.').next().unwrap(),"prefix":prefix});
+            let signed = agent::sign(
+                agent::SELECTOR,
+                &cfg.signer,
+                "infrastructure-test-reference-backup-v1",
+                &permit,
+            )?;
+            println!("{}", serde_json::to_string(&signed)?);
+        }
+        ("authorize-adoption", [proof, uuid, guid, probe]) => {
+            let signed: Signed = decode(&read(proof)?)?;
+            let m: Value = verify(&signed, "infrastructure-test-recovery-v1", &cfg.signer)?;
+            let manifest = digest(signed.body.as_bytes());
+            let guid = guid.parse::<u64>()?;
+            check!(
+                claim["manifest"] == manifest
+                    && claim["retired"] == m["binding"]["writer_sha256"]
+                    && m["scope"]["deployment"] == r.deployment
+                    && m["scope"]["repository_id"] == r.repository
+                    && m["scope"]["host"] != r.host
+                    && m["scope"]["uuid"] != *uuid
+                    && m["release"]["image"].as_str().is_some_and(hash)
+                    && hash(&r.installation)
+                    && hash(probe)
+                    && guid > 0
+                    && uuid.len() == 36
+                    && uuid
+                        .bytes()
+                        .enumerate()
+                        .all(|(i, b)| if matches!(i, 8 | 13 | 18 | 23) {
+                            b == b'-'
+                        } else {
+                            b.is_ascii_hexdigit()
+                        }),
+                "wrong recovery point or replacement identity"
+            );
+            let grant = json!({"deployment":r.deployment,"host":r.host,"repository":r.repository,
+                "writer":r.writer,"installation":r.installation,"uuid":uuid,"persist_guid":guid,
+                "manifest":manifest,"image":m["release"]["image"],"probe":probe});
+            let proof = agent::sign(
+                agent::SELECTOR,
+                &cfg.signer,
+                "infrastructure-test-reference-adopt-v1",
+                &grant,
+            )?;
+            println!("{}", serde_json::to_string(&proof)?);
+        }
+        _ => return Err("expected writer-policy or authorize-adoption arguments".into()),
+    }
+    Ok(())
+}
+
+fn policy(
+    original: &[u8],
+    current: &[u8],
+    key: &str,
+    id: &str,
+    prefix: &str,
+    grant: bool,
+) -> Result<Vec<u8>> {
+    let token = key.split_whitespace().nth(1).ok_or("invalid writer")?;
+    let path = format!("/home/{prefix}/deployments/{id}/repository");
+    let baseline = std::str::from_utf8(original)?;
+    check!(
+        prefix
+            .strip_prefix("lab-")
+            .is_some_and(|v| v.len() == 32 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+            && baseline.ends_with('\n')
+            && !baseline.contains(token)
+            && !baseline.contains(prefix)
+            && !baseline.contains("--restrict-to-repository")
+            && !baseline.contains('\0')
+            && key.len() == 80
+            && key != storage_box::SERVER_KEY,
+        "unexpected test baseline or namespace"
+    );
+    let active=format!("{baseline}restrict,command=\"borg-1.4 serve --append-only --restrict-to-repository {path}\" {key}\n");
+    let (before, after) = if grant {
+        (original, active.as_bytes())
+    } else {
+        (active.as_bytes(), original)
+    };
+    check!(
+        current == before || current == after,
+        "provider policy drift"
+    );
+    Ok(after.to_vec())
+}

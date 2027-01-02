@@ -199,6 +199,7 @@ pub fn send(
         }
         Via::Ssh => remote_peer(&cfg.signer, hostname, host, id, key, pin)?,
     };
+    let installation = pin;
     let pin = digest(&encode(&peer)?);
     check!(
         peer.admin == cfg.signer && peer.host == host && peer.deployment == id,
@@ -324,10 +325,16 @@ pub fn send(
     let ack: String = verify(&decode(&reply)?, ACK, &d.peer.writer)?;
     check!(ack == digest(&encode(&d)?), "delivery mismatch");
     if imported.is_some() {
-        println!(
-            "{}",
-            json!({"host":host,"deployment":id,"repository":r.repository,"writer":digest(d.peer.writer.as_bytes()),"public_key":d.peer.writer,"item":item,"provider_grant":"external"})
-        );
+        let receipt = encode(
+            &json!({"host":host,"deployment":id,"repository":r.repository,"writer":digest(d.peer.writer.as_bytes()),"public_key":d.peer.writer,"item":item,"provider_grant":"external","installation":installation}),
+        )?;
+        let dir = root.join(format!("import-{id}"));
+        let path = dir.join("acknowledged");
+        if !path.try_exists()? {
+            atomic(&dir, "acknowledged", &receipt)?;
+        }
+        check!(read(path)? == receipt, "changed delivery receipt");
+        println!("{}", std::str::from_utf8(&receipt)?);
         return Ok(());
     }
     if let Some(old) = replace {

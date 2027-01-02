@@ -15,9 +15,22 @@ pkgs.runCommand "admin-escrow"
           set -eu
           test "''${@: -1}" = u123456@u123456.your-storagebox.de
           test -s key.pub && test ! -e key || exit 1
-          test "$SSH_AUTH_SOCK" = /mock/agent
           read -r command
-          test "$command" = "ls -l .ssh/authorized_keys"
+          case "$command" in
+            "ls -l .ssh/authorized_keys") test "$SSH_AUTH_SOCK" = /mock/agent ;;
+            "get .ssh/authorized_keys current")
+              [[ "$SSH_AUTH_SOCK" == */fixture-authorized ]]
+              ${pkgs.coreutils}/bin/cp "$SSH_AUTH_SOCK" current ;;
+            "put next .ssh/authorized_keys."*)
+              [[ "$SSH_AUTH_SOCK" == */fixture-authorized ]]
+              stage="''${command#put next }"
+              read -r permissions
+              read -r publish
+              test "$permissions" = "chmod 600 $stage"
+              test "$publish" = "rename $stage .ssh/authorized_keys"
+              ${pkgs.coreutils}/bin/cp next "$SSH_AUTH_SOCK" ;;
+            *) exit 1 ;;
+          esac
           [[ "$(<known)" = "[u123456.your-storagebox.de]:23 ssh-ed25519 "* ]]
         '';
       }))

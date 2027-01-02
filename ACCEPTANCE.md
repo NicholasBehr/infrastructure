@@ -5,6 +5,18 @@ machine tests below used the restricted Incus test project, isolated machines
 and synthetic data. Only the explicitly authorized Storage Box exercise used
 hosted backup storage. No production secrets were used.
 
+## Administrative handoff qualification
+
+The offline admin contract exercised an agent-signed recovery witness from
+the verified original bytes, delivery acknowledgment, adoption and a
+separately signed backup permit. A synthetic SFTP process checked the
+staged rename, readback, idempotent grant, revocation and exact restoration
+of the administrator file. Changed authorization bytes, destination and
+peer, unsafe namespace and invalid volume identity were refused. The mock
+uses a local file and no external SSH connection. These new CLI commands
+still need a live operator rehearsal. The previous cloud rehearsal used
+manual steps and does not qualify them.
+
 ## Console takeover on an occupied disk
 
 `tests/takeover.py` created a GPT and ext4 partition in an isolated VM,

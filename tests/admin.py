@@ -218,9 +218,13 @@ with tempfile.TemporaryDirectory() as tmp:
     # The existing signed archive, not a newly initialized repository,
     # authorizes the one destination chosen after external revocation.
     body = Path("recovered/recovery.json").read_text()
-    signature = run("ssh-keygen", "-Y", "sign", "-n", "infrastructure-test-recovery-v1",
-                    "-f", "signer", data=body)
-    Path("old-point").write_text(json.dumps(dict(body=body,signature=signature+"\n")))
+    restore = ["infra","recover-signed","import-state",source/"repository",json.loads(body)["recovery_point"],
+               hashlib.sha256(body.encode()).hexdigest(),"restored"]
+    with agent():
+        run("ssh-add","signer")
+        witnessed = run(*restore, data=imported)
+    assert json.loads(witnessed)["body"] == body
+    Path("old-point").write_text(witnessed)
     plan = dict(plans["vm"]["provisioning"], id="peer", hostname="peer",
                 guests={"archive":record["assignment"]})
     Path("handoff-plans").write_text(json.dumps({"peer":{"provisioning":plan}}))
@@ -241,6 +245,34 @@ with tempfile.TemporaryDirectory() as tmp:
     assert receipt["repository"] == record["repository"] and receipt["writer"] != old
     assert receipt["provider_grant"] == "external"
     assert hashlib.sha256(receipt["public_key"].encode()).hexdigest() == receipt["writer"]
+    Path("replacement.json").write_text(result)
+    prefix = "lab-" + "d"*32
+    policy = ["infra","writer-policy","import-state","replacement.json"]
+    baseline = Path("signer.pub").read_text()
+    Path("original").write_text(baseline)
+    rendered = run(*policy, "grant", prefix, "original", "original") + "\n"
+    assert rendered.startswith(baseline) and rendered.endswith(receipt["public_key"]+"\n")
+    assert f"borg-1.4 serve --append-only --restrict-to-repository /home/{prefix}/deployments/archive/repository" in rendered
+    Path("installed").write_text(rendered)
+    assert run(*policy,"grant",prefix,"original","installed")+"\n" == rendered
+    assert run(*policy,"revoke",prefix,"original","installed")+"\n" == baseline
+    Path("drift").write_text(rendered+"# unexpected\n")
+    run(*policy,"revoke",prefix,"original","drift",fail=True)
+    run(*policy,"grant","../bad","original","original",fail=True)
+    run(*policy,"grant",prefix,"installed","installed",fail=True)
+    adopt = ["infra","authorize-adoption","import-state","replacement.json","old-point",
+             "bac11111-aaaa-aaaa-aaaa-bbbbbbbbbbbb","18446744073709551614","b"*64]
+    with agent():
+        run("ssh-add","signer")
+        signed = json.loads(run(*adopt))
+        body = json.loads(signed["body"])
+        assert body["installation"] == handoff[8]
+        assert body["writer"] == receipt["writer"] and body["persist_guid"] == int(adopt[-2])
+        assert body["manifest"] == hashlib.sha256(Path("recovered/recovery.json").read_bytes()).hexdigest()
+        run(*adopt[:-2],"0",adopt[-1],fail=True)
+        Path("replacement.json").write_text(json.dumps(dict(receipt,host="changed")))
+        run(*adopt,fail=True)
+        run(*policy,"grant",prefix,"original","original",fail=True)
     assert record["passphrase"] not in result
     assert not Path("import-state/deployments/archive").exists()
     assert Path("vault.json").read_text() == imported
@@ -305,6 +337,32 @@ with tempfile.TemporaryDirectory() as tmp:
     complete(hostname="u123455.your-storagebox.de", username="u123455")
     complete()
     assert not Path("unsupported-edit").exists()
+    Path("replacement.json").write_text(result)
+    Path("adoption").write_text(json.dumps(signed))
+    with agent():
+        run("ssh-add","signer")
+        permit = json.loads(run("infra","backup-permit","import-state","replacement.json","adoption",prefix))
+        assert json.loads(permit["body"])["account"] == "u123456"
+    remote=Path("fixture-authorized").absolute()
+    os.environ["SSH_AUTH_SOCK"]=str(remote)
+    original=Path("storage.pub").read_bytes()
+    remote.write_bytes(original)
+    access = ["infra","writer-access","import-state","replacement.json"]
+    options = [prefix,"storage.pub",hostname,"--apply"]
+    run(*access,"grant",*options[:-2],"u123455.your-storagebox.de","--apply",fail=True)
+    assert remote.read_bytes()==original
+    run(*access,"grant",*options)
+    installed=remote.read_bytes()
+    assert installed.startswith(original) and receipt["public_key"].encode() in installed
+    run(*access,"grant",*options)
+    assert remote.read_bytes()==installed
+    remote.write_bytes(installed+b"# drift\n")
+    run(*access,"revoke",*options,fail=True)
+    assert remote.read_bytes()==installed+b"# drift\n"
+    remote.write_bytes(installed)
+    run(*access,"revoke",*options)
+    assert remote.read_bytes()==original
+    os.environ["SSH_AUTH_SOCK"]="/mock/agent"
     saved = Path("vault.json").read_bytes()
     assert json.loads(saved)["public key"] == Path("storage.pub").read_text()
     assert json.loads(saved)["id"] == json.loads(pending)["id"]
