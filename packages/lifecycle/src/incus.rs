@@ -196,7 +196,25 @@ impl Scope {
     fn nic(&self) -> Value {
         json!({"type":"nic","name":"eth0","network":self.network})
     }
+    pub(super) fn labels<'a>(&'a self, r: &'a Release) -> [(&'static str, &'a str); 6] {
+        [
+            ("user.service.revision", &r.revision),
+            ("user.infrastructure.version", &r.version),
+            ("user.infrastructure.host", &self.host),
+            ("user.infrastructure.service", &self.service),
+            ("user.infrastructure.deployment", &self.deployment),
+            ("user.infrastructure.upgrade", &self.upgrade),
+        ]
+    }
     pub fn check(&self, r: &Release, state: State) -> Result<()> {
+        self.check_instance(r, state, false)
+    }
+    pub(super) fn check_instance(
+        &self,
+        r: &Release,
+        state: State,
+        reconstructed: bool,
+    ) -> Result<()> {
         let all = list(&["list", "local:", "--project", PROJECT, "--format", "json"])?;
         let mut matches = all.iter().filter(|row| {
             row["name"] == self.instance
@@ -223,12 +241,11 @@ impl Scope {
                     }
                 && c["volatile.uuid"] == self.uuid
                 && c["volatile.base_image"] == r.image
-                && c["user.service.revision"] == r.revision
-                && c["user.infrastructure.version"] == r.version
-                && c["user.infrastructure.host"] == self.host
-                && c["user.infrastructure.service"] == self.service
-                && c["user.infrastructure.deployment"] == self.deployment
-                && c["user.infrastructure.upgrade"] == self.upgrade
+                && self.labels(r).iter().all(|(key, value)| if reconstructed {
+                    c[*key].is_null()
+                } else {
+                    c[*key] == *value
+                })
                 && c["limits.cpu"] == self.cpu.to_string()
                 && c["limits.memory"] == format!("{}MiB", self.memory_mib)
                 && c["boot.autostart"] == if online { "true" } else { "false" }

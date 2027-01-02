@@ -39,10 +39,13 @@ def permit(vm, escrow, key, account="fixture", prefix=""):
     row, = guest
     assert row["name"] == ID and row["project"] == "test"
     config = row["expanded_config"]
-    body = json.dumps(dict(host="vm", deployment=ID, repository=next(f["value"] for f in json.loads(escrow)["fields"] if f["label"]=="repository"),
+    body = json.dumps(dict(host=config["user.infrastructure.host"], deployment=ID, repository=next(f["value"] for f in json.loads(escrow)["fields"] if f["label"]=="repository"),
                            uuid=config["volatile.uuid"], image=config["volatile.base_image"],
                            server_key=" ".join(key.split()[:2]), account=account, prefix=prefix))
-    signature = vm.guest("ssh-keygen -Y sign -q -n infrastructure-test-reference-backup-v1 -f /root/signer",
+    if config["user.infrastructure.host"] == "peer":
+        signature = sign(body, "infrastructure-test-reference-backup-v1")
+    else:
+        signature = vm.guest("ssh-keygen -Y sign -q -n infrastructure-test-reference-backup-v1 -f /root/signer",
                          input=body.encode()).decode()
     Path("permit").write_text(json.dumps(dict(body=body, signature=signature)))
     vm.push("permit", PERMIT)
@@ -52,7 +55,8 @@ def local_capture(vm, escrow, admin, wrapper):
     paths = run("nix-store", "-qR", admin).decode().splitlines()
     ssh = next(Path(p, "bin") for p in paths if Path(p, "bin/sshd").exists())
     borg = next(Path(p, "bin/borg") for p in paths if Path(p, "bin/borg").exists())
-    run(ssh/"ssh-keygen", "-qt", "ed25519", "-N", "", "-f", "server")
+    if not Path("server").exists():
+        run(ssh/"ssh-keygen", "-qt", "ed25519", "-N", "", "-f", "server")
     writer = json.loads(vm.guest(f"cat /var/lib/host-provision/writers/{ID}/peer",read_only=True))["writer"]
     assert writer.startswith("ssh-ed25519 ") and len(writer.split()) == 2
     home = REPO.parents[2].absolute()
@@ -92,7 +96,7 @@ def completed(vm, proof):
     return receipt
 
 
-def recover(source, iso, plan, admin, proof, receipt):
+def recover(source, iso, plan, admin, proof, receipt, controller, wrapper):
     escrow, probe, checksum = proof
     point = receipt["recovery_point"]
     image = json.loads((ROOT/"packages/lifecycle/src/reference-patch.json").read_text())["release"]["image"]
@@ -133,3 +137,68 @@ def recover(source, iso, plan, admin, proof, receipt):
         target.guest(INSIDE + "test ! -e /persist/after-capture")
         assert target.guest(INSIDE + "sha256sum /persist/kept", read_only=True) == checksum
         print("fresh host recovered the pinned root, 4 GiB persist-only layout and exact pre-loss data", flush=True)
+
+        if wrapper is not None:
+            adopt(target, admin, controller, wrapper, proof, receipt)
+
+
+def sign(body, namespace):
+    return run("ssh-keygen", "-Y", "sign", "-q", "-n", namespace, "-f", "witness",
+               input=body.encode()).decode()
+
+
+def signed(data, namespace):
+    body = json.dumps(data, separators=(",", ":"))
+    return json.dumps(dict(body=body, signature=sign(body, namespace))).encode()
+
+
+def adopt(vm, admin, controller, wrapper, proof, receipt):
+    escrow, probe, checksum = proof
+    vm.tools(controller)
+    cli = admin/"bin/infra"
+    writers = "/var/lib/host-provision/writers"
+    vm.guest(f"""cd /root
+    umask 077
+    cut -d' ' -f1,2 witness.pub >/etc/infrastructure/backup-admin.pub
+    mkdir -p -m700 {writers}
+    {cli} direct-init {writers} peer {ID} witness.pub
+    mv good recovered""")
+    peer = json.loads(vm.guest(f"cat {writers}/{ID}/peer", read_only=True))
+    fields = {f["label"]:f["value"] for f in json.loads(escrow)["fields"]}
+    delivery = dict(peer=peer, repository=fields["repository"], locator=f"deployments/{ID}/repository",
+                    passphrase=fields["passphrase"], assignment=dict(service="reference", protected=["persist"]))
+    vm.guest(f"{cli} direct-accept {writers}/{ID}", input=signed(delivery, "infrastructure-test-direct-v1"))
+    vm.guest("umask 077; cat >/root/probe", input=probe)
+    row, = json.loads(vm.guest("incus list local: --project test --format json", read_only=True))
+    guid = int(vm.guest(f"zfs get -Hp -o value guid system/incus/fast/custom/test_{ID}-persist", read_only=True))
+    pin = vm.guest("sha256sum /var/lib/host-provision/keys/reader.pub", read_only=True).split()[0].decode()
+    grant = dict(host="peer", installation=pin, deployment=ID, repository=fields["repository"],
+                 uuid=row["expanded_config"]["volatile.uuid"], persist_guid=guid,
+                 image=receipt["release"]["image"], manifest=receipt["manifest_sha256"],
+                 probe=hashlib.sha256(probe).hexdigest(), writer=hashlib.sha256(peer["writer"].encode()).hexdigest())
+    old = receipt["binding"]["writer_sha256"]
+    assert old != grant["writer"] and grant["uuid"] != receipt["instance_id"]
+    ns = "infrastructure-test-reference-adopt-v1"
+    cmd = f"{controller}/bin/lifecycle adopt"
+    for change in (dict(writer=old), dict(persist_guid=guid+1), dict(probe="0"*64)):
+        vm.guest(f"""cd /root
+        if {cmd}; then exit 1; fi
+        test ! -e {BASE}/controller
+        test ! -e {BASE}/{ID}/placement""", input=signed(dict(grant, **change), ns))
+    vm.guest(f"cd /root; {cmd}", input=signed(grant, ns))
+    vm.guest(f"cd /root; if {cmd}; then exit 1; fi", input=signed(grant, ns))
+    vm.outer("restart", vm.vm, "--timeout", "120")
+    vm.wait("systemctl is-active infra-reconcile.timer && " + INSIDE + "systemctl is-active reference.service")
+    vm.guest("systemctl stop infra-reconcile.timer; systemctl start infra-reconcile.service")
+    assert vm.guest(INSIDE + "sha256sum /persist/kept", read_only=True) == checksum
+    print("replacement rejected stale writer, wrong GUID, probe and replay, reconciled after reboot", flush=True)
+    local_capture(vm, escrow, admin, wrapper)
+    new = completed(vm, proof)
+    assert new["recovery_point"] != receipt["recovery_point"]
+    assert new["binding"]["writer_sha256"] == grant["writer"]
+    assert new["scope"]["repository_id"] == fields["repository"]
+    assert new["instance_id"] == grant["uuid"]
+    for entry in (receipt, new):
+        run(cli, "recover-point", REPO, entry["recovery_point"], entry["manifest_sha256"],
+            entry["recovery_point"], input=escrow)
+    print("independently recovered both points after writer rotation", flush=True)

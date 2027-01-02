@@ -209,6 +209,7 @@ def rehearse(provider=None):
     receipt = build("checks.x86_64-linux.artifact-reference")
     candidate = build("lab-candidate-check")
     import paired_backup as backup
+    wrapper = None
     if provider is None:
         paths = run("nix-store", "-qR", build("infra-test")).decode().splitlines()
         wrapper = next(Path(p, "lib/libnss_wrapper.so") for p in paths if Path(p, "lib/libnss_wrapper.so").exists())
@@ -226,7 +227,7 @@ def rehearse(provider=None):
             vm.install(plan)
             qualify(vm, admin)
             placement(vm, controller, receipt, candidate, capture)
-        backup.recover(vm, iso, plan, admin, proof, receipt_state)
+        backup.recover(vm, iso, plan, admin, proof, receipt_state, controller, wrapper)
 
 
 if __name__ == "__main__":

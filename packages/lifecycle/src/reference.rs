@@ -28,7 +28,13 @@ struct Image {
     rootfs: String,
 }
 
-fn authorize(plan: &Desired, signature: String) -> Result<(Scope, String)> {
+struct Binding {
+    scope: Scope,
+    pin: String,
+    writer: String,
+    admin: String,
+}
+fn binding(plan: &Desired) -> Result<Binding> {
     let identity = fs::read_to_string("/etc/infrastructure/identity")?;
     let fields: Vec<_> = identity.split_whitespace().collect();
     let &["test", host, "incus", hostname, _] = fields.as_slice() else {
@@ -80,12 +86,8 @@ fn authorize(plan: &Desired, signature: String) -> Result<(Scope, String)> {
                 == Some(&peer.writer),
         "wrong writer key"
     );
-    let body = format!("[\"{host}\",\"{pin}\",\"{repo}\",\"{writer}\",{PLAN}]");
-    let grant = digest(body.as_bytes());
-    provision::verify::<Value>(&provision::Signed { body, signature }, NS, &admin)
-        .map_err(|_| "first-install signature mismatch")?;
-    Ok((
-        Scope {
+    Ok(Binding {
+        scope: Scope {
             schema: 1,
             project: PROJECT.into(),
             repository: "NicholasBehr/infrastructure".into(),
@@ -111,8 +113,136 @@ fn authorize(plan: &Desired, signature: String) -> Result<(Scope, String)> {
                 },
             )]),
         },
-        grant,
-    ))
+        pin,
+        writer,
+        admin,
+    })
+}
+
+fn authorize(plan: &Desired, signature: String) -> Result<(Scope, String)> {
+    let Binding {
+        scope,
+        pin,
+        writer,
+        admin,
+    } = binding(plan)?;
+    let host = &scope.host;
+    let repo = &scope.repository_id;
+    let body = format!("[\"{host}\",\"{pin}\",\"{repo}\",\"{writer}\",{PLAN}]");
+    let grant = digest(body.as_bytes());
+    provision::verify::<Value>(&provision::Signed { body, signature }, NS, &admin)
+        .map_err(|_| "first-install signature mismatch")?;
+    Ok((scope, grant))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Adoption {
+    host: String,
+    installation: String,
+    deployment: String,
+    repository: String,
+    writer: String,
+    uuid: String,
+    persist_guid: u64,
+    image: String,
+    manifest: String,
+    probe: String,
+}
+
+fn adoption(plan: &mut Desired, bytes: &[u8]) -> Result<(Scope, String, Adoption)> {
+    let Binding {
+        mut scope,
+        pin,
+        writer,
+        admin,
+    } = binding(plan)?;
+    let signed: provision::Signed = serde_json::from_slice(bytes)?;
+    let a: Adoption = provision::verify(&signed, "infrastructure-test-reference-adopt-v1", &admin)
+        .map_err(|_| "invalid adoption signature")?;
+    plan.image = serde_json::from_str(PATCH)?;
+    require!(
+        a.host == scope.host
+            && a.installation == pin
+            && a.deployment == scope.deployment
+            && a.repository == scope.repository_id
+            && a.writer == writer
+            && a.image == plan.image.release.image
+            && hex(&a.manifest, 64)
+            && hex(&a.probe, 64),
+        "wrong replacement binding"
+    );
+    scope.uuid = a.uuid.clone();
+    scope.volumes.get_mut("persist").unwrap().guid = a.persist_guid;
+    scope.validate(
+        &plan.deployment,
+        &fs::read_to_string("/etc/infrastructure/identity")?,
+    )?;
+    Ok((scope, digest(signed.body.as_bytes()), a))
+}
+
+// The signed handoff pins the new local identities. Check the reconstruction
+// receipt and original probe before adding lifecycle labels to the guest.
+fn adopt(scope: &Scope, r: &Release, a: &Adoption, grant: &str) -> Result<()> {
+    let parent = Path::new(BASE).join(&scope.deployment);
+    let _lease = lifecycle_lock(&parent)?;
+    let lock = backup::instance_lock(&scope.instance)?;
+    lock.try_lock()?;
+    prepare_directory(Path::new("/run/infrastructure-lifecycle/client"))?;
+    let dir = parent.join("placement");
+    require!(
+        !held(&parent)?
+            && !dir.try_exists()?
+            && !parent.join("current.json").try_exists()?
+            && fs::read_dir("/var/lib/incus-backup/journals")?
+                .all(|e| e.is_ok_and(|v| v.file_name() == "reference-01.lock")),
+        "existing placement or history"
+    );
+    let manifest = read(Path::new("recovered/recovery.json"))?;
+    let m: Value = serde_json::from_slice(&manifest)?;
+    require!(
+        digest(&manifest) == a.manifest
+            && m["scope"]["repository_id"] == scope.repository_id
+            && m["scope"]["deployment"] == scope.deployment
+            && m["release"] == json!(r),
+        "wrong source recovery point"
+    );
+    let ds = format!("system/host/recovery/{}", a.manifest);
+    let local = |key: &str| zfs(&["get", "-Hp", "-s", "local", "-o", "value", key, &ds]);
+    let copies: Vec<Value> = serde_json::from_str(&local("infrastructure:publication")?)?;
+    let attempt = local("infrastructure:attempt")?;
+    let rows = list(&["list", "local:", "--project", PROJECT, "--format", "json"])?;
+    require!(
+        rows.len() == 1
+            && local("infrastructure:state")? == "reconstructed"
+            && local("infrastructure:guest")? == a.uuid
+            && copies.len() == 1
+            && copies[0]["guid"] == a.persist_guid
+            && hex(&attempt, 64)
+            && rows[0]["expanded_config"]["user.infrastructure.attempt"] == attempt
+            && rows[0]["expanded_config"]["user.infrastructure.recovery"] == a.manifest,
+        "wrong reconstruction receipt"
+    );
+    scope.check_instance(r, State::Isolated, true)?;
+    let probe = read(Path::new("probe"))?;
+    require!(digest(&probe) == a.probe, "wrong recovery probe");
+    let tmp = tempfile::tempdir_in(&parent)?;
+    let mut file = File::create_new(tmp.path().join("probe"))?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    file.write_all(&probe)?;
+    file.sync_all()?;
+    health(scope, tmp.path(), "verify")?;
+    scope.check_instance(r, State::Isolated, true)?;
+    let labels = scope.labels(r).map(|(key, value)| format!("{key}={value}"));
+    let target = format!("local:{}", scope.instance);
+    let mut args = vec!["config", "set", &target, "--project", PROJECT];
+    args.extend(labels.iter().map(String::as_str));
+    incus(&args)?;
+    scope.check(r, State::Isolated)?;
+    save_placement(scope, grant, &tmp.path().join("identity.json"))?;
+    fs::rename(tmp.path(), dir)?;
+    File::open(parent)?.sync_all()?;
+    Ok(())
 }
 
 fn health(scope: &Scope, dir: &Path, mode: &str) -> Result<()> {
@@ -308,7 +438,21 @@ pub(super) fn check_release(candidate: bool) -> Result<()> {
     Ok(())
 }
 
-fn reconcile(plan: &Desired, mut scope: Scope, grant: &str, capture: bool) -> Result<()> {
+fn save_placement(scope: &Scope, grant: &str, record: &Path) -> Result<()> {
+    backup::save(
+        record,
+        &json!({"grant":grant,"uuid":scope.uuid,"guids":{"persist":scope.volumes["persist"].guid},"repository":scope.repository_id,"service":scope.service_id,"installation":digest(&read(Path::new("/var/lib/host-provision/keys/reader.pub"))?)}),
+    )?;
+    Ok(())
+}
+
+fn reconcile(
+    plan: &Desired,
+    mut scope: Scope,
+    grant: &str,
+    capture: bool,
+    adopted: Option<Adoption>,
+) -> Result<()> {
     let id = &plan.deployment;
     let parent = Path::new(BASE).join(id);
     let _lease = lifecycle_lock(&parent)?;
@@ -325,10 +469,24 @@ fn reconcile(plan: &Desired, mut scope: Scope, grant: &str, capture: bool) -> Re
     let assets = Path::new(BASE).join("reference");
     let journal = parent.join("current.json").try_exists()?;
     require!(
-        !capture || (journal && record.try_exists()?),
+        !capture || ((journal || adopted.is_some()) && record.try_exists()?),
         "capture requires committed patch"
     );
     let offer = assets.join("patch.sig");
+    if let Some(a) = adopted {
+        require!(
+            !journal
+                && !offer.try_exists()?
+                && record.try_exists()?
+                && digest(&read(&dir.join("probe"))?) == a.probe,
+            "incomplete or conflicting adoption"
+        );
+        let facts: Value = serde_json::from_slice(&read(&record)?)?;
+        require!(
+            facts["uuid"] == a.uuid && facts["guids"]["persist"] == a.persist_guid,
+            "changed adoption identity"
+        );
+    }
     let candidate = if offer.try_exists()? {
         Some(patch(
             &assets.join("intent.sig"),
@@ -439,10 +597,7 @@ fn reconcile(plan: &Desired, mut scope: Scope, grant: &str, capture: bool) -> Re
         health(&scope, &dir, "verify")?;
         scope.check(release, State::Isolated)?;
         if fresh {
-            backup::save(
-                &record,
-                &json!({"grant":grant,"uuid":scope.uuid,"guids":{"persist":scope.volumes["persist"].guid},"repository":scope.repository_id,"service":scope.service_id,"installation":digest(&read(Path::new("/var/lib/host-provision/keys/reader.pub"))?)}),
-            )?;
+            save_placement(&scope, grant, &record)?;
         }
         Ok(())
     };
@@ -465,30 +620,38 @@ fn reconcile(plan: &Desired, mut scope: Scope, grant: &str, capture: bool) -> Re
 }
 
 pub(super) fn run(args: &[&str]) -> Result<()> {
-    let plan: Desired = serde_json::from_str(PLAN)?;
+    let mut plan: Desired = serde_json::from_str(PLAN)?;
     let base = Path::new(BASE);
     let assets = base.join("reference");
     let sig = assets.join("intent.sig");
     match args {
-        ["install"] => {
+        [action @ ("install" | "adopt")] => {
             let mut signature = String::new();
             std::io::stdin().take(8193).read_to_string(&mut signature)?;
             require!(signature.len() <= 8192, "oversized signature");
-            authorize(&plan, signature.clone())?;
+
             let _lock = lifecycle_lock(base)?;
             require!(
                 !base.join("controller").try_exists()? && !assets.try_exists()?,
                 "existing controller or partial installation"
             );
             let tmp = tempfile::tempdir_in(base)?;
-            if Path::new("metadata.tar.xz").try_exists()? {
+            let file = if *action == "adopt" {
+                let (scope, grant, a) = adoption(&mut plan, signature.as_bytes())?;
+                adopt(&scope, &plan.image.release, &a, &grant)?;
+                "adopt.json"
+            } else {
+                authorize(&plan, signature.clone())?;
+                "intent.sig"
+            };
+            if *action == "install" && Path::new("metadata.tar.xz").try_exists()? {
                 for part in ["metadata.tar.xz", "rootfs.tar.xz"] {
                     fs::copy(part, tmp.path().join(part))?;
                     File::open(tmp.path().join(part))?.sync_all()?;
                 }
             }
-            fs::write(tmp.path().join("intent.sig"), signature)?;
-            File::open(tmp.path().join("intent.sig"))?.sync_all()?;
+            fs::write(tmp.path().join(file), signature)?;
+            File::open(tmp.path().join(file))?.sync_all()?;
             fs::copy(env::current_exe()?, tmp.path().join("controller"))?;
             File::open(tmp.path().join("controller"))?.sync_all()?;
             File::open(tmp.path())?.sync_all()?;
@@ -518,9 +681,23 @@ pub(super) fn run(args: &[&str]) -> Result<()> {
                         .success(),
                 "host preparation incomplete"
             );
-            let (scope, grant) = authorize(&plan, fs::read_to_string(sig)?)?;
-            reconcile(&plan, scope, &grant, *action == "capture-reference")
+            let handoff = assets.join("adopt.json");
+            let (scope, grant, adopted) = if handoff.try_exists()? {
+                require!(!sig.try_exists()?, "conflicting authorities");
+                let (scope, grant, a) = adoption(&mut plan, &read(&handoff)?)?;
+                (scope, grant, Some(a))
+            } else {
+                let (scope, grant) = authorize(&plan, fs::read_to_string(sig)?)?;
+                (scope, grant, None)
+            };
+            reconcile(
+                &plan,
+                scope,
+                &grant,
+                *action == "capture-reference",
+                adopted,
+            )
         }
-        _ => Err("expected install, enable-patch, reconcile or capture-reference".into()),
+        _ => Err("expected install, adopt, enable-patch, reconcile or capture-reference".into()),
     }
 }

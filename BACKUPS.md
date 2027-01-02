@@ -9,7 +9,7 @@ Two copies of the same service need different repositories and writer grants.
 ## Paired reference rehearsal
 
 The test controller accepts one explicit `capture-reference` after a committed
-reference patch. It requires its Borg runtime closure and a paired administrator
+reference patch or an explicit adoption on a fresh replacement. It requires its Borg runtime closure and a paired administrator
 signature in `/etc/infrastructure/reference-backup.json`. The signature uses
 `infrastructure-test-reference-backup-v1` and binds the host, deployment,
 repository ID, instance UUID, image fingerprint, SSH server key, account and
@@ -32,6 +32,30 @@ signed recovery record and stages the stream in quarantine before creating
 the Incus volume. Starting the isolated guest is a separate test action.
 The rehearsal supplies the witness independently of Borg. Durable external
 receipt retention and automated provider provisioning remain rollout gates.
+
+### Returning a reconstructed guest to reconciliation
+
+Keep the old host powered off. Revoke its writer and drain existing sessions
+before granting the replacement access to the same repository. Verify the
+isolated restore and its original probe, then pair the new installation and
+deliver its fresh writer binding. The Storage Box grant is a separate step.
+
+On the replacement, run the verified reference controller's `adopt` command
+from the private restore directory containing `recovered/recovery.json` and
+the original `probe`. Supply the signed JSON envelope on stdin. The paired
+administrator signs the exact body under `infrastructure-test-reference-adopt-v1`.
+The body pins the host, installation, deployment, repository, writer, UUID,
+persist filesystem GUID (an unsigned integer), image fingerprint, manifest
+digest and probe digest. See [the handoff test](tests/paired_backup.py) for
+the field names. The GUID identifies the new filesystem, not its source snapshot.
+
+Adoption checks the local reconstruction receipt, isolation, release, devices
+and probe before applying lifecycle labels. It creates no new guest, volume,
+upgrade journal or network device. A partial installation requires inspection.
+Keep the controller closure rooted. After reboot, verify that the timer brought
+the same isolated guest back and that the probe still passes. Authorize a new
+capture with a separate backup permit for the replacement. Independently
+verify both recovery points before retiring the old disk or any backup.
 
 ## Enrollment boundary
 

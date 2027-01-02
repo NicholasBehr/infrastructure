@@ -15,6 +15,15 @@ reconstructed the isolated guest and passed the application probe, payload
 checksum and post-capture marker checks. Cleanup of both VMs and ISO volumes
 was verified. This run used a local Borg server.
 
+The extended offline rehearsal in `tests/provision-socket.py` paired a new
+writer with that same repository after source removal. Adoption rejected
+the previous writer, an incorrect filesystem GUID, a mismatched probe and
+replay. The replacement reconciled after reboot, preserved the payload,
+captured a distinct second point and refused duplicate capture. Independent
+extraction with the mock vault verified both points after rotation. The
+second capture sent about 2.3 MB from the VM and received 281 MB including
+image verification. Both VM and ISO cleanups passed.
+
 In the separate operator-run cloud test, the Mac recovered the original
 enrollment probe from local encrypted escrow, imported it into native
 1Password fields and verified the seed downloaded from hosted storage.
@@ -31,9 +40,11 @@ reference 1.0.1 from the signed files. The restore used no Borg credentials
 on the replacement. An early readiness poll reported command not found.
 The subsequent offline application check passed, the restored token matched
 the source checksum and the container was running without a NIC. The
-replacement has not yet demonstrated automatic reconciliation or a fresh
-backup using its own writer. Keep the source fenced and the recovery point
-retained until handoff is verified.
+replacement received a fresh deployment writer using the same escrow
+and repository. The operator installed the restricted grant, verified the
+authorization file, then restored the original file and confirmed admin
+access before deleting both disposable servers. The offsite point remains.
+Live adoption, reboot and a second capture remain open for a future host.
 
 ## Deployment escrow and cross-host recovery
 
