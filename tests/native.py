@@ -1,4 +1,5 @@
 """Disposable test fixture shared by all native scenarios. Requires infra-test."""
+import shlex
 import shutil
 import contextlib
 import hashlib
@@ -197,17 +198,24 @@ class VM:
         name=spec["name"]
         assert name in ("demo","second")
         inside=INSIDE.replace("local:demo","local:"+name)
+        # One remote shell per uninterrupted setup phase. A lost acknowledgement
+        # aborts the fixture without replaying any of its mutations.
+        commands = []
+        def nested(*args):
+            commands.append(shlex.join(["incus", *args, *TEST]))
+        def flush():
+            self.guest("\n".join(commands))
+            commands.clear()
         if name=="demo" or self.owner=="peer":
             for file in ["metadata.tar.xz", "rootfs.tar.xz"]:
                 self.push(Path(image["artifact"])/file, "/run/"+file)
-            self.guest("incus image import /run/metadata.tar.xz /run/rootfs.tar.xz local: --project test")
-        def nested(*args):
-            run("incus", "exec", self.vm, *TEST, "-T", "--", "/run/current-system/sw/bin/incus", *args, *TEST)
+            nested("image", "import", "/run/metadata.tar.xz", "/run/rootfs.tar.xz", "local:")
         nested("init", "local:"+image["incusFingerprint"], "local:"+name, "--no-profiles", "-s", "fast",
                "-d", f"root,size={spec['rootMiB']}MiB", "-c", f"limits.cpu={spec['cpu']}",
                "-c", f"limits.memory={spec['memoryMiB']}MiB", "-c", "boot.autostart=false")
         if spec["service"]=="prowlarr":
             nested("start","local:"+name)
+            flush()
             self.wait(inside+"systemctl is-active multi-user.target")
             self.guest("if "+inside+"systemctl is-active prowlarr; then exit 1; fi")
             nested("stop","local:"+name,"--timeout","90")
@@ -218,6 +226,7 @@ class VM:
             nested("config", "device", "add", "local:"+name, role, "disk", "pool="+disk["pool"],
                    "source="+name+"-"+role, "path=/"+role)
         nested("start", "local:"+name)
+        flush()
         self.wait(inside+f"systemctl is-active {spec['service']}.service")
         if spec["service"]=="reference":
             token = secrets.token_hex(32).encode()
