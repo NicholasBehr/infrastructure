@@ -23,7 +23,8 @@ def run(*args, **kw):
     timeout=kw.pop("timeout",240)
     # Only repeat reads or identical uploads of immutable test inputs.
     # Never replay unknown outcomes of remote commands.
-    repeatable=(kw.pop("read_only",False) or args[:3]==("incus","file","push") or args[:2] in (("incus","list"),("incus","project"),("incus","remote"))
+    read_only = kw.pop("read_only", False)
+    repeatable=(read_only or args[:3]==("incus","file","push") or args[:2] in (("incus","list"),("incus","project"),("incus","remote"))
               or args[:4]==("incus","storage","volume","list")
               or (args[:2]==("incus","exec") and "--" in args
                   and args[args.index("--")+1]=="/run/current-system/sw/bin/cat"))
@@ -40,7 +41,9 @@ def run(*args, **kw):
         except subprocess.CalledProcessError as error:
             preflight_failed=(initial_request and not error.output and
                               error.stderr.startswith(discovery) and len(error.stderr.splitlines())==1)
-            if attempt==2 or not (preflight_failed or (repeatable and b"Unable to connect to:" in error.stderr)):
+            lost_read = (read_only and args[:2] == ("incus", "exec")
+                         and not error.output and error.stderr.strip() == b"Error: Operation not found")
+            if attempt==2 or not (preflight_failed or lost_read or (repeatable and b"Unable to connect to:" in error.stderr)):
                 sys.stderr.buffer.write(error.stderr)
                 raise
             time.sleep(1+attempt)

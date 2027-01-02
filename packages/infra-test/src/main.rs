@@ -1,5 +1,6 @@
 // One entry point for CI and the isolated integration lab. This binary never
-// invokes a provider or runs a VM without an explicit native scenario.
+// invokes a live provider. Only native and acceptance can launch lab VMs.
+mod acceptance;
 use serde_json::Value;
 use std::{
     env, fs,
@@ -30,6 +31,10 @@ fn output(cmd: &mut Command) -> Result<String> {
     Ok(String::from_utf8(result.stdout)?.trim().to_owned())
 }
 fn build(target: &str, roots: Option<&Path>) -> Result<String> {
+    // A private link is both the GC root and the per-invocation build cache.
+    if let Some(link) = roots.map(|dir| dir.join(target)).filter(|l| l.is_symlink()) {
+        return store_path(&link);
+    }
     // Release the evaluator before realization on low-memory development hosts.
     let drv = output(Command::new("nix").args([
         "path-info",
@@ -42,7 +47,7 @@ fn build(target: &str, roots: Option<&Path>) -> Result<String> {
     }
     let mut cmd = Command::new("nix-store");
     if let Some(dir) = roots {
-        // Each native scenario owns the links for exactly its lifetime.
+        // One scenario or sequential acceptance run owns these links.
         // The nested VM needs canonical paths, not the builder's symlinks.
         let link = dir.join(target);
         cmd.arg("--add-root").arg(link).arg("--indirect");
@@ -57,7 +62,10 @@ fn build(target: &str, roots: Option<&Path>) -> Result<String> {
         "1",
         &drv,
     ]))?;
-    let output = fs::canonicalize(result)?;
+    store_path(Path::new(&result))
+}
+fn store_path(path: &Path) -> Result<String> {
+    let output = fs::canonicalize(path)?;
     if output.parent() != Some(Path::new("/nix/store")) {
         return Err("unexpected build output".into());
     }
@@ -67,7 +75,31 @@ fn check(name: &str, roots: Option<&Path>) -> Result<String> {
     eprintln!("checking {name}");
     build(&format!("checks.x86_64-linux.{name}"), roots)
 }
-fn native(scenario: &str) -> Result<()> {
+fn native(scenario: &str, roots: &Path) -> Result<()> {
+    let build = |target: &str| build(target, Some(roots));
+    let check = |name: &str| check(name, Some(roots));
+    let mut cmd = Command::new(env!("PYTHON"));
+    cmd.args(["-E", "-B"]);
+    if matches!(scenario, "takeover" | "paired") {
+        let takeover = scenario == "takeover";
+        cmd.arg(if takeover {
+            "tests/takeover.py"
+        } else {
+            "tests/provision-socket.py"
+        })
+        .arg(check("artifact-incus")?)
+        .arg(check("install")?);
+        if takeover {
+            cmd.arg(build("incus-kexec")?).arg(build("infra-install")?);
+        } else {
+            cmd.arg(build("admin")?)
+                .arg(build("reference-controller")?)
+                .arg(check("artifact-reference")?)
+                .arg(build("lab-candidate-check")?)
+                .arg(env!("NSS"));
+        }
+        return run(&mut cmd);
+    }
     let role = scenario.strip_prefix("host-");
     let attr = if scenario == "cross-host" {
         "path:.#lib.labCrossInventory".to_owned()
@@ -85,14 +117,9 @@ fn native(scenario: &str) -> Result<()> {
     if plans["vm"]["install"]["project"] != "test" || plans["vm"]["runtime"]["project"] != "test" {
         return Err("test inventory required".into());
     }
-    let scratch = tempfile::tempdir()?;
-    let build = |target: &str| build(target, Some(scratch.path()));
-    let check = |name: &str| check(name, Some(scratch.path()));
-    let plan = scratch.path().join("inventory.json");
+    let plan = roots.join("inventory.json");
     fs::write(&plan, inventory)?;
-    let mut cmd = Command::new(env!("PYTHON"));
     cmd.args([
-        "-B",
         if role.is_some() {
             "tests/native-host.py"
         } else {
@@ -135,8 +162,12 @@ fn native(scenario: &str) -> Result<()> {
             }
         }
     }
+    run(&mut cmd)
+}
+
+fn run(cmd: &mut Command) -> Result<()> {
     if !cmd.status()?.success() {
-        return Err("native qualification failed".into());
+        return Err("qualification failed".into());
     }
     Ok(())
 }
@@ -153,15 +184,16 @@ fn main() -> Result<()> {
     {
         ["local", names @ ..] if names.iter().all(|n| CHECKS.contains(n)) => {
             for name in if names.is_empty() { CHECKS } else { names } {
-                check(name,None)?;
+                check(name, None)?;
             }
             Ok(())
         }
-        ["native", scenario @ ("install" | "backup" | "selection" | "rotation" | "occupied" | "multi" | "multi-recovery" | "cross-host" | "recovery" | "host-incus" | "host-gateway" | "canary")] => {
-            native(scenario)
+        ["native", scenario] if acceptance::is_native(scenario) => {
+            native(scenario, tempfile::tempdir()?.path())
         }
+        ["acceptance", args @ ..] => acceptance::run(args),
         _ => Err(
-            "usage: infra-test local [CHECK ...] | native install|backup|selection|rotation|occupied|multi|multi-recovery|cross-host|recovery|host-incus|host-gateway|canary".into(),
+            "usage: infra-test local [CHECK ...] | native SCENARIO | acceptance [GATE ...] | acceptance --retry GATE (see HARNESS.md)".into(),
         ),
     }
 }

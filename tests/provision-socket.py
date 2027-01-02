@@ -6,7 +6,7 @@ import sys
 import tempfile
 
 from native import VM, run, ROOT
-from takeover import build
+from takeover import arguments
 
 
 def qualify(vm, admin):
@@ -200,25 +200,15 @@ def placement(vm, controller, receipt, candidate, capture=None):
     print("reboot preserved identity and persistence, refused incomplete placement", flush=True)
 
 
-def rehearse(provider=None):
-    iso = build("incus-iso") / "iso/incus-installer.iso"
-    plan = json.loads((build("checks.x86_64-linux.install") / "single.json").read_bytes())
-    plan["storage"]["sharedMiB"] = 8192
-    admin = build("admin")
-    controller = build("reference-controller")
-    receipt = build("checks.x86_64-linux.artifact-reference")
-    candidate = build("lab-candidate-check")
+def rehearse(iso, install, admin, controller, receipt, candidate, wrapper):
     import paired_backup as backup
-    wrapper = None
-    if provider is None:
-        paths = run("nix-store", "-qR", build("infra-test")).decode().splitlines()
-        wrapper = next(Path(p, "lib/libnss_wrapper.so") for p in paths if Path(p, "lib/libnss_wrapper.so").exists())
-        def provider(vm, escrow):
-            backup.local_capture(vm, escrow, admin, wrapper)
+    plan = json.loads(install.read_bytes())
+    plan["storage"]["sharedMiB"] = 8192
+
     def capture(vm):
         nonlocal proof, receipt_state
         proof = backup.setup(vm, controller)
-        provider(vm, proof[0])
+        backup.local_capture(vm, proof[0], admin, wrapper)
         receipt_state = backup.completed(vm, proof)
     proof = receipt_state = None
     with tempfile.TemporaryDirectory() as tmp:
@@ -231,4 +221,4 @@ def rehearse(provider=None):
 
 
 if __name__ == "__main__":
-    rehearse()
+    rehearse(*arguments("paired"))

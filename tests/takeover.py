@@ -1,16 +1,28 @@
 """Opt-in, offline takeover of a newly allocated lab-test VM. Run at repo root."""
+import json
+import os
 from pathlib import Path
+import sys
 
-from native import VM, run
-
-
-def build(target):
-    drv = run("nix", "path-info", "--derivation", "path:.#" + target).decode().strip()
-    return Path(run("nix-store", "--realise", "--option", "max-jobs", "1",
-                    "--option", "cores", "1", drv, timeout=1800).decode().strip())
+from native import VM
 
 
-def qualify(vm, bundle, plan):
+def arguments(scenario):
+    # Old script entry points delegate artifact resolution to the same Rust driver.
+    if not __debug__ or os.getuid() == 0:
+        raise ValueError("unprivileged fixture with assertions required")
+    os.umask(0o077)
+    if len(sys.argv) == 1:
+        os.execlp("nix", "nix", "run", "--no-update-lock-file", "--max-jobs", "1",
+                  "--cores", "1", "path:.#infra-test", "--", "native", scenario)
+    host, install, *tools = map(Path, sys.argv[1:])
+    iso, = (Path(json.loads(host.read_bytes())["artifact"]) / "iso").glob("*.iso")
+    plan = json.loads((install / "single.json").read_bytes())
+    assert plan["project"] == "test" and plan["id"] == "vm" and plan["system"] == "incus"
+    return iso, install / "single.json", *tools
+
+
+def qualify(vm, bundle, plan, launcher):
     vm.outer("start", vm.vm)
     vm.wait("command -v host-install")
     assert vm.inspect() == "Running"
@@ -19,6 +31,7 @@ def qualify(vm, bundle, plan):
     for f in bundle.iterdir():
         vm.push(f, "/mnt/test/" + f.name)
     vm.push(plan, "/mnt/test/plan.json")
+    vm.push(launcher, "/mnt/test/infra-install")
     vm.guest("""cd /mnt/test
     set -- /nix/store/*-kexec-tools-*/bin /nix/store/*-cpio-*/bin
     test "$#" = 2
@@ -28,7 +41,19 @@ def qualify(vm, bundle, plan):
     jq '.storage.disk="auto"' plan.json > next
     mv next plan.json
     ./resolve expected
-    sh ./takeover --boot-installer""")
+    chmod 700 infra-install
+    mkdir mirror
+    pin=$(./infra-install stage-installer . mirror)
+    dir=mirror/kexec-$pin
+    test ! -e "$dir/plan.json.000"
+    test -s "$dir/initrd.001"
+    mv "$dir/initrd.001" missing
+    if ./infra-install verify-installer "$pin" @plan.json --offline mirror; then exit 1; fi
+    test ! -e "kexec-cache-$pin/initrd"
+    mv missing "$dir/initrd.001"
+    ./infra-install verify-installer "$pin" @plan.json --offline mirror
+    mv mirror offline
+    ./infra-install boot "$pin" @plan.json --offline mirror""", timeout=240)
     vm.wait("test -f /run/plan.json")
     assert vm.inspect() == "Running"
     vm.guest("""trap 'cat /run/refusal /run/cancel >&2 2>/dev/null || true' ERR
@@ -87,8 +112,6 @@ def qualify(vm, bundle, plan):
 
 
 if __name__ == "__main__":
-    bundle = build("incus-kexec")
-    iso = build("incus-iso") / "iso/incus-installer.iso"
-    plan = build("checks.x86_64-linux.install") / "single.json"
+    iso, plan, bundle, launcher = arguments("takeover")
     with VM().create(iso) as vm:
-        qualify(vm, bundle, plan)
+        qualify(vm, bundle, plan, launcher / "bin/infra-install")

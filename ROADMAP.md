@@ -11,11 +11,17 @@ completed isolated recovery, signed adoption, reboot and continued backup
 to the original repository. Preserve both recovery points, escrow and
 independent journal evidence.
 
-Prioritize direct retrieval of the verified installer from GitHub Releases
-before another cloud installation. Reuse the [release part protocol](DISTRIBUTION.md)
-and [takeover](INSTALL.md) with an independently trusted bootstrap pin.
-Rehearse locally first. Publication of installer assets requires separate
-approval.
+Before another cloud installation, qualify anonymous retrieval with
+approved [launcher and bundle pins](DISTRIBUTION.md#pinned-takeover).
+The [local harness](HARNESS.md) exercises the mirror without publishing.
+Public installer distribution still requires separate approval.
+
+Before another live replacement, preserve the [ownership checkpoint](ADMIN.md#recover-an-imported-deployment-after-losing-the-mac)
+and independent latest digest outside the administering machine. Confirm a
+fresh client can recover without access to that machine. Recurring backup
+after adoption is limited to the synthetic loopback provider. Qualifying
+a hosted schedule requires a separate bounded exercise and revocation
+check. Never reuse a one-shot hosted permit as standing authority.
 
 Separate rollout gates include protected release freshness and revocation,
 physical boot and recovery, and per-workload migration approval. The historical

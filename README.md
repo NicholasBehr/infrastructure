@@ -147,6 +147,9 @@ nix run path:.#lab-inspection -- inspection.json "$(jq -r .check inspection.json
 
 ## Validation
 
+See the [qualification harness](HARNESS.md) for resumable gates and the
+[pinned installer](DISTRIBUTION.md#pinned-takeover) for offline release staging.
+
 On x86_64 Linux with Nix flakes enabled, run the checks sequentially.
 
 ```sh
