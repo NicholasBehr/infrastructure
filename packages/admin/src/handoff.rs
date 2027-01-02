@@ -35,6 +35,8 @@ struct Claim {
     history: Vec<Retirement>,
     #[serde(default)]
     installation: Option<String>,
+    #[serde(default)]
+    recovery_only: bool,
 }
 
 impl Claim {
@@ -64,6 +66,7 @@ pub fn reserve(
         retired: source.into(),
         history: Vec::new(),
         installation: Some(installation.into()),
+        recovery_only: false,
     };
     let prior = previous
         .map(|(host, writer)| -> Result<_> {
@@ -88,7 +91,8 @@ pub fn reserve(
         );
         if active.peer == claim.peer {
             check!(
-                active.manifest == claim.manifest
+                !active.recovery_only
+                    && active.manifest == claim.manifest
                     && active.retired == source
                     && active
                         .installation
@@ -134,8 +138,31 @@ pub fn reserve(
 impl Receipt {
     fn load(root: &Path, cfg: &Config, path: &str) -> Result<(Self, Claim)> {
         let r: Self = decode(&read(path)?)?;
+        r.validate(cfg)?;
+        let dir = root.join(format!("import-{}", r.deployment));
+        let claim: Claim = decode(&read(dir.join("handoff"))?)?;
+        check!(
+            !claim.recovery_only
+                && claim
+                    .installation
+                    .as_ref()
+                    .is_none_or(|p| p == &r.installation)
+                && decode::<Receipt>(&read(dir.join(claim.receipt_name()))?)? == r,
+            "receipt not acknowledged"
+        );
+        r.check_peer(cfg, &claim)?;
+        check!(
+            read(dir.join("item"))? == r.item.as_bytes(),
+            "escrow item changed"
+        );
+        Ok((r, claim))
+    }
+    fn validate(&self, cfg: &Config) -> Result<()> {
+        let r = self;
         check!(
             cfg.schema == 2
+                && hash(&r.installation)
+                && vault::valid(&r.item)
                 && name(&r.deployment)
                 && name(&r.host)
                 && r.provider_grant == "external"
@@ -145,17 +172,10 @@ impl Receipt {
                 && hash(&r.repository),
             "invalid replacement receipt"
         );
-        let dir = root.join(format!("import-{}", r.deployment));
-        let claim: Claim = decode(&read(dir.join("handoff"))?)?;
-        check!(
-            hash(&r.installation)
-                && claim
-                    .installation
-                    .as_ref()
-                    .is_none_or(|p| p == &r.installation)
-                && decode::<Receipt>(&read(dir.join(claim.receipt_name()))?)? == r,
-            "receipt not acknowledged"
-        );
+        Ok(())
+    }
+    fn check_peer(&self, cfg: &Config, claim: &Claim) -> Result<()> {
+        let r = self;
         let peer = provision::Peer {
             host: r.host.clone(),
             deployment: r.deployment.clone(),
@@ -165,11 +185,130 @@ impl Receipt {
         check!(
             claim.peer == digest(&encode(&peer)?)
                 && claim.retired != r.writer
-                && read(dir.join("item"))? == r.item.as_bytes(),
+                && hash(&claim.manifest)
+                && hash(&claim.retired)
+                && claim.history.iter().all(|h| hash(&h.peer)
+                    && hash(&h.manifest)
+                    && hash(&h.retired)
+                    && hash(&h.writer)
+                    && h.writer != r.writer
+                    && h.retired != r.writer),
             "unreserved replacement peer"
         );
-        Ok((r, claim))
+        Ok(())
     }
+}
+
+// A signature proves origin. The caller must pin the most recent digest
+// separately, since a lost workstation has no trusted local high-water mark.
+const CHECKPOINT: &str = "infrastructure-test-handoff-checkpoint-v1";
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Checkpoint {
+    vault: String,
+    escrow: String,
+    receipt: Receipt,
+    claim: Claim,
+}
+
+pub fn export(root: &Path, cfg: &Config, path: &str, output: &str) -> Result<()> {
+    let (receipt, claim) = Receipt::load(root, cfg, path)?;
+    let vault = cfg.vault.clone().ok_or("missing test vault")?;
+    let dir = root.join(format!("import-{}", receipt.deployment));
+    let (_, r) = escrow::load(&dir, &vault, &receipt.deployment, None)?;
+    check!(r.repository == receipt.repository, "changed repository");
+    let envelope = Checkpoint {
+        vault,
+        escrow: digest(&encode(&r)?),
+        receipt,
+        claim,
+    };
+    let signed = encode(&agent::sign(
+        agent::SELECTOR,
+        &cfg.signer,
+        CHECKPOINT,
+        &envelope,
+    )?)?;
+    let path = Path::new(output);
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(&signed)?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(path)?;
+    File::open(parent)?.sync_all()?;
+    println!("{}", digest(&signed));
+    Ok(())
+}
+
+pub fn restore(
+    root: &Path,
+    cfg: &Config,
+    path: &str,
+    pin: &str,
+    proof: &str,
+    repo: &str,
+    dest: &str,
+) -> Result<()> {
+    let raw = read(path)?;
+    check!(digest(&raw) == pin, "wrong handoff checkpoint");
+    let Checkpoint {
+        vault,
+        escrow,
+        receipt,
+        mut claim,
+    } = verify(&decode(&raw)?, CHECKPOINT, &cfg.signer)?;
+    receipt.validate(cfg)?;
+    receipt.check_peer(cfg, &claim)?;
+    let id = &receipt.deployment;
+    let dir = root.join(format!("import-{id}"));
+    let policy = Policy::load(root)?;
+    check!(
+        cfg.vault.as_ref() == Some(&vault)
+            && !claim.recovery_only
+            && !dir.try_exists()?
+            && !root.join("deployments").join(id).try_exists()?
+            && !root.join("replacement").try_exists()?
+            && fs::read_dir(root.join("hosts"))?.next().is_none()
+            && policy.active(id).is_none()
+            && !policy.revoked(id),
+        "wrong vault or existing owner state"
+    );
+    let witness: Signed = decode(&read(proof)?)?;
+    let doc: Value = verify(&witness, "infrastructure-test-recovery-v1", &cfg.signer)?;
+    let point = doc["recovery_point"].as_str().ok_or("missing point")?;
+    let manifest = digest(witness.body.as_bytes());
+    let writer = &doc["binding"]["writer_sha256"];
+    check!(
+        (manifest == claim.manifest && *writer == claim.retired)
+            || (doc["scope"]["host"] == receipt.host && *writer == receipt.writer),
+        "checkpoint does not cover this recovery point"
+    );
+    agent::prove(&cfg.signer)?;
+    let tmp = tempfile::tempdir_in(root)?;
+    atomic(tmp.path(), "creating", escrow.as_bytes())?;
+    atomic(tmp.path(), "item", receipt.item.as_bytes())?;
+    let (_, r) = escrow::load(tmp.path(), &vault, id, None)?;
+    check!(
+        r.repository == receipt.repository,
+        "wrong checkpoint repository"
+    );
+    borg::stage(&r, Path::new(repo), point, &manifest, Path::new(dest))?;
+
+    // Never reinstall an acknowledgement or permit re-delivery to the old
+    // destination. A fresh writer requires explicit verified supersession.
+    claim.recovery_only = true;
+    atomic(tmp.path(), "handoff", &encode(&claim)?)?;
+    fs::rename(tmp.path(), dir)?;
+    File::open(root)?.sync_all()?;
+    println!(
+        "{}",
+        json!({"deployment":id,"previous_host":receipt.host,
+        "previous_public_key":receipt.public_key,"capture_writer":writer})
+    );
+    Ok(())
 }
 
 pub fn run(root: &Path, cfg: &Config, args: &[&str]) -> Result<()> {

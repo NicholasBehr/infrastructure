@@ -149,6 +149,9 @@ fn init(root: &Path, legacy: Option<&str>, key: &str, options: &[&str]) -> Resul
     let vault = match options {
         [] => None,
         ["--test-vault", id] if vault::valid(id) => Some(id.to_string()),
+        ["--existing-test-vault", id] if key == agent::SELECTOR && vault::valid(id) => {
+            Some(id.to_string())
+        }
         _ => return Err("expected --test-vault and immutable vault ID".into()),
     };
     check!(legacy.is_some() || vault.is_some(), "vault required");
@@ -168,7 +171,10 @@ fn init(root: &Path, legacy: Option<&str>, key: &str, options: &[&str]) -> Resul
         #[cfg(feature = "legacy-fixture")]
         identity,
         signer: if key == agent::SELECTOR {
-            agent::init(vault.as_deref().ok_or("test vault required")?)?
+            agent::init(
+                vault.as_deref().ok_or("test vault required")?,
+                matches!(options, ["--existing-test-vault", _]),
+            )?
         } else {
             signer(key)?
         },
@@ -526,8 +532,8 @@ fn main() -> Result<()> {
             println!("recovered probe for {}", r.deployment);
             return Ok(());
         }
-        ["init", root, key, "--test-vault", vault] => {
-            return init(Path::new(root), None, key, &["--test-vault", vault])
+        ["init", root, key, mode @ ("--test-vault" | "--existing-test-vault"), vault] => {
+            return init(Path::new(root), None, key, &[mode, vault])
         }
         #[cfg(feature = "legacy-fixture")]
         ["init", root, identity, key, opts @ ..] => {
@@ -548,6 +554,12 @@ fn main() -> Result<()> {
             || (cfg.schema == 2 && cfg.vault.as_deref().is_some_and(vault::valid)),
         "unsupported config"
     );
+    if let ["export-handoff", _, receipt, output] = words.as_slice() {
+        return handoff::export(&root, &cfg, receipt, output);
+    }
+    if let ["recover-handoff", _, checkpoint, pin, proof, repo, dest] = words.as_slice() {
+        return handoff::restore(&root, &cfg, checkpoint, pin, proof, repo, dest);
+    }
     if let ["recover-signed", _, repo, point, expected, dest] = words.as_slice() {
         let r = escrow::input()?;
         let dest = Path::new(dest);

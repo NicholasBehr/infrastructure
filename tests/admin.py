@@ -316,6 +316,64 @@ with tempfile.TemporaryDirectory() as tmp:
     run(*policy,"grant",prefix,"original","original",fail=True)
     assert Path("vault.json").read_text() == imported
     print("legacy reservation, repeated handoff, retired writer and stale receipt rejection passed")
+    # Lose the original admin directory after three consecutive reservations.
+    # Only the signed checkpoint, independently recorded pin, signed point,
+    # encrypted repository and existing vault travel to the replacement client.
+    Path("replacement.json").write_text(current_receipt)
+    checkpoint = Path("handoff.checkpoint")
+    with agent():
+        run("ssh-add","signer")
+        export = ["infra","export-handoff","import-state","replacement.json",checkpoint]
+        latest = run(*export)
+        assert latest == hashlib.sha256(checkpoint.read_bytes()).hexdigest()
+        assert record["passphrase"] not in checkpoint.read_text()
+        assert record["probe"] not in checkpoint.read_text()
+        run(*export,fail=True)
+        Path("import-state").rename("out-of-service")
+        fresh = "fresh-admin"
+        existing = ["infra","init",fresh,"@1password","--existing-test-vault","v"*26]
+        run(*existing,fail=True)
+        assert Path("vault.json").read_text() == imported and not Path(fresh).exists()
+        # The single-item mock can expose either signer or Borg item at a time.
+        Path("vault.json").write_text(json.dumps({"id":"s"*26, "vault":{"id":"v"*26},
+            "title":"infrastructure-admin-signer-v1","public key":Path("signer.pub").read_text()}))
+        assert run(*existing) == " ".join(Path("signer.pub").read_text().split()[:2])
+        Path("vault.json").write_text(imported)
+        restore = ["infra","recover-handoff",fresh,checkpoint,latest,
+                   "old-point",source/"repository","fresh-payload"]
+        run(*restore[:4],"0"*64,*restore[5:],fail=True)
+        edited=json.loads(checkpoint.read_bytes())
+        edited["body"] += " "
+        Path("tampered").write_text(json.dumps(edited))
+        run(*restore[:3],"tampered",hashlib.sha256(Path("tampered").read_bytes()).hexdigest(),
+            *restore[5:],fail=True)
+        run(*restore[:5],checkpoint,*restore[6:],fail=True)
+        run(*restore[:6],"missing-repository",restore[7],fail=True)
+        Path("duplicate").touch()
+        run(*restore,fail=True)
+        Path("duplicate").unlink()
+        assert not (Path(fresh)/"import-archive").exists()
+        assert not Path("fresh-payload").exists()
+        restored=json.loads(run(*restore))
+        assert restored["previous_public_key"] == json.loads(current_receipt)["public_key"]
+        assert restored["capture_writer"] == old
+        assert Path("fresh-payload/recovery.json").read_text() == json.loads(witnessed)["body"]
+        run(*restore[:-1],"retry-dest",fail=True)
+        run("infra","writer-policy",fresh,"replacement.json","grant",prefix,"original","original",fail=True)
+        def rebind(cmd):
+            return [*cmd[:2],fresh,cmd[3],"@1password",*cmd[5:]]
+        retire = supersede("peer",restored["previous_public_key"])
+        run(*rebind(third),fail=True)
+        run(*rebind(handoff),*retire,fail=True)
+        fourth = rebind(destination("after-loss"))
+        run(*fourth,fail=True)
+        fourth_result=run(*fourth,*retire)
+        assert run(*fourth,*retire) == fourth_result
+        assert json.loads(fourth_result)["repository"] == record["repository"]
+        assert len(json.loads((Path(fresh)/"import-archive/handoff").read_bytes())["history"]) == 3
+        assert Path("vault.json").read_text() == imported
+        Path("out-of-service").rename("import-state")
+    print("verified fresh client restore, no old grant, preserved retirements and explicit replacement")
     Path("vault.json").unlink()
     run(*migrate, fail=True)
     assert not Path("vault.json").exists()

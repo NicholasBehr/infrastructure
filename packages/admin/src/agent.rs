@@ -49,10 +49,11 @@ fn write(vault: &str, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-pub fn init(vault: &str) -> Result<String> {
+pub fn init(vault: &str, existing: bool) -> Result<String> {
     check!(vault::valid(vault), "invalid vault");
     let id = match vault::lookup(vault, TITLE)? {
         Some(id) => id,
+        None if existing => return Err("missing original administrative signer".into()),
         None => create(vault, TITLE, &[])?,
     };
     let pk = public(&field(vault, &id, "public key")?)?;

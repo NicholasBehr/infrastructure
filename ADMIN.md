@@ -46,6 +46,62 @@ After a lost response, repeat the same command to verify the saved item.
 If it is missing or conflicts with the receipt, stop and inspect the vault.
 The command never overwrites an item or retries an uncertain create.
 
+## Recover an imported deployment after losing the Mac
+
+An encrypted cold copy and the deployment's Secure Note suffice for
+`recover-point`. A writer replacement also needs the most recent ownership
+history. Keep one administrative client active, and keep the old client
+fenced if it becomes available again.
+
+After **each acknowledged imported handoff**, export a new checkpoint before
+allowing provider access. Keep the file and signed recovery witness in a
+durable private location outside the workstation. Record the printed SHA-256
+in a separate trusted location with the deployment's latest ownership record.
+Do not put vault identifiers or provider records in the public repository.
+
+```sh
+infra export-handoff state receipt.json handoff.checkpoint
+```
+
+The agent signs the current public peer, delivery receipt, retired writer
+history, vault identity and escrow digest. The file contains no Borg export,
+passphrase, probe or private key. A checkpoint covers the signed point used
+for handoff or a signed point captured by that destination. Preserve the
+independently verified manifest digest for every recovery point as well.
+
+On a clean Mac with the original 1Password agent available, use the existing
+signer only. Check its fingerprint against the independent pairing evidence.
+Use a fresh state directory, the trusted latest checkpoint digest, a signed
+recovery witness and a quiescent encrypted repository copy.
+
+```sh
+umask 077
+infra init state @1password --existing-test-vault "$VAULT_ID" > admin.pub
+ssh-keygen -lf admin.pub
+infra recover-handoff state handoff.checkpoint "$LATEST_SHA256" point.json cold-copy recovered
+```
+
+The first command refuses a missing signer. The second verifies both
+signatures, the pinned checkpoint, vault item and repository. It checks the
+exported Borg key, probe, image, manifest and volume streams before saving
+the reservation atomically. The `recovered` directory contains plaintext.
+Use the [staged restore](#restore-a-staged-reference-without-transferring-borg-credentials)
+procedure. Retain the trusted administrator-only provider baseline for
+subsequent grant management.
+
+Recovery restores no provider grants or delivery acknowledgements. The
+printed `capture_writer`, `previous_host` and `previous_public_key` identify
+the arguments for the [explicit replacement](#hand-off-an-imported-deployment-on-an-external-provider).
+Verify revocation and drain sessions first. The previous peer cannot receive
+credentials again through this restored reservation. A retry cannot overwrite
+a populated reservation or staging destination. Inspect interrupted work
+before resuming.
+
+A signature does not establish freshness. If a more recent reservation might
+exist, a delivery was interrupted or the current independent pin is missing,
+stop at read-only archive recovery. A new client cannot discover an omitted
+later handoff on its own. This test path covers imported deployments only.
+
 ## Keep the administrative signer in 1Password
 
 Set up the [1Password SSH agent](https://developer.1password.com/docs/ssh/agent/config/)
