@@ -107,24 +107,30 @@ pin=$("$tool" stage-installer "$bundle" mirror)
 
 The index is staged last. Discard incomplete output on error. Keep each
 referenced launcher and bundle available through the recovery window.
-CI inspects builds only. Public upload and a real download rehearsal
-remain separate approvals.
+CI inspects builds only. The [first public rehearsal](ACCEPTANCE.md#anonymous-incus-installer-retrieval)
+covered only the test launcher and Incus bundle at `563c1e9`.
 
-Once approved assets exist, a root operator in a trusted private directory
-on the disposable VM can use the following with the two trusted pins set.
-This example stops before kexec.
+### Verify the published Incus test installer
+
+Use a trusted copy of these pins on x86_64 Linux. A root operator can run
+this in a new private directory on the disposable VM. The verification
+also works unprivileged. Allow 3 GiB free for the download and staging.
+This checks the release without booting or modifying disk partitions.
 
 ```sh
 (
   set -eu
   umask 077
+  binary=6c2a62adaed6da3a201aae6c7ea617c0e02c228f6d4537c2d51a4f7b71c6465d
+  pin=b5dc0b4e0a60971e866a0bf0968cc5f23343176c43c4a5fbcac825343f2e9d57
+  test ! -e infra-install && test ! -L infra-install || exit 1
   test "${#binary}" = 64
   case "$binary" in *[!0-9a-f]*) exit 1 ;; esac
   curl -q -fsSL --proto '=https' --proto-redir '=https' --max-filesize 67108864 \
     "https://github.com/NicholasBehr/infrastructure/releases/download/launcher-$binary/infra-install.000" -o infra-install
   echo "$binary  infra-install" | sha256sum -c -
   chmod 700 infra-install
-  ./infra-install verify-installer "$pin" @plan.json
+  ./infra-install verify-installer "$pin" trial-01
 )
 ```
 

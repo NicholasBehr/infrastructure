@@ -11,10 +11,11 @@ completed isolated recovery, signed adoption, reboot and continued backup
 to the original repository. Preserve both recovery points, escrow and
 independent journal evidence.
 
-Before another cloud installation, qualify anonymous retrieval with
-approved [launcher and bundle pins](DISTRIBUTION.md#pinned-takeover).
-The [local harness](HARNESS.md) exercises the mirror without publishing.
-Public installer distribution still requires separate approval.
+[Anonymous retrieval](ACCEPTANCE.md#anonymous-incus-installer-retrieval)
+passed on the builder. Next, use the verified public Incus bundle on a
+disposable cloud VM, confirm the resolved plan in the console and verify
+disk boot and enrollment. The [local harness](HARNESS.md) continues to
+exercise both roles without publishing.
 
 Before another live replacement, preserve the [ownership checkpoint](ADMIN.md#recover-an-imported-deployment-after-losing-the-mac)
 and independent latest digest outside the administering machine. Confirm a

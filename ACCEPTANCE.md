@@ -5,6 +5,24 @@ machine tests below used the restricted Incus test project, isolated machines
 and synthetic data. Only explicitly authorized Storage Box exercises used
 hosted backup storage. No production secrets were used.
 
+## Anonymous Incus installer retrieval
+
+The launcher and Incus test bundle were published manually as GitHub
+prereleases tagged at `563c1e9`. The [verification command](DISTRIBUTION.md#verify-the-published-incus-test-installer)
+records both independent pins. The initrd includes the installable system.
+Inspection found upstream example keys in the pinned packages and no
+deployment credentials or machine plan. All nine uploaded parts matched
+their local sizes and SHA-256 digests before publication.
+
+In an empty directory the builder fetched the launcher without GitHub
+credentials, verified it before execution and ran it with an empty
+environment. Bundle retrieval and verification took 48.6 seconds. The six
+reassembled files matched the Nix build byte for byte. The embedded
+checksum list passed and verification repeated with an absent offline
+mirror. This was a download test. The earlier disposable VM boot used
+the same Incus bundle digest from a local mirror. Gateway publication,
+cloud boot from public downloads and production activation remain open.
+
 ## Installer, workstation loss and resumed backup
 
 The [acceptance driver](HARNESS.md) recorded the following gates on
