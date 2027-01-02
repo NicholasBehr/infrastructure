@@ -1,7 +1,8 @@
 # Offline host installation
 
 This bootstrap installer is for **disposable x86_64 UEFI KVM/QEMU test VMs**
-with Secure Boot disabled, no network and only fresh test disks attached.
+with Secure Boot disabled. ISO installation expects fresh disks. Console takeover
+can replace an occupied disposable disk after explicit confirmation.
 The virtualization check cannot prove who owns a machine. Never attach real
 data. Signature checks cannot detect every form of raw data.
 
@@ -45,7 +46,7 @@ data. Signature checks cannot detect every form of raw data.
 A role has one installed closure. The ISO and the optional `incus-kexec`
 or `gateway-kexec` bundle both carry it. The RAM installer takes over a
 disposable x86_64 KVM/QEMU VM already booted via UEFI with Secure Boot off.
-Use a trusted source OS with systemd, kexec-tools, GNU cpio and coreutils.
+Use a trusted source OS with systemd, kexec-tools, GNU cpio, coreutils, util-linux, jq and iproute2.
 Keep an independent graphical or serial console and a rescue boot available.
 The handoff disconnects SSH. No provider API, remote login daemon, or
 Tailscale credential is required to boot the installer.
@@ -62,31 +63,45 @@ mkdir -m 700 /root/takeover
 cp "$bundle"/* /root/takeover/
 ```
 
-Place only the selected host's validated, non-secret `install` JSON
-projection at `/root/takeover/plan.json`. Use a stable whole-disk by-id,
-the verified uplink MAC and an HTTPS controller for the isolated test
-tailnet. The checksum file catches corruption. Authenticate the source
-and transfer separately. Open the console before running:
+Place the selected host's public, single-disk test install projection at
+`/root/takeover/plan.json`. Supply a whole disk by-id path and the uplink MAC
+or set either field to `"auto"` in this source template. Automatic selection
+requires exactly one fixed writable disk with a stable ID and, if requested,
+one hardware uplink. Leave the MAC null for offline testing. IPv4 uses DHCP.
+For IPv6 choose an explicit address and gateway, `"auto"` for router
+advertisements, or `"discover"` to reuse a single stable global address and
+default route. Discovery uses router advertisements when the current default
+came from RA or there is no global address or default. It cannot infer an
+unconfigured static allocation. Supply that explicitly. Review the resolved
+settings before confirming. There is no provider metadata lookup.
+
+Authenticate the bundle and source independently. Open the VM console and run
+the following on the source system.
 
 ```sh
 cd /root/takeover && ./takeover --boot-installer
 ```
 
-The launcher appends the public plan to the RAM image and requests an
-orderly kexec shutdown. If loading or shutdown fails, inspect
-`/sys/kernel/kexec_loaded` before another attempt. Never force a reboot
-with an unreviewed kernel staged. On the console, inspect `/proc/cmdline`,
-`/run/plan.json`, `lsblk` and `ip link`. Run `host-install /run/plan.json`.
-An occupied disk must fail this check. The launcher never erases it.
-A replacement requires a separate operator-reviewed reset of that exact
-disposable disk. Until then a normal firmware reboot returns to the old OS.
+The launcher checks its files, resolves the template and prints the public
+plan. It appends a private staging copy of that plan to the RAM image and
+pins its SHA-256 and the disk size in the kernel command line. These checks
+detect changes in transit. They cannot authenticate an untrusted source OS.
+If loading or shutdown fails, inspect `/sys/kernel/kexec_loaded` before
+retrying. Never force a reboot with an unreviewed kernel staged.
 
-After successful preflight on a blank disk, use
-`host-install /run/plan.json --apply-console DEPLOYMENT_ID` at the console.
-This interactive variant prompts for a new local root password after the
-offline install. Use a unique disposable password. Never put it in a plan.
-Existing unattended `--apply` behavior is unchanged. Reboot into the installed
-system, log in locally and check `systemctl status host-bootstrap`.
+On tty1 the installer shows the disk layout and plan. If necessary, run
+`host-install` without arguments from the RAM console to redisplay the prompt.
+Type `ERASE` followed by a space and the displayed eight hex digits only
+after verifying the target. Any other answer cancels before writes. Until
+confirmation a normal firmware reboot can return to the old OS. The installer
+rechecks the plan, disk and active uses before removing signatures and
+partitioning. This is destructive and does not securely sanitize media.
+A failure after confirmation requires inspection. Keep rescue access.
+
+Set a new, unique local root password when prompted after the offline install.
+Never put credentials in a plan. Reboot from disk and check
+`systemctl status host-bootstrap`. The ISO commands above still refuse
+occupied disks and never inherit the takeover permission.
 
 ### Operator-controlled Tailscale SSH
 

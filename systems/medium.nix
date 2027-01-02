@@ -35,6 +35,11 @@
   // lib.optionalAttrs (!ram) { makeEfiBootable = true; };
 
   image.baseName = lib.mkForce "${name}-installer";
+  environment.loginShellInit = lib.mkIf ram ''
+    if [ "$(tty)" = /dev/tty1 ] && [ -f /run/plan.json ] && [ ! -e /run/host-install.started ]; then
+      host-install || echo 'Installation paused. Inspect the failure before continuing.'
+    fi
+  '';
   services.getty.autologinUser = "root";
   boot.extraModulePackages = lib.optional (
     name == "incus"

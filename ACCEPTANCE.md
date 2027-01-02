@@ -5,6 +5,20 @@ machine tests below used the restricted Incus test project, isolated machines
 and synthetic data. Only the explicitly authorized Storage Box exercise used
 hosted backup storage. No production secrets were used.
 
+## Console takeover on an occupied disk
+
+`tests/takeover.py` created a GPT and ext4 partition in an isolated VM,
+resolved its stable disk ID and booted the installer in RAM. A mounted
+partition, modified plan, noninteractive invocation and cancelled prompt
+all failed before writes. After cancellation the source files still
+matched. The first implementation encountered a busy device lock and
+caught the unchanged GPT in the blank-disk check. With the bounded lock
+wait, the confirmed run prepared the disk, installed offline, checked
+the EFI fallback loader, set a console password via PTY and booted with
+the ISO detached. Local bootstrap passed with unprivileged admin and no
+OpenSSH service. VM and ISO cleanup passed. IPv6 discovery used synthetic
+routes. No live cloud, physical firmware or post-erasure rescue test ran.
+
 ## Replacement with signed files only
 
 The paired lab rehearsal now supplies the replacement with the staged image,

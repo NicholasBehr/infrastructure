@@ -12,7 +12,9 @@ let
       ''
         mkdir -p "$out/bin"
         rustc --edition 2021 ${../packages/host-install/storage.rs} -o "$out/bin/host-storage"
-        rustc --edition 2021 ${../packages/host-install}/network.rs -o "$out/bin/host-network"
+        cp ${../packages/host-install/network.rs} network.rs
+        cp ${../packages/host-install/ipv6.rs} ipv6.rs
+        rustc --edition 2021 network.rs -o "$out/bin/host-network"
         wrapProgram "$out/bin/host-storage" --prefix PATH : ${
           lib.makeBinPath [
             pkgs.coreutils

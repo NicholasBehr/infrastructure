@@ -9,11 +9,17 @@ case "$(systemd-detect-virt --vm)" in kvm|qemu) ;; *) exit 1;; esac
 sha256sum -c SHA256SUMS
 [ -f plan.json ] && [ ! -L plan.json ] && [ "$(wc -c <plan.json)" -le 16384 ] || exit 1
 umask 077
-image=$(mktemp ./initrd.XXXXXXXX)
-trap 'rm -f "$image"' EXIT
+stage=$(mktemp -d ./handoff.XXXXXXXX)
+image=$stage/initrd
+trap 'rm -f "$image" "$stage/plan.json"; rmdir "$stage"' EXIT
+size=$(./resolve "$stage/plan.json")
+hash=$(sha256sum "$stage/plan.json")
+hash=${hash%% *}
+cat "$stage/plan.json"
+printf '\nPlan SHA256 %s, disk bytes %s\n' "$hash" "$size"
 cp initrd "$image"
 # The kernel accepts concatenated archives at four-byte boundaries.
 truncate -s %4 "$image"
-printf '%s\n' plan.json | cpio -o -H newc >> "$image"
-kexec --load ./kernel --initrd="$image" --command-line="$(cat cmdline)"
+(cd "$stage" && printf '%s\n' plan.json | cpio -o -H newc) >> "$image"
+kexec --load ./kernel --initrd="$image" --command-line="$(cat cmdline) infrastructure.plan=$hash:$size"
 systemctl kexec

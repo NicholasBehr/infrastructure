@@ -56,8 +56,8 @@ pkgs.runCommand "test-install-plans"
   }
   ''
     set -eo pipefail
-    rustc --edition 2021 --test ${../packages/host-install/ipv6.rs} -o ipv6-test
-    ./ipv6-test
+    rustc --edition 2021 --test ${../packages/host-install}/resolve.rs -o discovery-test
+    ./discovery-test
     mkdir "$out"
     jq '.uplinkMac="02:00:00:00:00:01" | .ipv6={address:"2001:db8::1/64",gateway:"fe80::1"}' ${single} > ipv6.json
     jq -serf ${../packages/host-install/plan.jq} ipv6.json | grep -Fx "2001:db8::1/64 fe80::1"

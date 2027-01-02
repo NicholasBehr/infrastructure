@@ -1,3 +1,4 @@
+mod handoff;
 mod ipv6;
 use std::{
     collections::HashSet,
@@ -125,7 +126,12 @@ fn pools(disks: &[&str], n: usize, shared: u64) -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    let args: Vec<_> = env::args().skip(1).collect();
+    let mut args: Vec<_> = env::args().skip(1).collect();
+    let takeover = args.is_empty();
+    if takeover {
+        handoff::verify()?;
+        args.push(handoff::FILE.into());
+    }
     if !(args.len() == 1
         || (args.len() == 3 && matches!(args[1].as_str(), "--apply" | "--apply-console")))
     {
@@ -182,13 +188,22 @@ fn main() -> Result<()> {
     }
     let mut seen = HashSet::new();
     let mut checked = Vec::new();
+    let mut replacement = None;
+    if takeover && disks.len() != 1 {
+        return Err("single disk required".into());
+    }
     for (i, d) in disks.iter().enumerate() {
         let min = if i >= n {
             512
         } else {
             size + per_disk + 4096 + shared + shared.div_ceil(16) + 2
         };
-        let dev = inspect(d, min)?;
+        let dev = if takeover {
+            replacement = Some(handoff::inspect(d, min)?);
+            fs::metadata(d)?.rdev()
+        } else {
+            inspect(d, min)?
+        };
         if !seen.insert(dev) {
             return Err("duplicate physical disk".into());
         }
@@ -199,10 +214,10 @@ fn main() -> Result<()> {
         "test/{id} {role} hostname={hostname} uplink={mac} ipv6={network} control={control} ESPs={n} ESP={esp} swap={swap}MiB target={}",
         closure.display()
     );
-    if args.len() == 1 {
+    if !takeover && args.len() == 1 {
         return Ok(());
     }
-    if args[2] != id
+    if (!takeover && args[2] != id)
         || !matches!(
             read("systemd-detect-virt", &["--vm"])?.as_str(),
             "kvm" | "qemu"
@@ -210,9 +225,12 @@ fn main() -> Result<()> {
     {
         return Err("requires matching deployment ID and a disposable KVM/QEMU VM".into());
     }
-    let console = args[1] == "--apply-console";
+    let console = takeover || args[1] == "--apply-console";
     if console && !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
         return Err("console setup requires an interactive terminal".into());
+    }
+    if let Some(target) = &replacement {
+        target.confirm(disks[0])?;
     }
     let _lock = fs::File::create_new("/run/host-install.started")?;
     fs::create_dir_all("/mnt")?;
@@ -222,6 +240,9 @@ fn main() -> Result<()> {
             .any(|m| m == "/mnt" || m.starts_with("/mnt/"))
     {
         return Err("installation mountpoint is occupied".into());
+    }
+    if let Some(target) = replacement {
+        target.prepare(disks[0], checked[0].1)?;
     }
     for (i, (disk, min, dev)) in checked.iter().enumerate() {
         if inspect(disk, *min)? != *dev {
@@ -344,6 +365,10 @@ fn main() -> Result<()> {
         }
         run("zpool", &["export", "system"])?;
     }
-    println!("Installed {id}. Power off and detach the ISO before booting.");
+    if takeover {
+        println!("Installed {id}. Reboot from disk.");
+    } else {
+        println!("Installed {id}. Power off and detach the ISO before booting.");
+    }
     Ok(())
 }
