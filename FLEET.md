@@ -176,8 +176,10 @@ even if a prior mirror remains. A checkpoint prevents going backwards.
 Serving the same valid generation indefinitely remains possible.
 
 The selected fingerprint determines the receipt, detached signature
-and two image filenames. The endpoint and builder pin are independent
-of those files. The runner limits the bundle to 16 MiB, the metadata
+and the [numbered image parts](DISTRIBUTION.md#addresses). The lab
+forge and the reference controller share the Rust part reader, including
+strict tag validation, bounded reads, digest checks and atomic placement.
+Their endpoints and the builder pin are independent of those files. The runner limits the bundle to 16 MiB, the metadata
 and each evidence file to 1 MiB and the root archive to 512 MiB. It
 compares the signed release, signed inspection and image bytes before
 import and rechecks authority before admission. Interrupted work reuses

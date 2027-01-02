@@ -171,11 +171,18 @@ pub(crate) fn stage(
     let scratch;
     let dir = if pull {
         scratch = tempfile::tempdir_in(root().join("var/lib/host-provision"))?;
-        for (part, limit) in [("metadata.tar.xz", 1 << 20), ("rootfs.tar.xz", 512 << 20)] {
-            distribution::fetch(
-                &format!("{}/{part}", release.image),
-                limit,
+        let tag = format!("image-{}", release.image);
+        for (part, pin) in [
+            ("metadata.tar.xz", &receipt.metadata_sha256),
+            ("rootfs.tar.xz", &receipt.rootfs_sha256),
+        ] {
+            crate::assets::fetch_parts(
+                &tag,
+                part,
+                pin,
                 &scratch.path().join(part),
+                512 << 20,
+                distribution::fetch,
             )?;
         }
         scratch.path().to_owned()

@@ -272,7 +272,7 @@ def upgrade_canary(vm,capture,candidate,doc,publish,expected):
     command=capture.copy()
     command[-2]=str(Path(command[-2]).with_name("infra-host"))
     subprocess.run(command,check=True,timeout=480)
-    journal=json.loads(vm.guest("cat /var/lib/infrastructure-lifecycle/demo/current.json"))
+    journal=json.loads(vm.guest("cat /var/lib/infrastructure-lifecycle/demo/current.json",read_only=True))
     assert journal["phase"]=="Committed" and journal["pre"]!=journal["post"]
     assert journal["plan"]["after"]["image"]==build["incusFingerprint"]
     assert vm.guest(guid,read_only=True)==before and canary_state(vm)==expected
@@ -606,8 +606,8 @@ def qualify(vm, plan, inventory, host, admin, runner, receipt, wrapper, candidat
         assert preview["guests"]["demo"]["plan"]["action"]=="activate",preview
     capture = capture_guest(vm, runner, wrapper,controller=rotation)
     if rotation:
-        vm.guest(INSIDE+"test -e /sys/class/net/eth0")
-        vm.guest("test -e /var/lib/infrastructure-lifecycle/demo/placement/activated.json")
+        vm.guest(INSIDE+"test -e /sys/class/net/eth0",read_only=True)
+        vm.guest("test -e /var/lib/infrastructure-lifecycle/demo/placement/activated.json",read_only=True)
         print("verified first backup before host-driven network release",flush=True)
     contract("witness")
     assert b"received from VM 0 0 " in run(*capture)
@@ -681,13 +681,18 @@ def qualify(vm, plan, inventory, host, admin, runner, receipt, wrapper, candidat
             # An interrupted mirror upload must never create a journal or import an image.
             fingerprint=json.loads(Path(candidate).read_bytes())["incusFingerprint"]
             vm.guest(f"""
-                cd /var/lib/lab-forge/{fingerprint}
-                mv metadata.tar.xz saved
-                echo incomplete >metadata.tar.xz
+                cd /var/lib/lab-forge/image-{fingerprint}
+                mv metadata.tar.xz.000 saved
+                echo incomplete >metadata.tar.xz.000
                 if {runner}/bin/infra-host reconcile; then exit 1; fi
                 test ! -e /var/lib/infrastructure-lifecycle/demo/current.json
                 if incus image info local:{fingerprint} --project test; then exit 1; fi
-                mv saved metadata.tar.xz
+                mv saved metadata.tar.xz.000
+                mv rootfs.tar.xz.000 rootfs.tar.xz.001
+                if {runner}/bin/infra-host reconcile; then exit 1; fi
+                test ! -e /var/lib/infrastructure-lifecycle/demo/current.json
+                if incus image info local:{fingerprint} --project test; then exit 1; fi
+                mv rootfs.tar.xz.001 rootfs.tar.xz.000
             """)
             # The test provider is absent until the relay starts. Only the signed
             # admission can complete. A fresh process must resume that same plan.
@@ -721,7 +726,7 @@ def qualify(vm, plan, inventory, host, admin, runner, receipt, wrapper, candidat
             """, timeout=200)
             interrupted=json.loads(reports)["guests"]["demo"]
             assert interrupted["outcome"]=="failed",interrupted
-            pinned=json.loads(vm.guest("cat /var/lib/infrastructure-lifecycle/demo/current.json"))
+            pinned=json.loads(vm.guest("cat /var/lib/infrastructure-lifecycle/demo/current.json",read_only=True))
             assert pinned["phase"]=="PreBackup" and not pinned["pre"]
             resumed=json.loads(vm.guest(command+" --dry-run"))["guests"]["demo"]
             assert resumed["plan"]==dict(action="resume",binding=pinned["binding"]),resumed
@@ -742,10 +747,10 @@ def qualify(vm, plan, inventory, host, admin, runner, receipt, wrapper, candidat
             for field in ("pre","post"):
                 point=state[field]
                 assert point.startswith("backup-guests-") and point.replace("-","").isalnum()
-                record=json.loads(vm.guest(f"cat /var/lib/incus-backup/journals/test-demo-{point}/state.json"))
+                record=json.loads(vm.guest(f"cat /var/lib/incus-backup/journals/test-demo-{point}/state.json",read_only=True))
                 assert record["phase"]=="cleaned" and record["transition"]==state["binding"]
             vm.wait(INSIDE+"systemctl is-active reference.service")
-            assert vm.guest(INSIDE+"cat /etc/reference-generation")==b"candidate"
+            assert vm.guest(INSIDE+"cat /etc/reference-generation",read_only=True)==b"candidate"
             assert vm.guest(INSIDE+"cat /persist/reference-token",read_only=True)==Path("credential").read_bytes()
             assert vm.guest(HASH,read_only=True)==hashes
             assert b"received from VM 0 0 " in run(*capture)

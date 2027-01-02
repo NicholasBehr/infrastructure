@@ -189,10 +189,10 @@ def select_release():
         push(source,dest)
     deliver_build(publish,args.check,"1.0.1",args.candidate_revision,args.tree)
     if args.rotation:
-        inbox="/var/lib/lab-forge/"+receipt["incusFingerprint"]
+        inbox="/var/lib/lab-forge/image-"+receipt["incusFingerprint"]
         guest("/run/current-system/sw/bin/mkdir","-p",inbox)
         for file in ("metadata.tar.xz","rootfs.tar.xz"):
-            push(artifact/file,inbox+"/"+file)
+            push(artifact/file,inbox+"/"+file+".000")
 
 
 def approve_release():

@@ -56,6 +56,12 @@ then performs isolated first placement. Use `result/bin/lifecycle check-release`
 to exercise the anonymous download without touching Incus. The networkless
 test harness supplies the two files locally and still checks the same hashes.
 
+The signed fleet rehearsal uses the same part names and reader through
+a loopback HTTP fixture. Run `nix run path:.#infra-test -- native rotation`
+to test the download and admission boundary. The fixture caps the root
+at 512 MiB and serves no credentials. It cannot qualify GitHub freshness,
+HTTPS redirects or public availability.
+
 ## Trust and retention
 
 A public release is a mirror. Its tag or GitHub checksum alone grants no

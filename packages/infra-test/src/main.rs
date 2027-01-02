@@ -29,7 +29,7 @@ fn output(cmd: &mut Command) -> Result<String> {
     }
     Ok(String::from_utf8(result.stdout)?.trim().to_owned())
 }
-fn build(target: &str) -> Result<String> {
+fn build(target: &str, roots: Option<&Path>) -> Result<String> {
     // Release the evaluator before realization on low-memory development hosts.
     let drv = output(Command::new("nix").args([
         "path-info",
@@ -40,7 +40,14 @@ fn build(target: &str) -> Result<String> {
     if !drv.starts_with("/nix/store/") || !drv.ends_with(".drv") || drv.contains('\n') {
         return Err("expected one derivation".into());
     }
-    output(Command::new("nix-store").args([
+    let mut cmd = Command::new("nix-store");
+    if let Some(dir) = roots {
+        // Each native scenario owns the links for exactly its lifetime.
+        // The nested VM needs canonical paths, not the builder's symlinks.
+        let link = dir.join(target);
+        cmd.arg("--add-root").arg(link).arg("--indirect");
+    }
+    let result = output(cmd.args([
         "--realise",
         "--option",
         "max-jobs",
@@ -49,11 +56,16 @@ fn build(target: &str) -> Result<String> {
         "cores",
         "1",
         &drv,
-    ]))
+    ]))?;
+    let output = fs::canonicalize(result)?;
+    if output.parent() != Some(Path::new("/nix/store")) {
+        return Err("unexpected build output".into());
+    }
+    Ok(output.to_str().ok_or("invalid output path")?.to_owned())
 }
-fn check(name: &str) -> Result<String> {
+fn check(name: &str, roots: Option<&Path>) -> Result<String> {
     eprintln!("checking {name}");
-    build(&format!("checks.x86_64-linux.{name}"))
+    build(&format!("checks.x86_64-linux.{name}"), roots)
 }
 fn native(scenario: &str) -> Result<()> {
     let role = scenario.strip_prefix("host-");
@@ -74,6 +86,8 @@ fn native(scenario: &str) -> Result<()> {
         return Err("test inventory required".into());
     }
     let scratch = tempfile::tempdir()?;
+    let build = |target: &str| build(target, Some(scratch.path()));
+    let check = |name: &str| check(name, Some(scratch.path()));
     let plan = scratch.path().join("inventory.json");
     fs::write(&plan, inventory)?;
     let mut cmd = Command::new(env!("PYTHON"));
@@ -139,7 +153,7 @@ fn main() -> Result<()> {
     {
         ["local", names @ ..] if names.iter().all(|n| CHECKS.contains(n)) => {
             for name in if names.is_empty() { CHECKS } else { names } {
-                check(name)?;
+                check(name,None)?;
             }
             Ok(())
         }

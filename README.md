@@ -33,15 +33,19 @@ The Rust workspace under `packages/` builds three operator entry points.
 | `infra-host` | Verify fleet state, reconcile, hold and back up within each build's allowed actions |
 | `infra-test` | Run the local contract suite or a disposable native scenario |
 
-The installed `provision` command accepts only `init`. Legacy grants,
+On the installed Incus test host, `provision init` establishes identity,
+the console pins the administrator with `provision trust` and an
+unprivileged `provision request` reaches the restricted socket dispatcher.
+See [administrative provisioning](ADMIN.md) for the trust boundary. Legacy grants,
 renewals and standalone upgrade approvals are confined to regression tests.
 The production build has no upgrade activation command.
 
 ## Release identity
 
 Each service starts with a proposed first stable version of `1.0.0` under
-`services/<name>/VERSION`. These files reserve versions. There are no published
-images or release tags yet. Versions describe the packaged service and its
+`services/<name>/VERSION`. These files reserve production versions.
+The synthetic reference prereleases described in the
+[distribution contract](DISTRIBUTION.md) are test assets only. Versions describe the packaged service and its
 deployment contract independently of the upstream application version.
 
 Compare versions only within a single repository and service. Each service

@@ -19,7 +19,7 @@ macro_rules! require {
         }
     };
 }
-#[cfg(feature = "reference-test")]
+#[cfg(any(feature = "reference-test", feature = "native-test"))]
 mod assets;
 mod authority;
 mod backup;

@@ -5,6 +5,19 @@ machine tests below used the restricted Incus test project, isolated machines
 and synthetic data. Only the explicitly authorized Storage Box exercise used
 hosted backup storage. No production secrets were used.
 
+## Numbered release downloads in the rotation rehearsal
+
+The disposable `native rotation` VM pulled signed state and numbered
+image parts from its loopback forge. Corrupt metadata and a missing
+root part zero with part one present both failed before image import
+or a transition journal. The host refused a stale generation, backed up
+under a hold, resumed the same admitted plan after a provider outage
+and committed with distinct pre- and post-upgrade recovery points.
+Payload checks, timer re-observation, a no-op retry and fixture cleanup
+passed. This used no Cachix delivery or live release publisher. An earlier
+run lost the lab connection during an interface check and cleaned up.
+Only read-only observations gained connection retries.
+
 ## Administrative handoff qualification
 
 The offline admin contract exercised an agent-signed recovery witness from

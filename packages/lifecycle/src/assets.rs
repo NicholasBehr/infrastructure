@@ -92,40 +92,65 @@ pub fn limit(name: &str) -> u64 {
     }
 }
 
-pub fn fetch(tag: &str, name: &str, digest: &str, dest: &Path) -> Result<()> {
+// The disposable forge and the public mirror use identical relative paths,
+// part boundaries and digest checks. Only the transport and byte cap differ.
+pub fn fetch_parts(
+    tag: &str,
+    name: &str,
+    digest: &str,
+    dest: &Path,
+    cap: u64,
+    mut get: impl FnMut(&str, u64, &Path) -> Result<()>,
+) -> Result<()> {
     validate(tag, name, digest)?;
-    let limit = limit(name);
-    receive(dest, digest, limit, CHUNK, |part, limit, file| {
-        let url = format!("{ORIGIN}/{tag}/{name}.{part:03}");
-        let ok = Command::new("/run/current-system/sw/bin/curl")
-            .env_clear()
-            .args([
-                "-q",
-                "--proto",
-                "=https",
-                "--proto-redir",
-                "=https",
-                "--location",
-                "--max-redirs",
-                "3",
-                "--fail",
-                "--silent",
-                "--connect-timeout",
-                "15",
-                "--max-time",
-                "600",
-                "--max-filesize",
-                &limit.to_string(),
-                "--output",
-            ])
-            .arg(file)
-            .arg(url)
-            .status()?;
-        if !ok.success() {
-            return Err("GitHub release asset unavailable".into());
-        }
-        Ok(())
-    })
+    receive(
+        dest,
+        digest,
+        cap.min(limit(name)),
+        CHUNK,
+        |part, size, file| get(&format!("{tag}/{name}.{part:03}"), size, file),
+    )
+}
+
+pub fn fetch(tag: &str, name: &str, digest: &str, dest: &Path) -> Result<()> {
+    fetch_parts(
+        tag,
+        name,
+        digest,
+        dest,
+        limit(name),
+        |suffix, limit, file| {
+            let url = format!("{ORIGIN}/{suffix}");
+            let ok = Command::new("/run/current-system/sw/bin/curl")
+                .env_clear()
+                .args([
+                    "-q",
+                    "--proto",
+                    "=https",
+                    "--proto-redir",
+                    "=https",
+                    "--location",
+                    "--max-redirs",
+                    "3",
+                    "--fail",
+                    "--silent",
+                    "--connect-timeout",
+                    "15",
+                    "--max-time",
+                    "600",
+                    "--max-filesize",
+                    &limit.to_string(),
+                    "--output",
+                ])
+                .arg(file)
+                .arg(url)
+                .status()?;
+            if !ok.success() {
+                return Err("GitHub release asset unavailable".into());
+            }
+            Ok(())
+        },
+    )
 }
 
 #[cfg(test)]
