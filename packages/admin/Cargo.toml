@@ -1,0 +1,20 @@
+[package]
+name = "admin"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+provision = { path = "../provision", features = ["fleet"] }
+rustix = "1"
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+sha2.workspace = true
+
+[[bin]]
+name = "admin"
+path = "src/main.rs"
+
+[features]
+legacy-fixture = []

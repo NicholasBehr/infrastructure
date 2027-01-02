@@ -1,0 +1,16 @@
+{
+  "project": "test",
+  "deployment": "reference-01",
+  "service": "reference",
+  "cpu": 1,
+  "memory_mib": 512,
+  "root_mib": 4096,
+  "persist_mib": 4096,
+  "release": {
+    "version": "1.0.0",
+    "revision": "eb734dcd78ac5e95eefdbe4fc1151e370f4fdc6543eff2bb1469965c3be56c4a",
+    "image": "4e784ec584b663a3b19d4985031f837ff3584f2cdeb95f0ed9a2597eb5557793"
+  },
+  "metadata": "1bd41531e7f7eff2a35fb08526ae0c48700d93ba9dedac420b7a2b47fa87ec82",
+  "rootfs": "e98f036686eae03727171310315ae1905b5b02d306560b693ea70216ac28bf60"
+}

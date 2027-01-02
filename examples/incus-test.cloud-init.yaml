@@ -1,0 +1,23 @@
+#cloud-config
+# Destructive. For a fresh, disposable Debian KVM VM with one disk only.
+# Replace only REPLACE_TEST_HOSTNAME and verify both pins before provisioning.
+runcmd:
+  - |
+    set -eu
+    umask 077
+    host=REPLACE_TEST_HOSTNAME
+    binary=d25eeea60af6ca364811b551ea778c1af38962ff342a25008f5c8faf7fee183a
+    pin=5c3d35205b9f3208efcb220b83c2cc6ed6a5d51c119d2dce6e181c6a547897c2
+    case "$host" in ""|*[!a-z0-9-]*) exit 1 ;; esac
+    test "$(hostname -s)" = "$host"
+    for hash in "$binary" "$pin"; do
+      test "${#hash}" = 64
+      case "$hash" in *[!0-9a-f]*) exit 1 ;; esac
+    done
+    mkdir -m 700 /root/infra-takeover
+    cd /root/infra-takeover
+    curl -q -fsSL --proto '=https' --proto-redir '=https' --max-filesize 67108864 \
+      "https://github.com/NicholasBehr/infrastructure/releases/download/launcher-$binary/infra-install.000" -o infra-install
+    echo "$binary  infra-install" | sha256sum -c -
+    chmod 700 infra-install
+    exec ./infra-install boot "$pin" "$host" --unattended --prepare-debian

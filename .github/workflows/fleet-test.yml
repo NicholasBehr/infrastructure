@@ -1,0 +1,77 @@
+name: Isolated fleet publication
+on:
+  push:
+    branches: [decentralized-backups]
+    paths:
+      - .github/workflows/fleet-test.yml
+      - tests/github-publication.py
+      - tests/publication.py
+      - packages/provision/src/fleet/**
+      - inventory/lab.nix
+      - lib/builds.nix
+      - tests/artifact.nix
+permissions:
+  contents: read
+concurrency:
+  group: fleet-test-publication
+  cancel-in-progress: true
+jobs:
+  publish:
+    if: github.repository == 'NicholasBehr/infrastructure' && github.ref == 'refs/heads/decentralized-backups'
+    environment: fleet-test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      pins: ${{ steps.sign.outputs.pins }}
+      bundle: ${{ steps.sign.outputs.bundle }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        env:
+          GIT_DEFAULT_HASH: sha256
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
+      - name: Qualify and sign disposable evidence
+        id: sign
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/source"
+          mkdir "$src"
+          git archive HEAD | tar -x -C "$src"
+          inputs="$RUNNER_TEMP/inputs"
+          nix build --no-update-lock-file --out-link "$inputs" "path:$src#lab-fleet-inputs"
+          pins=$(python3 -B tests/github-publication.py publish "$RUNNER_TEMP/fleet.bundle" "$inputs/admin/bin/infra" "$inputs/inventory" "$inputs/artifact-incus" "$inputs/artifact-reference")
+          echo "pins=$pins" >> "$GITHUB_OUTPUT"
+          # Only the small public test records cross jobs. Keep the encoded
+          # value below the runner's per-environment-variable limit.
+          test "$(stat -c %s "$RUNNER_TEMP/fleet.bundle")" -le 65536
+          bundle=$(base64 -w0 "$RUNNER_TEMP/fleet.bundle")
+          printf 'bundle=%s\n' "$bundle" >> "$GITHUB_OUTPUT"
+  verify:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        env:
+          GIT_DEFAULT_HASH: sha256
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
+      - name: Verify independently on a clean runner
+        env:
+          FLEET_BUNDLE: ${{ needs.publish.outputs.bundle }}
+          FLEET_PINS: ${{ needs.publish.outputs.pins }}
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/source"
+          mkdir "$src"
+          git archive HEAD | tar -x -C "$src"
+          printf '%s' "${FLEET_BUNDLE:?missing test bundle}" | base64 --decode > "$RUNNER_TEMP/fleet.bundle"
+          unset FLEET_BUNDLE
+          planner=$(nix build --no-update-lock-file --print-out-paths --out-link "$RUNNER_TEMP/planner" "path:$src#lab-planner")
+          nix eval --json --no-update-lock-file "path:$src#lib.labInventory" > "$RUNNER_TEMP/inventory"
+          for target in incus reference; do
+            nix eval --json --no-update-lock-file "path:$src#lib.contracts.$target" > "$RUNNER_TEMP/$target.json"
+          done
+          python3 -B tests/github-publication.py verify "$RUNNER_TEMP/fleet.bundle" "$planner/bin/infra-host" "$RUNNER_TEMP/inventory" "$RUNNER_TEMP"

@@ -1,14 +1,19 @@
 name: Contracts
 on:
   push:
-    branches: [main]
+    branches: [main, cachix-test]
   pull_request:
 permissions:
   contents: read
 jobs:
-  validate:
+  publish-reference:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/cachix-test'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 35
+    environment: cachix-test
+    outputs:
+      image: ${{ steps.build.outputs.image }}
+      fingerprint: ${{ steps.build.outputs.fingerprint }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         env:
@@ -16,14 +21,213 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
+      - id: build
+        name: Build and inspect only the synthetic reference image
+        run: |
+          set -euo pipefail
+          check=$(nix build --no-update-lock-file --no-link --print-out-paths path:.#checks.x86_64-linux.artifact-reference)
+          image=$(jq -er 'select(.target=="reference" and .kind=="container") | .artifact' "$check")
+          test "$image" = "$(nix eval --raw --no-update-lock-file path:.#reference-image.outPath)"
+          fingerprint=$(jq -er .incusFingerprint "$check")
+          python3 tests/cache.py --inspect-reference "$image" "$fingerprint"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+          client=$(nix build --no-update-lock-file --no-link --print-out-paths path:.#cachix-client)
+          echo "client=$client" >> "$GITHUB_OUTPUT"
+      - name: Publish only the inspected fixture
+        env:
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          CLIENT: ${{ steps.build.outputs.client }}
+          IMAGE: ${{ steps.build.outputs.image }}
+        run: |
+          set -euo pipefail
+          test -n "$CACHIX_AUTH_TOKEN"
+          "$CLIENT/bin/cachix" push --omit-deriver nb-infrastructure-test "$IMAGE"
+
+  restore-reference:
+    needs: publish-reference
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        env:
+          GIT_DEFAULT_HASH: sha256
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
+      - name: Verify anonymous substitution in an empty store
+        env:
+          IMAGE: ${{ needs.publish-reference.outputs.image }}
+          FINGERPRINT: ${{ needs.publish-reference.outputs.fingerprint }}
+        run: |
+          set -euo pipefail
+          test "$IMAGE" = "$(nix eval --raw --no-update-lock-file path:.#reference-image.outPath)"
+          python3 tests/cache.py --hosted-reference "$IMAGE" "$FINGERPRINT"
+
+  validate:
+    if: github.ref != 'refs/heads/cachix-test'
+    outputs:
+      targets: ${{ steps.plan.outputs.targets }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        env:
+          GIT_DEFAULT_HASH: sha256
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
+      - id: scope
+        name: Check inventory capacity and classify the full change
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          only=false
+          if [[ "$BASE" =~ ^([a-f0-9]{40}|[a-f0-9]{64})$ && ! "$BASE" =~ ^0+$ ]]; then
+            changed=$(git diff --no-renames --name-only "$BASE" HEAD)
+            if [[ "$changed" == inventory/lab.nix && ! -e enrollments ]]; then
+              only=true
+            fi
+          fi
+          echo "inventory=$only" >> "$GITHUB_OUTPUT"
       - name: Validate contracts without deployment credentials
+        env:
+          INVENTORY_ONLY: ${{ steps.scope.outputs.inventory }}
         run: |
           set -euo pipefail
           src="$RUNNER_TEMP/source"
           mkdir "$src"
           git archive HEAD | tar -x -C "$src"
           cd "$src"
-          nix run --no-update-lock-file path:.#formatter.x86_64-linux -- --check flake.nix lib/*.nix tests/*.nix tests/deployment-contract/*.nix
-          for check in versions inventory; do
-            nix build --no-update-lock-file --max-jobs 1 --cores 1 --no-link "path:.#checks.x86_64-linux.$check"
+          nix run --no-update-lock-file path:.#formatter.x86_64-linux -- --check flake.nix inventory/*.nix lib/*.nix systems/*.nix packages/*.nix packages/*/*.nix tests/*.nix tests/deployment-contract/*.nix
+          nix eval --json --no-update-lock-file path:.#lib.labInventory > "$RUNNER_TEMP/inventory.json"
+          if [[ "$INVENTORY_ONLY" == true ]]; then
+            echo "Lab allocation and capacity checks passed"
+            exit 0
+          fi
+          nix run --no-update-lock-file path:.#infra-test -- local versions inventory targets install bootstrap admin lifecycle fleet publication
+      - name: Verify isolated binary cache trust and reuse
+        if: steps.scope.outputs.inventory != 'true'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/source"
+          package=$(nix build --no-link --print-out-paths --no-update-lock-file --max-jobs 1 --cores 1 path:.#provision)
+          variant=$(nix build --no-link --print-out-paths --no-update-lock-file path:.#lab-backup)
+          nix build --no-link --no-update-lock-file path:.#reference-controller path:.#infra-install
+          python3 tests/cache.py "$package" "$variant"
+      - id: plan
+        name: Select changed artifacts and check service versions
+        env:
+          INVENTORY_ONLY: ${{ steps.scope.outputs.inventory }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/source"
+          if [[ "$INVENTORY_ONLY" == true ]]; then
+            echo 'targets=[]' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          base="$RUNNER_TEMP/base"
+          if [[ -n "$BASE" && ! "$BASE" =~ ^0+$ ]]; then
+            mkdir "$base"
+            git -C "$GITHUB_WORKSPACE" archive "$BASE" | tar -x -C "$base"
+          fi
+          targets=$(nix eval --no-update-lock-file --json path:.#lib.contracts --apply builtins.attrNames)
+          names=$(jq -er 'if all(.[]; test("^[a-z][a-z0-9-]*$")) then .[] else error("invalid target") end' <<< "$targets")
+          for side in source base; do
+            export REVISION="$RUNNER_TEMP/$side"
+            out="$RUNNER_TEMP/$side.json"
+            if [[ ! -d "$REVISION" ]]; then
+              echo '{"catalog":{},"targets":{}}' > "$out"
+              continue
+            fi
+            nix eval --no-update-lock-file --json "path:$REVISION#lib.catalog" > "$out.catalog"
+            for target in $names; do
+              TARGET="$target" nix eval --no-update-lock-file --json --impure --expr '
+                let
+                  flake = builtins.getFlake ("path:" + builtins.getEnv "REVISION");
+                  name = builtins.getEnv "TARGET";
+                in { ${name} = (import ./lib/ci-plan.nix).snapshot flake name; }
+              '
+            done | jq -s --slurpfile catalog "$out.catalog" '{catalog:$catalog[0],targets:(add // {})}' > "$out"
           done
+          changed=$(nix eval --json --impure --expr '
+            let read = side: builtins.fromJSON (builtins.readFile (builtins.getEnv "RUNNER_TEMP" + "/" + side + ".json"));
+            in (import ./lib/ci-plan.nix).plan (read "base") (read "source")
+          ')
+          echo "Changed artifact checks $changed"
+          echo "targets=$changed" >> "$GITHUB_OUTPUT"
+
+  artifact:
+    needs: validate
+    if: needs.validate.outputs.targets != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.validate.outputs.targets) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        env:
+          GIT_DEFAULT_HASH: sha256
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
+      - name: Build and inspect changed artifacts
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          [[ "$TARGET" =~ ^[a-z][a-z0-9-]*$ ]]
+          src="$RUNNER_TEMP/source"
+          mkdir "$src"
+          git archive HEAD | tar -x -C "$src"
+          result=$(nix build --no-update-lock-file --print-out-paths --out-link "$RUNNER_TEMP/inspected" \
+            "path:$src#checks.x86_64-linux.artifact-$TARGET")
+          revision=$(git rev-parse HEAD)
+          test "$revision" = "$GITHUB_SHA"
+          jq -es --arg target "$TARGET" --arg repository "$GITHUB_REPOSITORY" \
+            --arg revision "$revision" --arg tree "$(git rev-parse HEAD^{tree})" --arg check "$result" '
+            def digest: type == "string" and test("^[0-9a-f]{64}$");
+            select(length == 1) | .[0] |
+            select(.schema == 1 and .target == $target and .system == "x86_64-linux") |
+            select((.kind == "host" and (.isoSha256 | digest)) or
+                    (.kind == "container" and ([.metadataSha256,.rootfsSha256,.incusFingerprint] | all(digest)))) |
+            . + {repository:$repository, revision:$revision, tree:$tree, check:$check}
+          ' "$result" > "$RUNNER_TEMP/inspection.json"
+          if jq -e '.kind == "host"' "$result" >/dev/null; then
+            bundle=$(nix build --no-update-lock-file --print-out-paths --out-link "$RUNNER_TEMP/kexec" "path:$src#$TARGET-kexec")
+            (cd "$bundle" && test "$(cat role)" = "$TARGET" && sha256sum -c SHA256SUMS)
+          fi
+          if [[ "$TARGET" == reference ]]; then
+            nix run --no-update-lock-file "path:$src#lab-inspection" -- "$RUNNER_TEMP/inspection.json" "$result"
+          fi
+          {
+            echo "### $TARGET inspection (unsigned)"
+            echo '```json'
+            cat "$RUNNER_TEMP/inspection.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  infrastructure-merge:
+    needs: [validate, artifact]
+    if: always() && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main')
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require successful validation and all selected builds
+        env:
+          VALIDATION: ${{ needs.validate.result }}
+          TARGETS: ${{ needs.validate.outputs.targets }}
+          ARTIFACTS: ${{ needs.artifact.result }}
+        run: |
+          jq -en '
+            (env.TARGETS | fromjson) as $targets |
+            env.VALIDATION == "success" and
+            ($targets | type == "array" and all(.[]; type == "string" and test("^[a-z][a-z0-9-]*$"))) and
+            (if $targets == [] then env.ARTIFACTS == "skipped" else env.ARTIFACTS == "success" end)
+          '

@@ -14,10 +14,26 @@ let
     "minor"
   ]) "manual";
   disk = types.strMatching "/dev/disk/by-id/[A-Za-z0-9][A-Za-z0-9._+-]*";
-  incusLayout = record {
-    nvmeIds = field (types.listOf disk);
-    hddIds = field (types.listOf disk);
-    espSize = field (types.strMatching "[1-9][0-9]*[MG]");
+  storage = record {
+    layout = field (
+      types.enum [
+        "single"
+        "dedicated"
+      ]
+    );
+    disk = optional (types.nullOr (
+      types.either disk (
+        types.enum [
+          "/dev/sda"
+          "/dev/vda"
+        ]
+      )
+    )) null;
+    fast = optional (types.listOf disk) [ ];
+    bulk = optional (types.listOf disk) [ ];
+    espSize = optional (types.strMatching "[1-9][0-9]*[MG]") "1G";
+    swapSize = optional (types.strMatching "[1-9][0-9]*[MG]") "16G";
+    sharedMiB = optional (types.nullOr positive) null;
   };
   budget = record {
     memoryMiB = field positive;
@@ -36,13 +52,15 @@ let
       ]
     );
     install = field (record {
-      zfs = optional (types.nullOr incusLayout) null;
-      gatewayDisk = optional (types.nullOr (
-        types.enum [
-          "/dev/sda"
-          "/dev/vda"
-        ]
+      storage = field storage;
+      ipv6 = optional (types.nullOr (
+        types.either (types.enum [ "auto" ]) (record {
+          address = field (types.strMatching "[0-9a-fA-F:]+/([1-9]|[1-9][0-9]|1[01][0-9]|12[0-8])");
+          gateway = field (types.strMatching "[0-9a-fA-F:]+");
+        })
       )) null;
+      uplinkMac = optional (types.nullOr (types.strMatching "[0-9a-f][02468ace](:[0-9a-f]{2}){5}")) null;
+      controlServer = optional (types.nullOr (types.strMatching "(http://127[.]0[.]0[.]1:8080|https://[a-z0-9][a-z0-9.-]*[a-z0-9])")) null;
     });
     budget = optional (types.nullOr budget) null;
     backupConnections = optional positive 1;
@@ -94,6 +112,7 @@ let
                 "test"
               ]
             );
+            providerConnections = optional positive 1;
             hosts = field (types.attrsOf host);
             guests = field (types.attrsOf guest);
           };
@@ -112,17 +131,37 @@ let
   hostValid =
     id: h:
     let
-      inherit (h.install) zfs gatewayDisk;
+      inherit (h.install.storage)
+        layout
+        disk
+        fast
+        bulk
+        sharedMiB
+        ;
     in
-    if h.system == "gateway" then
-      require (gatewayDisk != null && zfs == null && h.budget == null) "${id} needs just a gateway disk"
-    else
-      require (
-        zfs != null && gatewayDisk == null && h.budget != null
-      ) "${id} needs an Incus layout and budget"
-      && require (
-        lib.length zfs.nvmeIds == 4 && lib.length zfs.hddIds == 3 && unique (zfs.nvmeIds ++ zfs.hddIds)
-      ) "${id} requires seven distinct disk IDs for the current layout";
+    require ((h.system == "incus") == (h.budget != null)) "${id} needs a budget only for Incus"
+    && require (h.install.ipv6 == null || h.install.uplinkMac != null) "${id} IPv6 requires an uplink"
+    && (
+      if layout == "single" then
+        require (disk != null && fast == [ ] && bulk == [ ]) "${id} requires one disk"
+        && (
+          if h.system == "gateway" then
+            require (sharedMiB == null) "gateway has no guest storage"
+          else
+            require (
+              sharedMiB != null && h.budget.diskMiB.fast + h.budget.diskMiB.bulk <= sharedMiB
+            ) "${id} exceeds shared guest capacity"
+        )
+      else
+        require (
+          h.system == "incus"
+          && disk == null
+          && sharedMiB == null
+          && lib.length fast == 4
+          && lib.length bulk == 3
+          && unique (fast ++ bulk)
+        ) "${id} requires seven distinct disk IDs for dedicated storage"
+    );
   guestValid =
     id: g:
     let
@@ -185,12 +224,18 @@ let
     );
   ids = builtins.attrNames hosts ++ builtins.attrNames guests;
   names = lib.mapAttrsToList (_: h: h.hostname) hosts ++ lib.mapAttrsToList (_: g: g.name) guests;
+  reserved = lib.foldl' (
+    total: h: total + (if h.system == "incus" then h.backupConnections else 0)
+  ) 0 (lib.attrValues hosts);
   valid =
     require (unique ids && lib.all name.check ids) "invalid or overlapping deployment IDs"
     && require (unique names) "duplicate hostname or instance name"
     && lib.all lib.id (lib.mapAttrsToList hostValid hosts)
     && lib.all lib.id (lib.mapAttrsToList guestValid guests)
-    && lib.all lib.id (lib.mapAttrsToList fits hosts);
+    && lib.all lib.id (lib.mapAttrsToList fits hosts)
+    && require (
+      reserved <= inventory.providerConnections
+    ) "backup connections exceed provider capacity";
   compile =
     id: h:
     let
@@ -201,8 +246,14 @@ let
       children = assigned id;
     in
     {
-      install = identity // h.install;
+      install =
+        identity
+        // lib.filterAttrs (key: v: v != null || key != "ipv6") h.install
+        // {
+          inherit (h) hostname;
+        };
       runtime = identity // {
+        inherit (inventory) providerConnections;
         inherit (h)
           hostname
           budget
@@ -213,6 +264,7 @@ let
       };
       # Public inputs for future provisioning, never a grant of authority.
       provisioning = identity // {
+        inherit (h) hostname;
         guests = lib.mapAttrs (_: g: {
           inherit (g) service;
           protected = [ "persist" ] ++ lib.optional (g.volumes.data != null && g.volumes.data.backup) "data";

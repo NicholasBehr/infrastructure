@@ -6,13 +6,20 @@ let
   compile = import ../../lib/deployment-inventory.nix { inherit lib services; };
   render = patch: compile (lib.recursiveUpdate declaration patch);
   baseline = render { };
+  dual = {
+    uplinkMac = "02:00:00:00:00:01";
+    ipv6 = {
+      address = "2001:db8::1/64";
+      gateway = "fe80::1";
+    };
+  };
   additional = declaration.guests.documents // {
     name = "docs-personal";
   };
   expanded = render { guests.personal = additional; };
   moved = render { guests.events.host = "physical"; };
   resized = render { guests.archive.memoryMiB = 5120; };
-  diskChange = render { hosts.vm.install.zfs.espSize = "512M"; };
+  diskChange = render { hosts.vm.install.storage.espSize = "512M"; };
   exact = render {
     hosts.vm.budget = {
       cpu = 2;
@@ -31,6 +38,9 @@ let
     schema.schema = 2;
     administrative.project = "default";
     unknownProject.project = "preview";
+    insecureControl.hosts.vm.install.controlServer = "http://example.invalid";
+    missingUplink.hosts.vm.install.ipv6 = "auto";
+    multicastMac.hosts.vm.install.uplinkMac = "01:00:00:00:00:00";
     unknownService.guests.events.service = "missing";
     multipleOwners.guests.documents.host = [
       "physical"
@@ -43,6 +53,9 @@ let
     };
     missingRoot.guests.archive.rootMiB = 0;
     negativeData.guests.documents.volumes.data.sizeMiB = -1;
+    overallocated.hosts.vm.backupConnections = 2;
+    insufficientProvider.providerConnections = 1;
+    invalidProvider.providerConnections = 0;
     emptyConnectionBudget.hosts.vm.backupConnections = 0;
     unknownHost.guests.archive.host = "absent";
     wrongHost.guests.documents.host = "exit";
@@ -54,9 +67,9 @@ let
     };
     nameCollision.guests.events.name = "docs-office";
     gatewayBudget.hosts.exit.budget = declaration.hosts.vm.budget;
-    mixedLayout.hosts.vm.install.gatewayDisk = "/dev/sda";
-    duplicateDisk.hosts.vm.install.zfs.hddIds = [
-      (builtins.head declaration.hosts.vm.install.zfs.nvmeIds)
+    mixedLayout.hosts.vm.install.storage.disk = "/dev/sda";
+    duplicateDisk.hosts.vm.install.storage.bulk = [
+      (builtins.head declaration.hosts.vm.install.storage.fast)
       "/dev/disk/by-id/disk-x"
       "/dev/disk/by-id/disk-y"
     ];
@@ -144,6 +157,13 @@ assert
 assert resized.vm.runtime != baseline.vm.runtime && resized.vm.install == baseline.vm.install;
 assert resized.vm.provisioning == baseline.vm.provisioning && resized.physical == baseline.physical;
 assert diskChange.vm.install != baseline.vm.install && diskChange.vm.runtime == baseline.vm.runtime;
+assert render { hosts.vm.install = dual; } == lib.recursiveUpdate baseline { vm.install = dual; };
+assert
+  (render {
+    hosts.vm.install = dual // {
+      ipv6 = "auto";
+    };
+  }).vm.install.ipv6 == "auto";
 assert exact.vm.runtime.guests == baseline.vm.runtime.guests;
 {
   rejected = builtins.length (builtins.attrNames invalid);
